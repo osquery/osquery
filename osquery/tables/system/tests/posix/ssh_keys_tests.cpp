@@ -155,6 +155,24 @@ TEST_F(SshKeysTests, invalid_key) {
   ASSERT_EQ(results.size(), 0u);
 }
 
+TEST_F(SshKeysTests, openssh_header_only) {
+  auto results = QueryData{};
+
+  auto filepath = ssh_directory / fs::path("header_only");
+  {
+    auto fout =
+        std::ofstream(filepath.native(), std::ios::out | std::ios::binary);
+    fout << "-----BEGIN OPENSSH PRIVATE KEY-----";
+  }
+  auto const uid = std::to_string(geteuid());
+  GLOGLogger logger;
+  ASSERT_NO_THROW(genSSHkeyForHosts(
+      uid, std::to_string(getegid()), directory.native(), results, logger));
+  ASSERT_EQ(results.size(), 1u);
+  EXPECT_EQ(results[0].at("path"), fs::canonical(filepath).native());
+  EXPECT_EQ(results[0].at("encrypted"), "1");
+}
+
 TEST_F(SshKeysTests, rsa_key_unencrypted) {
   auto results = QueryData{};
 
