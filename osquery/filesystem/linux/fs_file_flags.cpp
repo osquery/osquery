@@ -23,6 +23,13 @@
 #include <osquery/filesystem/fileops.h>
 #include <osquery/utils/scope_guard.h>
 
+// O_PATH (Linux 2.6.39) is missing from older glibc headers, including the
+// osquery toolchain's sysroot. This is its value in the kernel's generic
+// fcntl.h, which x86_64 and aarch64 both use.
+#ifndef O_PATH
+#define O_PATH 010000000
+#endif
+
 // The FS_IOC_GETFLAGS ioctl and the FS_*_FL bits are the stable filesystem
 // attribute ABI behind chattr(1)/lsattr(1), supported by ext4, XFS, Btrfs,
 // tmpfs and others. <linux/fs.h> provides them, but any missing ones are
