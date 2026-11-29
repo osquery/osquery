@@ -537,9 +537,14 @@ TEST_F(FilesystemTests, test_safe_permissions) {
   EXPECT_EQ(reason,
             "parent directory " + tmp_path_ + " is a temporary directory");
 
-  // A directory for a file will fail.
+  // A directory for a file will fail. On Windows, the first check only
+  // accepts regular files, so a directory fails as inaccessible.
   EXPECT_FALSE(safePermissions(system_root_, path_2, false, &reason));
-  EXPECT_EQ(reason, "path is a directory, not a file");
+  if (isPlatform(PlatformType::TYPE_WINDOWS)) {
+    EXPECT_EQ(reason, "file does not exist or is not accessible");
+  } else {
+    EXPECT_EQ(reason, "path is a directory, not a file");
+  }
 
   // A root-owned file is appropriate
   if (!isPlatform(PlatformType::TYPE_WINDOWS)) {

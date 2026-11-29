@@ -638,8 +638,19 @@ bool safePermissions(const fs::path& dir,
       return fail("file is not executable by its owner");
     }
 
-    if (executable && !fd.hasSafePermissions().ok()) {
-      return fail("file is writable by other users");
+    if (executable) {
+      auto permissions = fd.hasSafePermissions();
+      if (!permissions.ok()) {
+#ifdef WIN32
+        // Windows checks the ACLs of both the file and its parent directory,
+        // and its message says which of them allows writes.
+        return fail(permissions.getMessage());
+#else
+        return fail(permissions.getCode() < 0
+                        ? "could not read the file's permissions"
+                        : "file is writable by other users");
+#endif
+      }
     }
 
     return true;
