@@ -92,8 +92,8 @@ Status attachFunctionInternal(
         void(sqlite3_context* context, int argc, sqlite3_value** argv)> func);
 
 /// Attach all table plugins to an in-memory SQLite database. Returns false if
-/// a table was left out because its columns request failed or it is still
-/// pending.
+/// a table was left out because its columns request failed, it is still
+/// pending or it could not be attached. Disabled tables are not counted.
 bool attachVirtualTables(const SQLiteDBInstanceRef& instance);
 
 #if !defined(OSQUERY_EXTERNAL)

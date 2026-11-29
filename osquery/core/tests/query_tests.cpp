@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <ctime>
 #include <deque>
+#include <map>
 
 #include <boost/filesystem/operations.hpp>
 
@@ -18,6 +19,8 @@
 #include <osquery/core/query.h>
 #include <osquery/core/sql/scheduled_query.h>
 #include <osquery/core/system.h>
+#include <osquery/database/database.h>
+#include <osquery/registry/registry_factory.h>
 #include <osquery/sql/tests/sql_test_utils.h>
 #include <osquery/tests/test_util.h>
 
@@ -207,6 +210,109 @@ TEST_F(QueryTests, test_query_name_with_expired_results) {
   EXPECT_TRUE(status.ok());
   EXPECT_EQ(counter, 0UL);
   EXPECT_TRUE(cf.isQueryNameInDatabase());
+}
+
+/// A database where one key is listed but cannot be read, as after an I/O or
+/// checksum error on its stored value.
+class UnreadableKeyDatabasePlugin : public DatabasePlugin {
+ public:
+  Status get(const std::string&,
+             const std::string& key,
+             std::string& value) const override {
+    if (key == unreadable_key) {
+      return Status(2, "Corruption");
+    }
+    auto it = data.find(key);
+    if (it == data.end()) {
+      return Status(1, "NotFound");
+    }
+    value = it->second;
+    return Status::success();
+  }
+
+  Status get(const std::string&, const std::string&, int&) const override {
+    return Status(1);
+  }
+
+  Status put(const std::string&,
+             const std::string& key,
+             const std::string& value) override {
+    data[key] = value;
+    return Status::success();
+  }
+
+  Status put(const std::string& domain,
+             const std::string& key,
+             int value) override {
+    return put(domain, key, std::to_string(value));
+  }
+
+  Status putBatch(const std::string&,
+                  const DatabaseStringValueList& values) override {
+    for (const auto& value : values) {
+      data[value.first] = value.second;
+    }
+    return Status::success();
+  }
+
+  Status remove(const std::string&, const std::string& key) override {
+    data.erase(key);
+    return Status::success();
+  }
+
+  Status removeRange(const std::string&,
+                     const std::string&,
+                     const std::string&) override {
+    return Status(1);
+  }
+
+  Status scan(const std::string&,
+              std::vector<std::string>& results,
+              const std::string& prefix,
+              uint64_t) const override {
+    for (const auto& item : data) {
+      if (item.first.compare(0, prefix.size(), prefix) == 0) {
+        results.push_back(item.first);
+      }
+    }
+    return Status::success();
+  }
+
+  std::string unreadable_key;
+  std::map<std::string, std::string> data;
+};
+
+TEST_F(QueryTests, test_unreadable_results_are_not_a_first_run) {
+  auto& rf = RegistryFactory::get();
+  auto plugin = std::make_shared<UnreadableKeyDatabasePlugin>();
+  ASSERT_TRUE(rf.registry("database")->add("unreadable_key", plugin).ok());
+  auto previous_plugin = rf.getActive("database");
+  ASSERT_TRUE(rf.setActive("database", "unreadable_key").ok());
+
+  // Only non-fatal checks from here on, so that the plugin is always restored.
+  auto query = getOsqueryScheduledQuery();
+  auto cf = Query("unreadable_query", query);
+  uint64_t counter = 128;
+  DiffResults dr;
+  auto results = getTestDBExpectedResults();
+  EXPECT_TRUE(cf.addNewResults(results, 0, counter, dr).ok());
+  EXPECT_EQ(counter, 0UL);
+  auto stored = plugin->data;
+
+  // The results key still exists but reading it fails. That is an error, not
+  // a first run: the stored results and counter must be left alone.
+  plugin->unreadable_key = "unreadable_query";
+  EXPECT_TRUE(cf.isQueryNameInDatabase());
+  results.resize(1);
+  DiffResults unreadable_dr;
+  auto status = cf.addNewResults(results, 0, counter, unreadable_dr);
+  EXPECT_FALSE(status.ok());
+  EXPECT_EQ(status.getCode(), 2);
+  EXPECT_TRUE(unreadable_dr.hasNoResults());
+  EXPECT_EQ(plugin->data, stored);
+
+  rf.setActive("database", previous_plugin);
+  rf.registry("database")->remove("unreadable_key");
 }
 
 TEST_F(QueryTests, test_query_name_updated) {

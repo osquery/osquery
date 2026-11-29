@@ -600,9 +600,10 @@ SQLiteDBInstanceRef SQLiteDBManager::getConnection(bool primary) {
   instance->init();
 
   // Cache the connection only if no table was left out: a table skipped after
-  // a failed columns request, or while still pending, can become available
-  // without either generation changing. An idle cached connection that got
-  // here is stale or inside a transaction, and is replaced or dropped.
+  // a failed columns request, while still pending or after a failed attach
+  // can become available without either generation changing. An idle cached
+  // connection that got here is stale or inside a transaction, and is
+  // replaced or dropped.
   bool complete = attachVirtualTables(instance);
   if (!cache.instance || cache.instance.use_count() == 1) {
     cache.instance = complete ? instance : nullptr;

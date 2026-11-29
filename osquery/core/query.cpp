@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -92,10 +93,19 @@ std::vector<std::string> Query::getStoredQueryNames() {
   return results;
 }
 
+/// True if the results key of a query is listed. Only needed when reading it
+/// failed, to tell a key that does not exist from one that cannot be read.
+static bool isResultsKeyListed(const std::string& name) {
+  std::vector<std::string> keys;
+  scanDatabaseKeys(kQueries, keys, name);
+  return std::find(keys.begin(), keys.end(), name) != keys.end();
+}
+
 bool Query::isQueryNameInDatabase() const {
   // A point lookup of the results key, rather than a scan of every stored key.
   std::string raw;
-  return getDatabaseValue(kQueries, name_, raw).ok();
+  return getDatabaseValue(kQueries, name_, raw).ok() ||
+         isResultsKeyListed(name_);
 }
 
 static inline void saveQuery(const std::string& name,
@@ -116,14 +126,16 @@ void Query::getQueryStatus(uint64_t epoch,
   getQueryStatus(epoch, new_query_epoch, new_query_sql, previous_json);
 }
 
-void Query::getQueryStatus(uint64_t epoch,
-                           bool& new_query_epoch,
-                           bool& new_query_sql,
-                           std::string& previous_json) const {
+Status Query::getQueryStatus(uint64_t epoch,
+                             bool& new_query_epoch,
+                             bool& new_query_sql,
+                             std::string& previous_json) const {
   // Same check as isQueryNameInDatabase(), keeping the value so that
   // addNewResults() diffs against it without reading it a second time.
-  if (!getDatabaseValue(kQueries, name_, previous_json).ok()) {
+  auto status = getDatabaseValue(kQueries, name_, previous_json);
+  if (!status.ok() && !isResultsKeyListed(name_)) {
     // This is the first encounter of the scheduled query.
+    status = Status::success();
     new_query_epoch = true;
     new_query_sql = true;
     LOG(INFO) << "Storing initial results for new scheduled query: " << name_;
@@ -138,6 +150,8 @@ void Query::getQueryStatus(uint64_t epoch,
     LOG(INFO) << "Scheduled query has been updated: " + name_;
     saveQuery(name_, query_);
   }
+  // A failure here is a results key that exists but could not be read.
+  return status;
 }
 
 Status Query::incrementCounter(bool is_reset,
@@ -177,7 +191,8 @@ Status Query::addNewResults(QueryDataTyped current_qd,
   bool new_query_epoch = false;
   bool new_query_sql = false;
   std::string previous_json;
-  getQueryStatus(current_epoch, new_query_epoch, new_query_sql, previous_json);
+  auto read_status = getQueryStatus(
+      current_epoch, new_query_epoch, new_query_sql, previous_json);
 
   // Use a 'target' avoid copying the query data when serializing and saving.
   // If a differential is requested and needed the target remains the original
@@ -185,7 +200,10 @@ Status Query::addNewResults(QueryDataTyped current_qd,
   const auto* target_gd = &current_qd;
   bool update_db = true;
   if (!new_query_epoch) {
-    // Get the rows from the last run of this query name.
+    // The diff needs the rows from the last run of this query name.
+    if (!read_status.ok()) {
+      return read_status;
+    }
     QueryDataSet previous_qd;
     auto status = deserializeQueryDataJSON(previous_json, previous_qd);
     if (!status.ok()) {

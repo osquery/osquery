@@ -265,6 +265,89 @@ TEST_F(SQLiteUtilTests, test_contended_connection_retries_missing_table) {
   tables->remove("test_table");
 }
 
+TEST_F(SQLiteUtilTests, test_contended_connection_ignores_disabled_table) {
+  auto primary = SQLiteDBManager::get();
+  ASSERT_TRUE(primary->isPrimary());
+
+  // The fixture disables fake_table, so it is never attached. That it cannot
+  // answer a columns request must not keep the connection from being reused.
+  ASSERT_TRUE(SQLiteDBManager::isDisabled("fake_table"));
+  auto tables = RegistryFactory::get().registry("table");
+  ASSERT_TRUE(
+      tables->add("fake_table", std::make_shared<unreliableTablePlugin>())
+          .ok());
+
+  auto first = SQLiteDBManager::get();
+  ASSERT_FALSE(first->isPrimary());
+  first.reset();
+
+  // As in test_contended_connection_reuse: a cache hit allocates nothing.
+  int before = 0;
+  int peak = 0;
+  sqlite3_status(SQLITE_STATUS_MALLOC_COUNT, &before, &peak, 1);
+  auto second = SQLiteDBManager::get();
+  int after = 0;
+  sqlite3_status(SQLITE_STATUS_MALLOC_COUNT, &after, &peak, 0);
+  ASSERT_FALSE(second->isPrimary());
+  EXPECT_EQ(peak, before) << "the connection was rebuilt";
+  second.reset();
+
+  tables->remove("fake_table");
+}
+
+/// A table with an alias whose columns request works a limited number of
+/// times: the request made while a connection is built succeeds and the one
+/// inside xCreate() fails, so neither the table nor its alias is created.
+class flakyAliasTablePlugin : public laterTablePlugin {
+ public:
+  Status call(const PluginRequest& request, PluginResponse& response) override {
+    auto action = request.find("action");
+    if (action != request.end() && action->second == "columns") {
+      if (columns_requests_left == 0) {
+        return Status::failure("Not responding");
+      }
+      if (columns_requests_left > 0) {
+        --columns_requests_left;
+      }
+    }
+    return TablePlugin::call(request, response);
+  }
+
+  std::vector<std::string> aliases() const override {
+    return {"test_alias"};
+  }
+
+  /// Negative for no limit.
+  int columns_requests_left{1};
+};
+
+TEST_F(SQLiteUtilTests, test_contended_connection_retries_failed_attach) {
+  auto primary = SQLiteDBManager::get();
+  ASSERT_TRUE(primary->isPrimary());
+
+  auto tables = RegistryFactory::get().registry("table");
+  auto table = std::make_shared<flakyAliasTablePlugin>();
+  ASSERT_TRUE(tables->add("test_table", table).ok());
+  auto query_alias = [] {
+    auto dbc = SQLiteDBManager::get();
+    EXPECT_FALSE(dbc->isPrimary());
+    QueryData results;
+    return queryInternal("select x from test_alias", results, dbc);
+  };
+
+  // The table cannot be created on this connection, so its alias is missing.
+  EXPECT_FALSE(query_alias().ok());
+  EXPECT_EQ(table->columns_requests_left, 0);
+
+  // No generation moves when the table answers again, so the alias is found
+  // only if the connection that failed to attach it was not cached.
+  table->columns_requests_left = -1;
+  auto status = query_alias();
+  EXPECT_TRUE(status.ok()) << status.getMessage();
+
+  tables->remove("test_table");
+}
+
 TEST_F(SQLiteUtilTests, test_contended_connection_reuse_is_clean) {
   auto primary = SQLiteDBManager::get();
   ASSERT_TRUE(primary->isPrimary());

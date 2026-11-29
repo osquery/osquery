@@ -1237,6 +1237,11 @@ bool attachVirtualTables(const SQLiteDBInstanceRef& instance) {
   bool complete = true;
 
   for (const auto& name : RegistryFactory::get().names("table")) {
+    // A disabled table is never attached, so it cannot be left out.
+    if (SQLiteDBManager::isDisabled(name)) {
+      continue;
+    }
+
     auto status =
         Registry::call("table", name, {{"action", "columns"}}, response);
     if (!status.ok()) {
@@ -1257,9 +1262,11 @@ bool attachVirtualTables(const SQLiteDBInstanceRef& instance) {
       }
     }
     if (!isPending) {
-      // If CREATE VIRTUAL TABLE fails, the module stays registered and a later
-      // query still finds the table, as an eponymous virtual table.
-      attachTableInternal(name, instance, is_extension);
+      // If CREATE VIRTUAL TABLE fails, a later query still finds the table as
+      // an eponymous virtual table, but not the aliases xCreate() adds.
+      if (!attachTableInternal(name, instance, is_extension).ok()) {
+        complete = false;
+      }
     } else {
       VLOG(1) << "Not attaching pending table: " << name;
       complete = false;
