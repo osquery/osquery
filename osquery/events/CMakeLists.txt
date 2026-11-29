@@ -95,6 +95,7 @@ function(generateOsqueryEvents)
     osquery_utils_expected
     osquery_utils_system_time
     thirdparty_boost
+    thirdparty_googletest_headers
   )
 
   if(DEFINED PLATFORM_LINUX)
