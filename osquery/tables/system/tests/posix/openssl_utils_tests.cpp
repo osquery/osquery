@@ -24,6 +24,20 @@ namespace tables {
 
 namespace {
 
+// These are POSIX TZ strings rather than zoneinfo names on purpose: a name
+// like Asia/Kolkata silently falls back to UTC on a host without tzdata,
+// which would leave these cases passing without testing anything.
+const std::string kZoneUtc{"UTC0"};
+
+/// Asia/Kolkata, UTC+5:30, no daylight saving
+const std::string kZoneIndia{"IST-5:30"};
+
+/// America/Los_Angeles, UTC-8 with the current US daylight saving rules
+const std::string kZoneLosAngeles{"PST8PDT,M3.2.0,M11.1.0"};
+
+/// Pacific/Kiritimati, UTC+14, the largest offset in use
+const std::string kZoneKiritimati{"<+14>-14"};
+
 /// Sets the process time zone for one test case and puts it back after
 class ScopedTimeZone final {
  public:
@@ -85,7 +99,7 @@ class OpensslUtilsTests : public testing::Test {};
 // 2030-01-01T00:00:00Z and 2030-07-01T00:00:00Z
 TEST_F(OpensslUtilsTests, certificate_validity_is_utc) {
   const std::string kZoneList[] = {
-      "UTC", "Asia/Kolkata", "America/Los_Angeles", "Pacific/Kiritimati"};
+      kZoneUtc, kZoneIndia, kZoneLosAngeles, kZoneKiritimati};
 
   for (const auto& zone : kZoneList) {
     ScopedTimeZone scoped_time_zone(zone);
@@ -107,7 +121,7 @@ TEST_F(OpensslUtilsTests, certificate_validity_is_utc) {
 // repeats when daylight saving ends, so reading it as local time is
 // ambiguous
 TEST_F(OpensslUtilsTests, certificate_validity_across_a_dst_transition) {
-  ScopedTimeZone scoped_time_zone("America/Los_Angeles");
+  ScopedTimeZone scoped_time_zone(kZoneLosAngeles);
 
   auto cert = certificateWithValidity("301103083000Z", "301103093000Z");
   ASSERT_NE(cert, nullptr);
@@ -121,9 +135,29 @@ TEST_F(OpensslUtilsTests, certificate_validity_across_a_dst_transition) {
   EXPECT_EQ(opt_not_valid_after.value(), 1919928600);
 }
 
+// UTCTime carries a two-digit year that pivots at 50, so 49 is 2049 and 50
+// is 1950. This pair pins that boundary down and checks that a value before
+// the epoch stays negative.
+TEST_F(OpensslUtilsTests, certificate_validity_utctime_year_pivot) {
+  ScopedTimeZone scoped_time_zone(kZoneIndia);
+
+  auto cert = certificateWithValidity("491231235959Z", "500101000000Z");
+  ASSERT_NE(cert, nullptr);
+
+  // 2049-12-31T23:59:59Z, one second below the GeneralizedTime case below
+  auto opt_not_valid_before = getCertificateNotValidBefore(cert.get());
+  ASSERT_TRUE(opt_not_valid_before.has_value());
+  EXPECT_EQ(opt_not_valid_before.value(), 2524607999);
+
+  // 1950-01-01T00:00:00Z
+  auto opt_not_valid_after = getCertificateNotValidAfter(cert.get());
+  ASSERT_TRUE(opt_not_valid_after.has_value());
+  EXPECT_EQ(opt_not_valid_after.value(), -631152000);
+}
+
 // GeneralizedTime, which certificates use from 2050 on
 TEST_F(OpensslUtilsTests, certificate_validity_generalized_time) {
-  ScopedTimeZone scoped_time_zone("Asia/Kolkata");
+  ScopedTimeZone scoped_time_zone(kZoneIndia);
 
   auto cert = certificateWithValidity("20500101000000Z", "20600101000000Z");
   ASSERT_NE(cert, nullptr);
