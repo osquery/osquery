@@ -28,6 +28,7 @@
 #include <osquery/logger/logger.h>
 #include <osquery/registry/registry_factory.h>
 #include <osquery/sql/sql.h>
+#include <osquery/tables/system/hash.h>
 #include <osquery/tests/test_util.h>
 #include <osquery/utils/info/platform_type.h>
 #ifdef OSQUERY_WINDOWS
@@ -385,7 +386,8 @@ TEST_F(HashTableTest, test_cache_rehashes_rewritten_file_with_restored_mtime) {
   ASSERT_EQ(rows.size(), 1U);
   if (isPlatform(PlatformType::TYPE_WINDOWS)) {
     // _stat reports the creation time as st_ctime and 0 as st_ino, so the
-    // cache cannot see the rewrite and still serves the old digest.
+    // cache cannot see the rewrite and still serves the old digest. Flip this
+    // to badContentMd5 when issue #9360 closes that gap.
     EXPECT_EQ(rows[0].at("md5"), contentMd5);
   } else {
     // The rewrite and the utimes call both moved the ctime.
@@ -407,6 +409,75 @@ TEST_F(HashTableTest, test_cache_updates) {
   ASSERT_EQ(rows.size(), 1U);
   EXPECT_NE(rows[0].at("md5"), contentMd5);
   EXPECT_EQ(rows[0].at("md5"), badContentMd5);
+}
+
+class HashCacheStatTests : public testing::Test {};
+
+namespace {
+
+/// Sets the sub-second parts of the two times, where stat reports them.
+void setStatNsec(detail::HashStat& st, long mtime_nsec, long ctime_nsec) {
+#if defined(WIN32)
+  (void)st;
+  (void)mtime_nsec;
+  (void)ctime_nsec;
+#elif defined(__APPLE__)
+  st.st_mtimespec.tv_nsec = mtime_nsec;
+  st.st_ctimespec.tv_nsec = ctime_nsec;
+#else
+  st.st_mtim.tv_nsec = mtime_nsec;
+  st.st_ctim.tv_nsec = ctime_nsec;
+#endif
+}
+
+/// A stat with every field statInvalid looks at set to something recognizable.
+detail::HashStat baseStat() {
+  detail::HashStat st{};
+  st.st_ino = 42;
+  st.st_size = 1024;
+  st.st_mtime = 1700000000;
+  st.st_ctime = 1700000000;
+  setStatNsec(st, 500, 500);
+  return st;
+}
+
+} // namespace
+
+TEST_F(HashCacheStatTests, unchanged_stat_keeps_the_cached_hashes) {
+  auto st = baseStat();
+  EXPECT_FALSE(detail::statInvalid(st, detail::statFields(st)));
+}
+
+TEST_F(HashCacheStatTests, a_change_to_any_compared_field_invalidates) {
+  const auto cached = detail::statFields(baseStat());
+
+  auto st = baseStat();
+  st.st_ino = 43;
+  EXPECT_TRUE(detail::statInvalid(st, cached)) << "inode";
+
+  st = baseStat();
+  st.st_size = 2048;
+  EXPECT_TRUE(detail::statInvalid(st, cached)) << "size";
+
+  st = baseStat();
+  st.st_mtime = 1700000001;
+  EXPECT_TRUE(detail::statInvalid(st, cached)) << "mtime";
+
+  st = baseStat();
+  st.st_ctime = 1700000001;
+  EXPECT_TRUE(detail::statInvalid(st, cached)) << "ctime";
+
+  if (!isPlatform(PlatformType::TYPE_WINDOWS)) {
+    // _stat has no sub-second fields, so statFields reports zero for both and
+    // there is nothing to vary there.
+    st = baseStat();
+    setStatNsec(st, 501, 500);
+    EXPECT_TRUE(detail::statInvalid(st, cached)) << "mtime nsec";
+
+    st = baseStat();
+    setStatNsec(st, 500, 501);
+    EXPECT_TRUE(detail::statInvalid(st, cached)) << "ctime nsec";
+  }
 }
 } // namespace tables
 } // namespace osquery
