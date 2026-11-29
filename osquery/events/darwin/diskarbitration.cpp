@@ -202,7 +202,7 @@ std::string DiskArbitrationEventPublisher::extractUdifChecksum(
     dmg_file.seekg(-156L, std::ios::end);
     dmg_file.read((char*)&checksum_size, sizeof(checksum_size));
     // checksum_size is in big endian and we need to byte swap
-    checksum_size = CFSwapInt32(checksum_size);
+    checksum_size = CFSwapInt32BigToHost(checksum_size);
     // The trailer records this size in bits: hdiutil writes 32 for a CRC32.
     // It comes from the image, so clamp it to the checksum field before
     // converting to a byte count, which also keeps the rounding below from

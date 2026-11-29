@@ -13,6 +13,8 @@
 #include <DiskArbitration/DiskArbitration.h>
 #include <IOKit/IOKitLib.h>
 
+#include <gtest/gtest_prod.h>
+
 #include <osquery/events/eventsubscriber.h>
 #include <osquery/utils/status/status.h>
 
