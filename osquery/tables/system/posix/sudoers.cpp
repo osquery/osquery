@@ -158,7 +158,7 @@ void genSudoersFile(const std::string& filename,
           continue;
         }
 
-        genSudoersFile(inc_file, ++level, results);
+        genSudoersFile(inc_file, level + 1, results);
       }
     }
     if (is_include) {
@@ -168,7 +168,7 @@ void genSudoersFile(const std::string& filename,
         rule_details = path.string();
       }
 
-      genSudoersFile(rule_details, ++level, results);
+      genSudoersFile(rule_details, level + 1, results);
     }
   }
 }
