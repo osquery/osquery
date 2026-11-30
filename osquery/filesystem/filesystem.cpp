@@ -116,7 +116,8 @@ void initializeFilesystemAPILocale() {
 Status readFile(const fs::path& path,
                 std::function<void(std::string_view)> predicate,
                 bool shouldLog) {
-  PlatformFile file_handle(path, PF_OPEN_EXISTING | PF_READ | PF_NONBLOCK);
+  PlatformFile file_handle(
+      path, PF_OPEN_EXISTING | PF_READ | PF_NONBLOCK | PF_REGULAR_ONLY);
 
   if (!file_handle.isValid()) {
     return Status::failure("Cannot open file for reading: " +
@@ -171,7 +172,8 @@ Status readFile(const fs::path& path,
 }
 
 Status readFile(const fs::path& path, std::string& content, bool shouldLog) {
-  PlatformFile file_handle(path, PF_OPEN_EXISTING | PF_READ | PF_NONBLOCK);
+  PlatformFile file_handle(
+      path, PF_OPEN_EXISTING | PF_READ | PF_NONBLOCK | PF_REGULAR_ONLY);
 
   if (!file_handle.isValid()) {
     return Status::failure("Cannot open file for reading: " +
@@ -229,7 +231,13 @@ Status readFile(const fs::path& path, std::string& content, bool shouldLog) {
       if (file_size > 0) {
         read_size = file_size - offset;
       } else {
-        content.resize(content.size() + kBlockSize);
+        // Grow only when the block filled: a short read means EOF is near, so a
+        // sub-block file (most /proc entries) never over-allocates. Bound the
+        // next read to the remaining buffer.
+        if (offset == content.size()) {
+          content.resize(content.size() + kBlockSize);
+        }
+        read_size = content.size() - offset;
       }
     }
   } while (read_size > 0 &&
@@ -241,6 +249,10 @@ Status readFile(const fs::path& path, std::string& content, bool shouldLog) {
   }
 
   content.resize(offset);
+  // Release the transient block padding; without this a few-hundred-byte /proc
+  // read keeps a full kBlockSize capacity, which inflates RSS across the many
+  // small reads the processes table does.
+  content.shrink_to_fit();
 
   return Status::success();
 }
@@ -359,6 +371,8 @@ static void dfsTraverseDirectories(const std::string& current_path,
     return;
   }
 
+  // Errors are not reported, as with globbing: a path that cannot be read is
+  // not listed, and an error while reading a directory ends its listing.
   boost::system::error_code ec;
   if (!fs::exists(current_path, ec) || !fs::is_directory(current_path, ec)) {
     return;
@@ -505,6 +519,7 @@ static void genGlobs(std::string path,
         }
       } else {
         results.push_back(root);
+        // A path whose type cannot be read is not descended into.
         if (fs::is_directory(root, ec)) {
           dfsTraverseDirectories(
               root, dir_inos, results, 1, initial_count, truncated);
@@ -562,24 +577,31 @@ inline void replaceGlobWildcards(std::string& pattern, GlobLimits limits) {
                                (pattern.size() > 3 && pattern[1] != ':' &&
                                 pattern[2] != '\\' && pattern[2] != '/'))) &&
       pattern[0] != '~') {
-    try {
-      boost::system::error_code ec;
-      pattern = (fs::current_path(ec) / pattern).make_preferred().string();
-    } catch (const fs::filesystem_error& /* e */) {
-      // There is a bug in versions of current_path that still throw.
-    }
+    // If the working directory cannot be found, the pattern stays relative.
+    boost::system::error_code ec;
+    auto working_directory = fs::current_path(ec);
+    auto relative = fs::path(pattern);
+    pattern = (ec ? relative : working_directory / relative)
+                  .make_preferred()
+                  .string();
   }
 
   auto base =
       fs::path(pattern.substr(0, pattern.find('*'))).make_preferred().string();
 
   if (base.size() > 0) {
-    boost::system::error_code ec;
-    auto canonicalized = ((limits & GLOB_NO_CANON) == 0)
-                             ? fs::canonical(base, ec).make_preferred().string()
-                             : base;
+    // A base that cannot be canonicalized, such as one that does not exist,
+    // is globbed as given.
+    auto canonicalized = base;
+    if ((limits & GLOB_NO_CANON) == 0) {
+      boost::system::error_code ec;
+      auto canonical = fs::canonical(base, ec);
+      if (!ec) {
+        canonicalized = canonical.make_preferred().string();
+      }
+    }
 
-    if (canonicalized.size() > 0 && canonicalized != base) {
+    if (canonicalized != base) {
       if (isDirectory(canonicalized)) {
         // Canonicalized directory paths will not include a trailing '/'.
         // However, if the wildcards are applied to files within a directory
@@ -594,9 +616,9 @@ inline void replaceGlobWildcards(std::string& pattern, GlobLimits limits) {
   }
 }
 
-inline Status listInAbsoluteDirectory(const fs::path& path,
-                                      std::vector<std::string>& results,
-                                      GlobLimits limits) {
+Status listInAbsoluteDirectory(const fs::path& path,
+                               std::vector<std::string>& results,
+                               GlobLimits limits) {
   if (path.filename() == "*" && !pathExists(path.parent_path())) {
     return Status(1, "Directory not found: " + path.parent_path().string());
   }
@@ -619,8 +641,7 @@ Status listFilesInDirectory(const fs::path& path,
 Status listDirectoriesInDirectory(const fs::path& path,
                                   std::vector<std::string>& results,
                                   bool recursive) {
-  // We don't really need the error, but by passing it into
-  // recursive_directory_iterator we invoke the non-throw version.
+  // A path whose type cannot be read counts as not a directory.
   boost::system::error_code ignored_ec;
   if (path.empty() || !pathExists(path) ||
       !fs::is_directory(path, ignored_ec)) {
@@ -762,6 +783,8 @@ const std::string& osqueryHomeDirectory() {
     auto userdir = getHomeDirectory();
     if (userdir.is_initialized() && isWritable(*userdir).ok()) {
       auto osquery_dir = (fs::path(*userdir) / ".osquery");
+      // create_directories() returns whether it created the directory, which
+      // is all that is needed here.
       if (isWritable(osquery_dir) ||
           boost::filesystem::create_directories(osquery_dir, ec)) {
         homedir = osquery_dir.make_preferred().string();

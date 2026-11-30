@@ -23,6 +23,7 @@ import threading
 
 # Create a simple TLS/HTTP server.
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import TCPServer
 from urllib.parse import parse_qs
 
 # Script run directory, used for default values
@@ -125,6 +126,18 @@ FAILED_ENROLL_RESPONSE = {"node_invalid": True}
 ENROLL_RESPONSE = {"node_key": "this_is_a_node_secret"}
 
 RECEIVED_REQUESTS = []
+
+# GET and POST endpoints that answer with a 307 redirect, used to test the client's
+# redirect policy. Each maps to the redirect Location, where "{port}" is the
+# server's own port.
+REDIRECT_TARGETS = {
+    "/redirect_same_origin": "https://localhost:{port}/redirect_target",
+    "/redirect_cross_origin": "https://127.0.0.1:{port}/redirect_target",
+    "/redirect_to_http": "http://localhost:{port}/redirect_target",
+    "/redirect_to_ftp": "ftp://localhost:{port}/redirect_target",
+    "/redirect_bad_port": "https://localhost:999999999999999999999999/redirect_target",
+}
+
 FILE_CARVE_DIR = "/tmp/"
 FILE_CARVE_MAP = {}
 
@@ -192,6 +205,9 @@ class RealSimpleHandler(BaseHTTPRequestHandler):
         debug("RealSimpleHandler::get %s" % self.path)
         if not self._check_gzip_required():
             return
+        if self.path in REDIRECT_TARGETS:
+            self.redirect()
+            return
         self._set_headers()
         if self.path == "/config":
             self.config(request, node=True)
@@ -213,6 +229,9 @@ class RealSimpleHandler(BaseHTTPRequestHandler):
         reset_timeout()
         debug("RealSimpleHandler::post %s" % self.path)
         if not self._check_gzip_required():
+            return
+        if self.path in REDIRECT_TARGETS:
+            self.redirect()
             return
         self._set_headers()
         content_len = int(self.headers.get("content-length", 0))
@@ -357,6 +376,23 @@ class RealSimpleHandler(BaseHTTPRequestHandler):
     def log(self, request):
         self._reply({})
 
+    def redirect(self):
+        """Record the request, then answer with a 307 redirect"""
+        content_len = int(self.headers.get("content-length", 0))
+        body = self.rfile.read(content_len)
+        request = json.loads(body) if body else {}
+        self._push_request(self.path.lstrip("/"), request)
+
+        location = REDIRECT_TARGETS[self.path].format(
+            port=self.server.server_address[1]
+        )
+        debug("Redirecting to: %s" % location)
+        self.protocol_version = self.request_version
+        self.send_response(307)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", 0)
+        self.end_headers()
+
     def test_read_requests(self):
         # call made by unit tests to retrieve the entire history of requests
         # made by code under test. Used by unit tests to verify that the code
@@ -486,6 +522,14 @@ def reset_timeout():
     TIMEOUT_TIMER.start()
 
 
+class LocalHTTPServer(HTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind performs reverse DNS, which can stall on macOS.
+        TCPServer.server_bind(self)
+        self.server_name = "localhost"
+        self.server_port = self.server_address[1]
+
+
 def run_http_server(bind_port=80, **kwargs):
     global HTTP_SERVER_ENROLL_SECRET
     global ARGS
@@ -498,9 +542,7 @@ def run_http_server(bind_port=80, **kwargs):
             print("Cannot read --enroll_secret: %s" % str(e))
             exit(1)
 
-    reset_timeout()
-
-    httpd = HTTPServer(("localhost", bind_port), RealSimpleHandler)
+    httpd = LocalHTTPServer(("127.0.0.1", bind_port), RealSimpleHandler)
     if ARGS["tls"]:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(certfile=ARGS["cert"], keyfile=ARGS["key"])
@@ -511,9 +553,17 @@ def run_http_server(bind_port=80, **kwargs):
             context.verify_mode = ssl.CERT_REQUIRED
 
         context.verify_flags = ssl.VERIFY_X509_STRICT
-        debug("Starting TLS/HTTPS server on TCP port: %d" % bind_port)
+        debug("Starting TLS/HTTPS server on TCP port: %d" % httpd.server_port)
     else:
-        debug("Starting HTTP server on TCP port: %d" % bind_port)
+        debug("Starting HTTP server on TCP port: %d" % httpd.server_port)
+
+    if kwargs.get("port_file"):
+        port_file = kwargs["port_file"]
+        with open(port_file + ".tmp", "w") as fh:
+            fh.write(str(httpd.server_port))
+        os.replace(port_file + ".tmp", port_file)
+
+    reset_timeout()
 
     try:
         httpd.serve_forever()
@@ -598,6 +648,11 @@ if __name__ == "__main__":
         default=HTTP_SERVER_REQUIRE_GZIP,
         help="Require clients to send 'Accept-Encoding: gzip' header. "
         "Reject requests without it with 400 Bad Request.",
+    )
+
+    parser.add_argument(
+        "--port-file",
+        help="Atomically publish the bound port after server initialization.",
     )
 
     parser.add_argument(

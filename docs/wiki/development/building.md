@@ -8,7 +8,7 @@ The supported compilers are: the osquery toolchain (LLVM/Clang 9.0.1) on Linux, 
 
 ## Prerequisites
 
-Git (>= 2.14.0), CMake (>= 3.21.4), Python 3 are required to build. The rest of the dependencies are downloaded by CMake.
+Git (>= 2.14.0), CMake (>= 3.25), Python 3 are required to build. The rest of the dependencies are downloaded by CMake.
 
 The default build type is `RelWithDebInfo` (optimizations active + debug symbols) and can be changed in the CMake configure phase by setting the `CMAKE_BUILD_TYPE` flag to `Release` or `Debug`.
 
@@ -16,40 +16,52 @@ The build type is chosen when building on Windows, through the `--config` option
 
 Note: the recommended system memory for building osquery is at least 8GB, or Clang may crash during the compilation of third-party dependencies.
 
-## Linux (Ubuntu 24)
+## Linux
 
-The initial directory is assumed to be `/home/<user>`.
+These steps support Ubuntu, Debian, Fedora, RHEL, and RHEL-compatible distributions such as AlmaLinux, Rocky Linux, and CentOS Stream. Only the distribution's default repositories are needed; EPEL is not required.
 
 ```bash
-# Install the prerequisites
-sudo apt install --no-install-recommends git python3 bison flex make cmake ccache
-
-# Optional: install python tests prerequisites
-sudo apt install --no-install-recommends python3-pip python3-setuptools python3-psutil python3-six python3-wheel python3-docker
-pip3 install timeout_decorator thrift==0.11.0 osquery pexpect==3.3
-
-# Optional: install Docker, which the Docker table tests need, and give your user
-# access to the Docker socket (log out and back in for the group change to apply)
-sudo apt install --no-install-recommends docker.io
-sudo usermod -aG docker $USER
-
-# Optional: install RPM packaging prerequisites
-sudo apt install --no-install-recommends rpm binutils
-
-# Download and install the osquery toolchain for the architecture in use.
-export ARCH=$(uname -m)
-wget https://github.com/osquery/osquery-toolchain/releases/download/1.3.0/osquery-toolchain-1.3.0-${ARCH}.tar.xz
-sudo tar xvf osquery-toolchain-1.3.0-${ARCH}.tar.xz -C /usr/local
-
-# Download source
+# Download source (install git first if needed, with apt or dnf)
 git clone https://github.com/osquery/osquery
 cd osquery
 
+# Install the prerequisites and the osquery toolchain (uses sudo)
+tools/bootstrap-linux.sh
+
 # Build osquery
-mkdir build; cd build
-cmake -DOSQUERY_TOOLCHAIN_SYSROOT=/usr/local/osquery-toolchain ..
-cmake --build . -j10 # where 10 is the number of parallel build jobs
+make build
 ```
+
+`tools/bootstrap-linux.sh` (also available as `make prerequisites` once `make` is installed) installs the distribution packages (Git, Python 3, Bison, Flex, Make, CMake, Perl, and ccache if it is available), checks that the CMake version and the Perl modules needed by OpenSSL are present, and installs the [osquery toolchain](https://github.com/osquery/osquery-toolchain) to `/usr/local/osquery-toolchain` after verifying its checksum. Run `tools/bootstrap-linux.sh --help` for its options; for example, `--with-tests` also creates a Python virtualenv at `~/.venvs/osquery` (change it with `--venv-dir`) with the test prerequisites.
+
+`make build` configures the `build` folder with the `linux` preset from `CMakePresets.json`, then builds it. Without `make`, the equivalent commands are:
+
+```bash
+cmake --preset linux
+cmake --build --preset linux -j $(nproc)
+```
+
+Other useful targets are `make test` (configure with tests enabled, build, then run the tests that don't require root), `make configure`, and `make clean`. For the Python tests, run `tools/bootstrap-linux.sh --with-tests` first and activate the virtualenv with `source ~/.venvs/osquery/bin/activate`. The default location keeps it out of the source tree, so a source tree shared between a host and a VM doesn't end up with one machine's virtualenv overwriting the other's. Set `JOBS` to limit the number of parallel build jobs, for example `make build JOBS=4` on machines with less memory.
+
+Optional extras, which the script doesn't install:
+
+- Docker or Podman, for the Docker table tests. On Ubuntu, install `docker.io` and add your user to the `docker` group; on RHEL and Fedora, install `podman` and `podman-docker`.
+- `rpm` (Ubuntu) or `rpm-build` (RHEL, Fedora), and `binutils`, for building packages.
+
+### Manual Linux prerequisites
+
+On distributions the script doesn't support, install the equivalent of these packages, then install the toolchain for your architecture (`x86_64` or `aarch64`):
+
+```bash
+# Ubuntu/Debian package names; use your distribution's equivalents
+sudo apt install --no-install-recommends git python3 bison flex make cmake perl ccache
+
+export ARCH=$(uname -m)
+wget https://github.com/osquery/osquery-toolchain/releases/download/1.2.0/osquery-toolchain-1.2.0-${ARCH}.tar.xz
+sudo tar xvf osquery-toolchain-1.2.0-${ARCH}.tar.xz -C /usr/local
+```
+
+The OpenSSL build runs the first `perl` on your `PATH`, which needs the full set of core modules (including `FindBin` and `IPC::Cmd`). Python test prerequisites are listed in `tools/tests/requirements.txt`.
 
 ## macOS
 
@@ -181,6 +193,73 @@ The use of an Administrator shell is recommended because the build process creat
 
 To build with tests active, add `-DOSQUERY_BUILD_TESTS=ON` to the osquery configure phase, then build the project. CTest will be used to run the tests and give a report.
 
+The CMake `test`/`RUN_TESTS` targets run tests in parallel using the processor count
+detected at configuration time on all platforms. To override this default, pass
+CTest arguments when configuring, for example
+`cmake -S . -B build '-DCMAKE_CTEST_ARGUMENTS=-j;2'` (use `-j;1` for serial tests).
+An explicit `-j` or `--parallel` in `CMAKE_CTEST_ARGUMENTS` is preserved.
+When using the automatic default, CTest prints the configured default concurrency
+when tests run, rather than during CMake configuration.
+
+CI defaults to the processor count (twice the processor count on macOS).
+The packaged macOS test launcher defaults to the processor count,
+unless `CTEST_PARALLEL_LEVEL` is already set. An explicit CTest `-j` or `--parallel`
+option takes precedence over that environment variable.
+
+The CMake test targets and CI use `--output-on-failure`, so each failed test's
+output is printed as a non-interleaved block when it finishes. Passing test output
+is suppressed.
+
+For direct `ctest` invocations locally, set `CTEST_PARALLEL_LEVEL` in your shell:
+
+```bash
+# Linux
+export CTEST_PARALLEL_LEVEL=$(nproc)
+# macOS
+export CTEST_PARALLEL_LEVEL=$(sysctl -n hw.logicalcpu)
+```
+
+```PowerShell
+# Windows
+$Env:CTEST_PARALLEL_LEVEL=$Env:NUMBER_OF_PROCESSORS
+```
+
+Integration table tests are split into GoogleTest shards, defaulting to the
+processor count detected at configuration time. CTest schedules these shards
+alongside other tests under the same parallel job limit. Configure with
+`-DOSQUERY_INTEGRATION_TEST_SHARDS=N` to change the number of shards, or use `1`
+to disable sharding. Linux root-only integration tests remain a separate,
+unsharded test labeled `root-required`.
+On Windows, test processes acquire the named mutex
+`Global\OsqueryETWTestSessions` on the main test thread before initializing ETW.
+The controller holds it until process shutdown, releasing it on the main thread
+after its trace sessions are destroyed. Tests must stop and join their event
+services before exiting. This protects future ETW tests and separate CTest
+invocations without changing production behavior. Acquisition fails explicitly
+after five minutes; abandoned ownership is accepted so existing trace-session
+initialization can reclaim traces left by a crashed test.
+Integration shards without ETW initialization remain fully parallel.
+
+C++ test working directories include the process ID, isolating temporary
+databases, sockets, and fixtures for both sharded and unsharded executables.
+`shutdownTesting()` removes the process-owned directory after releasing its
+database and platform resources.
+
+Integration shards and the slower Python suites have explicit CTest `COST`
+estimates so parallel runs schedule them ahead of short tests, including on fresh
+CI builds without timing history.
+Windows uses platform-specific estimates for its slower TLS, ETW, filesystem,
+database/logger plugin, Python, and integration tests.
+macOS also uses platform-specific estimates, prioritizing its particularly slow
+TLS config and transport suites, followed by logger and integration tests. These
+costs are generated based on `Testing/Temporary/CTestCostData.txt` and can be
+updated from those values collected on a dev machine, or in CI.
+
+Use `ctest -R tests_integration_tables-test` to run all non-root integration
+shards; an exact match to `^tests_integration_tables-test$` runs only the first
+shard. On Windows and macOS, `GTEST_FILTER` still selects individual unit tests
+across the shards; Linux retains its existing root/non-root command-line filters.
+
 ### Run tests on Windows
 
 To run the tests and get just a summary report:
@@ -202,7 +281,7 @@ To run a single test, in verbose mode:
 ctest -R <test name> -C <RelWithDebInfo|Release|Debug> -V
 ```
 
-A "single" test case often still involves dozens or hundreds of unit tests. To run a single _unit test_, you can pass the [`GTEST_FILTER`](https://github.com/google/googletest/blob/master/googletest/docs/advanced.md#running-a-subset-of-the-tests) variable, for example:
+A "single" test case often still involves dozens or hundreds of unit tests. To run a single _unit test_, you can pass the [`GTEST_FILTER`](https://github.com/google/googletest/blob/main/docs/advanced.md#running-a-subset-of-the-tests) variable, for example:
 
 ```PowerShell
 $Env:GTEST_FILTER='windowsEventLog.*'
@@ -231,7 +310,7 @@ To run a single test, in verbose mode:
 ctest -R <testName> -V
 ```
 
-A "single" test case often still involves dozens or hundreds of unit tests. To run a single _unit test_, you can pass the [`GTEST_FILTER`](https://github.com/google/googletest/blob/master/googletest/docs/advanced.md#running-a-subset-of-the-tests) variable, for example:
+A "single" test case often still involves dozens or hundreds of unit tests. To run a single _unit test_, you can pass the [`GTEST_FILTER`](https://github.com/google/googletest/blob/main/docs/advanced.md#running-a-subset-of-the-tests) variable, for example:
 
 ```bash
 GTEST_FILTER=sharedMemory.* ctest -R <testName> -V #runs just the sharedMemory tests under the <testName> set.
@@ -256,14 +335,13 @@ cmake --build . --target format_check
 
 This is the same command the CI runs to verify formatting.
 
-If the code is not formatted, you can do so with the following command run from the build folder,
-but the code has to be put in the stage area first if it was already committed:
+If it reports violations, format every line the branch changed with the following command run from the build folder:
 
 ```bash
-cmake --build . --target format
+cmake --build . --target format_all
 ```
 
-To avoid having to move the committed files to the stage area and back each time, remember to format the code before committing.
+This applies clang-format to all lines changed relative to `origin/master`, including changes that are already committed, so there is no staging dance: amend or re-commit afterward. (The older `format` target only formats uncommitted changes against `HEAD`, so it cannot fix what the CI flags after committing.)
 
 ## Running cppcheck
 
