@@ -577,6 +577,27 @@ TEST_F(FilesystemTests, test_wildcard_double_filesystem_root) {
   EXPECT_EQ(results.size(), 5U);
 }
 
+TEST_F(FilesystemTests, test_wildcard_double_windows_nonascii_prefix) {
+  if (!isPlatform(PlatformType::TYPE_WINDOWS)) {
+    GTEST_SKIP() << "Windows case-insensitive prefix test is Windows-only";
+  }
+
+  // FindFirstFileW (master) matches "ä*" against "Äpfel" case-insensitively.
+  auto dir = fs::canonical(test_working_dir_) / "nonascii";
+  ASSERT_TRUE(fs::create_directories(dir / L"\u00C4pfel"));
+
+  std::vector<std::string> results;
+  resolveFilePattern(dir.string() + "\\" + "\xC3\xA4" + "%%", results);
+
+  bool found = false;
+  for (const auto& r : results) {
+    if (r.find("\xC3\x84pfel") != std::string::npos) {
+      found = true;
+    }
+  }
+  EXPECT_TRUE(found) << "results=" << results.size();
+}
+
 TEST_F(FilesystemTests, test_wildcard_double_windows_drive_root) {
   if (!isPlatform(PlatformType::TYPE_WINDOWS)) {
     GTEST_SKIP() << "Windows drive root test is Windows-only";

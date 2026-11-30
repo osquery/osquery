@@ -373,7 +373,7 @@ Notes:
 
 - The limit counts files and directories before `GLOB_FILES`/`GLOB_FOLDERS` filtering, so a files-only query can return fewer rows than the limit.
 - Entries are visited in filesystem order rather than `glob()` sorted order. This applies even when the limit is `0` (unbounded): result ordering differs from earlier releases. When the limit is reached, which entries are returned is therefore not deterministic.
-- Patterns with wildcards in the leaf prefix (such as `/dir/p*e%%`) expand with `glob()` before the limit applies.
+- Patterns with wildcards in the leaf prefix (such as `/dir/p*e%%`) expand with `glob()` before the limit applies, and so do patterns with a backslash escape on POSIX and, on Windows, a non-ASCII leaf prefix. A wildcard root (such as `/wide/%/%%`) expands the root directories with `glob()` before the limit applies, but their children are still streamed.
 
 ## Linux-only runtime control flags
 

@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <algorithm>
 #include <codecvt>
 #include <set>
 #include <sstream>
@@ -476,8 +477,20 @@ static void genGlobs(std::string path,
     // Literal leaf prefix (or empty for "dir/**") can stream its children
     // directly, so the cap applies during initial enumeration without
     // batch-materializing.
+#ifdef WIN32
+    // FindFirstFileW folds case with the filesystem table, which a byte-wise
+    // comparison can't reproduce for non-ASCII names, so those go through
+    // platformGlob.
+    const bool ascii_prefix =
+        std::all_of(leaf_prefix.begin(), leaf_prefix.end(), [](char c) {
+          return static_cast<unsigned char>(c) < 0x80;
+        });
+#else
+    const bool ascii_prefix = true;
+#endif
+
     const bool can_stream =
-        sep != std::string::npos && !has_escape &&
+        sep != std::string::npos && !has_escape && ascii_prefix &&
         leaf_prefix.find_first_of("*?[{") == std::string::npos;
 
     std::vector<std::string> roots;
