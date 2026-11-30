@@ -50,7 +50,7 @@ HIDDEN_FLAG(bool, allow_unsafe, false, "Allow unsafe executable permissions");
 namespace {
 const size_t kMaxRecursiveGlobs = 64;
 
-constexpr std::size_t kBlockSize = 16384;
+constexpr std::size_t kBlockSize = 65536;
 
 Status checkFileReadLimit(std::size_t file_size,
                           const fs::path& path,

@@ -41,6 +41,27 @@ class SipHash24 {
   void update(const void* data, size_t size) {
     const auto* bytes = static_cast<const unsigned char*>(data);
     total_ += size;
+    if (buffer_size_ > 0) {
+      while (size > 0 && buffer_size_ < 8) {
+        buffer_ |= static_cast<uint64_t>(*bytes++) << (8 * buffer_size_);
+        if (++buffer_size_ == 8) {
+          block(buffer_);
+          buffer_ = 0;
+          buffer_size_ = 0;
+        }
+        --size;
+      }
+    }
+    while (size >= 8) {
+      uint64_t m;
+      memcpy(&m, bytes, 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+      m = __builtin_bswap64(m);
+#endif
+      block(m);
+      bytes += 8;
+      size -= 8;
+    }
     for (size_t i = 0; i < size; ++i) {
       buffer_ |= static_cast<uint64_t>(bytes[i]) << (8 * buffer_size_);
       if (++buffer_size_ == 8) {
