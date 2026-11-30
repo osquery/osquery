@@ -149,10 +149,11 @@ void genPackage(const std::string& path, Row& r, Logger& logger) {
 void genSiteDirectories(const std::string& site,
                         QueryData& results,
                         Logger& logger,
-                        const std::int64_t& user_id) {
+                        const std::int64_t& user_id,
+                        bool recursive) {
   std::vector<std::string> directories;
 
-  if (!listDirectoriesInDirectory(site, directories, true).ok()) {
+  if (!listDirectoriesInDirectory(site, directories, recursive).ok()) {
     return;
   }
 
@@ -326,7 +327,13 @@ QueryData genPythonPackagesImpl(QueryContext& context, Logger& logger) {
     }
   }
   for (const auto& key : paths) {
-    genSiteDirectories(key, results, logger, 0);
+    // A user-provided directory may be any parent of one or more
+    // site-packages trees, so keep searching it recursively. The
+    // enumerated paths are already site-packages directories, where
+    // PEP 376 places .dist-info/.egg-info directly inside, so listing
+    // them without recursion is enough and avoids walking every
+    // installed package subtree.
+    genSiteDirectories(key, results, logger, 0, directory_filter);
   }
   // If user has specified `where directory = "path"` then return results early.
   if (directory_filter) {
@@ -336,17 +343,21 @@ QueryData genPythonPackagesImpl(QueryContext& context, Logger& logger) {
   // Enumerate user installed python packages
   auto user_paths = getUserPathList(context);
   for (const auto& user_path : user_paths) {
+    // On Windows these are Python InstallPath values (for example
+    // C:\Python311\), with the packages beneath them; on POSIX they
+    // resolve to site-packages directories.
     genSiteDirectories(user_path.at("path").stringValue,
                        results,
                        logger,
-                       user_path.at("user_id").intValue);
+                       user_path.at("user_id").intValue,
+                       isPlatform(PlatformType::TYPE_WINDOWS));
   }
 
   if (isPlatform(PlatformType::TYPE_OSX)) {
     for (const auto& dir : kDarwinPythonPath) {
       std::vector<std::string> versions = traverseVersions(dir);
       for (const auto& site_path : versions) {
-        genSiteDirectories(site_path, results, logger, 0);
+        genSiteDirectories(site_path, results, logger, 0, false);
       }
     }
   } else if (isPlatform(PlatformType::TYPE_WINDOWS)) {
@@ -355,7 +366,7 @@ QueryData genPythonPackagesImpl(QueryContext& context, Logger& logger) {
     auto win_paths = listWinPythonPaths(installPathKey);
 
     for (const auto& win_path : win_paths) {
-      genSiteDirectories(win_path, results, logger, 0);
+      genSiteDirectories(win_path, results, logger, 0, true);
     }
   }
 
