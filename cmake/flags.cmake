@@ -76,7 +76,6 @@ function(setupBuildFlags)
     )
 
     if(NOT "${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
-      list(APPEND posix_common_compile_options INTERFACE -Oz)
 
       # Fortified libc calls require optimization, so they are not enabled in
       # Debug builds. Undefine first to override any default level (the macOS
