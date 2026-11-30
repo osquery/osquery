@@ -79,6 +79,12 @@ constexpr auto kGrpcTimeoutSeconds = 5;
 // tasks, namespaces) and is kept finite for memory safety.
 constexpr int kMaxRecvMessageBytes = 128 * 1024 * 1024;
 
+// Upper bound on an index/manifest blob read for image size discovery, in line
+// with containerd's MaxManifestSize. containerd applies that only to the
+// top-level manifest it resolves from a registry, so a child manifest or an
+// imported image can still point at an arbitrarily large blob.
+constexpr int64_t kMaxManifestBytes = 4 * 1024 * 1024;
+
 // Boolean string representations for table columns
 constexpr const char* kBoolTrue = "1";
 constexpr const char* kBoolFalse = "0";
@@ -645,11 +651,12 @@ listContainers(const ContainerdConnection& conn,
 }
 
 /**
- * @brief Read a content-store blob in full by digest.
+ * @brief Read an index/manifest blob by digest, up to kMaxManifestBytes.
  *
  * Returns nullopt on RPC failure (e.g. the blob was garbage-collected between
- * listing and reading) and logs at VLOG: a missing blob only degrades the
- * computed image size, it does not make the rest of the row wrong.
+ * listing and reading) or an oversized blob, and logs at VLOG: a missing blob
+ * only degrades the computed image size, it does not make the rest of the row
+ * wrong.
  */
 [[nodiscard]] std::optional<std::string> readContentBlob(
     const ContainerdConnection& conn,
@@ -662,6 +669,9 @@ listContainers(const ContainerdConnection& conn,
 
   containerd::services::content::v1::ReadContentRequest request;
   request.set_digest(digest);
+  // A zero size streams the whole blob. One byte past the cap lets the daemon
+  // stop early while still revealing an oversized blob.
+  request.set_size(kMaxManifestBytes + 1);
 
   grpc::ClientContext context;
   createContextWithTimeout(context, namespace_name);
@@ -680,6 +690,12 @@ listContainers(const ContainerdConnection& conn,
     VLOG(1) << "Failed to read containerd content blob " << digest
             << " in namespace " << namespace_name << ": "
             << status.error_message();
+    return std::nullopt;
+  }
+  if (static_cast<int64_t>(blob.size()) > kMaxManifestBytes) {
+    VLOG(1) << "Skipping containerd content blob " << digest << " in namespace "
+            << namespace_name << ": larger than " << kMaxManifestBytes
+            << " bytes";
     return std::nullopt;
   }
   return blob;
