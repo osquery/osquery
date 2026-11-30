@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <osquery/core/tables.h>
+#include <osquery/utils/json/json.h>
 
 namespace osquery {
 namespace tables {
@@ -27,6 +28,14 @@ namespace tables {
  */
 [[nodiscard]] std::optional<std::vector<std::string>> namespaceFilter(
     const std::string& flag_namespace, const QueryContext& context);
+
+/**
+ * @brief The entry of an image index's `manifests` array that image size
+ * follows, as containerd's Image.Size does: the first host-platform manifest,
+ * else the first entry without a platform (e.g. a nested index), else nullptr.
+ */
+[[nodiscard]] const rapidjson::Value* selectIndexManifest(
+    const rapidjson::Value& manifests);
 
 } // namespace tables
 } // namespace osquery

@@ -780,8 +780,8 @@ bool manifestMatchesHost(const rapidjson::Value& manifest) {
  * @brief Sum of an image's packed content-store blobs.
  *
  * Mirrors containerd's images.Image.Size (what `ctr images ls` prints): every
- * descriptor reachable from the target, with a multi-arch index narrowed to the
- * single host-platform manifest. Only index/manifest blobs are read from the
+ * descriptor reachable from the target, with each index narrowed to one entry
+ * (see selectIndexManifest). Only index/manifest blobs are read from the
  * content store; config and layer sizes come from the descriptors those
  * manifests list, so the common single-manifest image costs one extra RPC.
  */
@@ -819,17 +819,13 @@ int64_t sumContentSize(const ContainerdConnection& conn,
     if (!root.HasMember("manifests") || !root["manifests"].IsArray()) {
       return total;
     }
-    for (const auto& manifest : root["manifests"].GetArray()) {
-      if (!manifest.IsObject() || !manifestMatchesHost(manifest)) {
-        continue;
-      }
+    if (const auto* manifest = selectIndexManifest(root["manifests"])) {
       total += sumContentSize(conn,
                               namespace_name,
-                              descriptorField(manifest, "mediaType"),
-                              descriptorField(manifest, "digest"),
-                              descriptorSize(manifest),
+                              descriptorField(*manifest, "mediaType"),
+                              descriptorField(*manifest, "digest"),
+                              descriptorSize(*manifest),
                               depth + 1);
-      break; // one manifest per host platform, matching containerd
     }
     return total;
   }
@@ -1105,6 +1101,23 @@ void queryContainerSpecsInNamespace(const ContainerdConnection& conn,
 }
 
 } // anonymous namespace
+
+const rapidjson::Value* selectIndexManifest(const rapidjson::Value& manifests) {
+  const rapidjson::Value* platformless = nullptr;
+  for (const auto& manifest : manifests.GetArray()) {
+    if (!manifest.IsObject()) {
+      continue;
+    }
+    if (manifestMatchesHost(manifest)) {
+      return &manifest;
+    }
+    if (platformless == nullptr &&
+        (!manifest.HasMember("platform") || manifest["platform"].IsNull())) {
+      platformless = &manifest;
+    }
+  }
+  return platformless;
+}
 
 /**
  * @brief Entry point for containerd_containers table.
