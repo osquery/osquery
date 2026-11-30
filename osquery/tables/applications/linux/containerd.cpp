@@ -1165,8 +1165,11 @@ QueryData genContainerdImages(QueryContext& context) {
 
       if (image.has_target()) {
         r["digest"] = image.target().digest();
-        r["size_bytes"] = std::to_string(
-            computeImageSize(conn, namespace_name, image.target()));
+        // Costs one or more content-store reads per image; skip when unused.
+        if (context.isColumnUsed("size_bytes")) {
+          r["size_bytes"] = std::to_string(
+              computeImageSize(conn, namespace_name, image.target()));
+        }
         r["media_type"] = image.target().media_type();
       } else {
         r["digest"] = "";
