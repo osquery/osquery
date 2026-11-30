@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace osquery {
 
@@ -41,6 +42,34 @@ class SipHash24 {
   void update(const void* data, size_t size) {
     const auto* bytes = static_cast<const unsigned char*>(data);
     total_ += size;
+    if (buffer_size_ > 0) {
+      // Complete the partial block only; the rest goes through the fast
+      // path below.
+      const size_t missing = 8 - buffer_size_;
+      const size_t take = size < missing ? size : missing;
+      for (size_t i = 0; i < take; ++i) {
+        buffer_ |= static_cast<uint64_t>(*bytes++) << (8 * buffer_size_);
+        ++buffer_size_;
+      }
+      size -= take;
+      if (buffer_size_ == 8) {
+        block(buffer_);
+        buffer_ = 0;
+        buffer_size_ = 0;
+      }
+    }
+    // The partial block above is always complete here, so buffer_size_ is 0
+    // and the word loop can compress whole blocks directly.
+    while (size >= 8) {
+      uint64_t m;
+      std::memcpy(&m, bytes, 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+      m = __builtin_bswap64(m);
+#endif
+      block(m);
+      bytes += 8;
+      size -= 8;
+    }
     for (size_t i = 0; i < size; ++i) {
       buffer_ |= static_cast<uint64_t>(bytes[i]) << (8 * buffer_size_);
       if (++buffer_size_ == 8) {
