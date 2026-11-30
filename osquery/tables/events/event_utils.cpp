@@ -9,9 +9,15 @@
 
 #include <filesystem>
 
+#include <osquery/filesystem/filesystem.h>
 #include <osquery/hashing/hashing.h>
-#include <osquery/sql/sql.h>
 #include <osquery/tables/events/event_utils.h>
+
+#if !defined(WIN32)
+#include <sys/stat.h>
+#else
+#include <osquery/sql/sql.h>
+#endif
 
 namespace osquery {
 
@@ -20,6 +26,23 @@ const std::set<std::string> kCommonFileColumns = {
 };
 
 void decorateFileEvent(const std::string& path, bool hash, Row& r) {
+#if !defined(WIN32)
+  struct stat file_stat {};
+  struct stat link_stat {};
+  if (lstat(path.c_str(), &link_stat) == 0) {
+    if (stat(path.c_str(), &file_stat) != 0) {
+      file_stat = link_stat;
+    }
+    r["inode"] = BIGINT(file_stat.st_ino);
+    r["uid"] = BIGINT(file_stat.st_uid);
+    r["gid"] = BIGINT(file_stat.st_gid);
+    r["mode"] = lsperms(file_stat.st_mode);
+    r["size"] = BIGINT(file_stat.st_size);
+    r["atime"] = BIGINT(file_stat.st_atime);
+    r["mtime"] = BIGINT(file_stat.st_mtime);
+    r["ctime"] = BIGINT(file_stat.st_ctime);
+  }
+#else
   auto results = SQL::selectAllFrom("file", "path", EQUALS, path);
   if (results.size() == 1) {
     auto& row = results.at(0);
@@ -29,6 +52,7 @@ void decorateFileEvent(const std::string& path, bool hash, Row& r) {
       }
     }
   }
+#endif
 
   // A path whose type cannot be read is not hashed.
   std::error_code ec;
