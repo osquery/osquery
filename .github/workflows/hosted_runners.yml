@@ -37,6 +37,11 @@ concurrency:
   group: hosted-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+# Jobs only need to read the repository by default; jobs that need more
+# declare their own permissions block.
+permissions:
+  contents: read
+
 # Please remember to update values for both x86 and aarch64 workflows.
 env:
   PACKAGING_REPO: https://github.com/osquery/osquery-packaging
@@ -75,6 +80,7 @@ jobs:
     - name: Clone the osquery repository
       uses: actions/checkout@v7
       with:
+        persist-credentials: false
         path: ${{ steps.build_paths.outputs.SOURCE }}
         fetch-depth: 0
 
@@ -108,6 +114,8 @@ jobs:
     steps:
     - name: Clone the osquery repository
       uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Install python pre-requisites
       run: pip3 install -r ./tools/ci/scripts/cve/requirements.txt
@@ -126,6 +134,8 @@ jobs:
     steps:
     - name: Clone the osquery repository
       uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: genwebsitejson.py
       run: python3 tools/codegen/genwebsitejson.py --specs=specs/
@@ -171,6 +181,7 @@ jobs:
     - name: Clone the osquery repository
       uses: actions/checkout@v7
       with:
+        persist-credentials: false
         path: ${{ steps.build_paths.outputs.SOURCE }}
         fetch-depth: 0
 
@@ -259,7 +270,7 @@ jobs:
   compiler_cache_lookup:
     runs-on: ubuntu-22.04
     permissions:
-      actions: read
+      actions: read  # Required to list workflow runs and their compiler cache artifacts
     outputs:
       caches: ${{ steps.lookup.outputs.result || '{}' }}
 
@@ -343,7 +354,7 @@ jobs:
     needs: [check_code_style, check_libraries_manifest, compiler_cache_lookup]
 
     permissions:
-      actions: read
+      actions: read  # Required to download compiler cache artifacts from other workflow runs
       contents: read
 
     env:
@@ -408,6 +419,7 @@ jobs:
     - name: Clone the osquery repository
       uses: actions/checkout@v7
       with:
+        persist-credentials: false
         path: ${{ steps.build_paths.outputs.SOURCE }}
         fetch-depth: 0
 
@@ -686,7 +698,7 @@ jobs:
     needs: [check_code_style, check_libraries_manifest, compiler_cache_lookup]
 
     permissions:
-      actions: read
+      actions: read  # Required to download compiler cache artifacts from other workflow runs
       contents: read
 
     runs-on: macos-26
@@ -751,6 +763,7 @@ jobs:
     - name: Clone the osquery repository
       uses: actions/checkout@v7
       with:
+        persist-credentials: false
         fetch-depth: 0
         path: ${{ steps.build_paths.outputs.REL_SOURCE }}
 
@@ -1002,6 +1015,7 @@ jobs:
     - name: Clone the osquery repository
       uses: actions/checkout@v7
       with:
+        persist-credentials: false
         fetch-depth: 1
 
     - name: Install Python dependencies
@@ -1100,6 +1114,7 @@ jobs:
       - name: Clone the osquery repository
         uses: actions/checkout@v7
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - uses: actions/download-artifact@v8
@@ -1174,7 +1189,7 @@ jobs:
     needs: [check_code_style, check_libraries_manifest, compiler_cache_lookup]
 
     permissions:
-      actions: read
+      actions: read  # Required to download compiler cache artifacts from other workflow runs
       contents: read
 
     env:
@@ -1256,6 +1271,7 @@ jobs:
     - name: Clone the osquery repository
       uses: actions/checkout@v7
       with:
+        persist-credentials: false
         fetch-depth: 0
         path: ${{ steps.build_paths.outputs.REL_SOURCE }}
 

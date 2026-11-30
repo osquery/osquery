@@ -9,9 +9,7 @@ on:
   schedule:
     - cron: "43 6 * * *"
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: update-ca-bundle
@@ -29,6 +27,9 @@ jobs:
 
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write  # Required to push the automation branch
+      pull-requests: write  # Required to open and edit the pull request
 
     steps:
       - name: Clone the osquery repository
@@ -36,6 +37,7 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Download and verify the CA bundle
         id: update
@@ -55,6 +57,9 @@ jobs:
           BASE_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+
+          # Only this step gets push credentials; they come from GH_TOKEN
+          gh auth setup-git
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
