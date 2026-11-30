@@ -12,6 +12,7 @@
 #include <osquery/core/flags.h>
 #include <osquery/core/tables.h>
 #include <osquery/logger/logger.h>
+#include <osquery/tables/applications/linux/containerd.h>
 #include <osquery/utils/json/json.h>
 
 #include <containerd/containers.grpc.pb.h>
@@ -64,6 +65,26 @@ FLAG(string,
      "Containerd namespace to query (empty = all namespaces)");
 
 namespace tables {
+
+std::optional<std::vector<std::string>> namespaceFilter(
+    const std::string& flag_namespace, const QueryContext& context) {
+  std::set<std::string> constrained;
+  if (auto it = context.constraints.find("namespace");
+      it != context.constraints.end() && it->second.exists(EQUALS)) {
+    constrained = it->second.getAll(EQUALS);
+  }
+
+  if (!flag_namespace.empty()) {
+    if (!constrained.empty() && constrained.count(flag_namespace) == 0) {
+      return std::vector<std::string>{};
+    }
+    return std::vector<std::string>{flag_namespace};
+  }
+  if (!constrained.empty()) {
+    return std::vector<std::string>(constrained.begin(), constrained.end());
+  }
+  return std::nullopt;
+}
 
 namespace {
 
@@ -370,28 +391,17 @@ listNamespaces(const ContainerdConnection& conn) {
 /**
  * @brief Get list of containerd namespaces to query.
  *
- * Returns either the single namespace specified by FLAGS_containerd_namespace,
- * or all available namespaces if no specific namespace is requested.
+ * See namespaceFilter; when neither the flag nor a constraint narrows the
+ * scan, every namespace the daemon reports is queried.
  */
-std::vector<std::string> getNamespacesToQuery(const ContainerdConnection& conn,
-                                              QueryContext& query_context) {
+std::vector<std::string> getNamespacesToQuery(
+    const ContainerdConnection& conn, const QueryContext& query_context) {
+  if (auto filtered =
+          namespaceFilter(FLAGS_containerd_namespace, query_context)) {
+    return std::move(*filtered);
+  }
+
   std::vector<std::string> namespaces;
-
-  // A `WHERE namespace = ...` / `IN (...)` constraint lets us query only those
-  // namespaces, skipping the ListNamespaces RPC and every other namespace.
-  if (query_context.constraints["namespace"].exists(EQUALS)) {
-    for (const auto& ns :
-         query_context.constraints["namespace"].getAll(EQUALS)) {
-      namespaces.push_back(ns);
-    }
-    return namespaces;
-  }
-
-  if (!FLAGS_containerd_namespace.empty()) {
-    namespaces.push_back(FLAGS_containerd_namespace);
-    return namespaces;
-  }
-
   // List all namespaces. On failure listNamespaces returns empty, so we return
   // empty too rather than assuming "default": that namespace is often empty on
   // Kubernetes nodes (containers live under "k8s.io"), so inventing it would

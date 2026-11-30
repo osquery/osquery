@@ -8,6 +8,7 @@
 function(osqueryTablesApplicationsMain)
   if(OSQUERY_BUILD_TESTS)
     add_subdirectory("posix/tests")
+    add_subdirectory("linux/tests")
     add_subdirectory("chrome/tests")
     add_subdirectory("tests")
   endif()
@@ -84,6 +85,12 @@ function(generateOsqueryTablesApplications)
     vscode_extensions.h
   )
 
+  if(DEFINED PLATFORM_LINUX)
+    list(APPEND public_header_files
+      linux/containerd.h
+    )
+  endif()
+
   if(DEFINED PLATFORM_POSIX)
     list(APPEND public_header_files
       posix/prometheus_metrics.h
@@ -115,6 +122,10 @@ function(generateOsqueryTablesApplications)
 
   if(DEFINED PLATFORM_POSIX)
     add_test(NAME osquery_tables_applications_posix_tests_prometheusmetricstests-test COMMAND osquery_tables_applications_posix_tests_prometheusmetricstests-test)
+  endif()
+
+  if(DEFINED PLATFORM_LINUX)
+    add_test(NAME osquery_tables_applications_linux_tests_containerdtests-test COMMAND osquery_tables_applications_linux_tests_containerdtests-test)
   endif()
 endfunction()
 
