@@ -140,9 +140,8 @@ typedef struct _DIRECTORY_STRING {
 std::string parseExecutablePath(const std::vector<UCHAR>& data,
                                 DWORD hash_string_offset,
                                 DWORD hash_string_size) {
-  if (hash_string_offset == 0 ||
-      static_cast<size_t>(hash_string_offset) + hash_string_size >
-          data.size()) {
+  if (hash_string_offset == 0 || hash_string_offset > data.size() ||
+      hash_string_size > data.size() - hash_string_offset) {
     return {};
   }
   auto path_wstr = (PWCHAR)(&data[0] + hash_string_offset);

@@ -71,6 +71,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
   elseif(DEFINED PLATFORM_WINDOWS)
     list(APPEND source_files
       windows/certificates_tests.cpp
+      windows/prefetch_tests.cpp
       windows/processes_tests.cpp
       windows/programs_tests.cpp
       windows/recent_files_tests.cpp
