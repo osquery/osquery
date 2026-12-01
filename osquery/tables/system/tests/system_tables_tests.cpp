@@ -430,14 +430,15 @@ void setStatNsec(detail::HashStat& st, long mtime_nsec, long ctime_nsec) {
 #endif
 }
 
-/// A stat with every field statInvalid looks at set to something recognizable.
+/// A stat with every field statInvalid looks at set to a distinct value, so a
+/// comparison against the wrong cached field shows up as a failure.
 detail::HashStat baseStat() {
   detail::HashStat st{};
   st.st_ino = 42;
   st.st_size = 1024;
   st.st_mtime = 1700000000;
-  st.st_ctime = 1700000000;
-  setStatNsec(st, 500, 500);
+  st.st_ctime = 1700000300;
+  setStatNsec(st, 100, 200);
   return st;
 }
 
@@ -464,18 +465,18 @@ TEST_F(HashCacheStatTests, a_change_to_any_compared_field_invalidates) {
   EXPECT_TRUE(detail::statInvalid(st, cached)) << "mtime";
 
   st = baseStat();
-  st.st_ctime = 1700000001;
+  st.st_ctime = 1700000301;
   EXPECT_TRUE(detail::statInvalid(st, cached)) << "ctime";
 
   if (!isPlatform(PlatformType::TYPE_WINDOWS)) {
     // _stat has no sub-second fields, so statFields reports zero for both and
     // there is nothing to vary there.
     st = baseStat();
-    setStatNsec(st, 501, 500);
+    setStatNsec(st, 101, 200);
     EXPECT_TRUE(detail::statInvalid(st, cached)) << "mtime nsec";
 
     st = baseStat();
-    setStatNsec(st, 500, 501);
+    setStatNsec(st, 100, 201);
     EXPECT_TRUE(detail::statInvalid(st, cached)) << "ctime nsec";
   }
 }

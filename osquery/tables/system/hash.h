@@ -14,15 +14,20 @@
 #include <sys/stat.h>
 // clang-format on
 
+#include <ctime>
+
 namespace osquery {
 namespace tables {
 namespace detail {
 
 /// The stat output as the hash cache sees it, _stat under the MSVC CRT.
+/// Both names are also function names, so the struct is named with the
+/// global scope operator: an unqualified elaborated name would declare a new
+/// incomplete type in this namespace instead of referring to the CRT's.
 #if defined(WIN32)
-using HashStat = struct _stat;
+using HashStat = struct ::_stat;
 #else
-using HashStat = struct stat;
+using HashStat = struct ::stat;
 #endif
 
 /**
