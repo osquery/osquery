@@ -198,9 +198,12 @@ std::vector<std::string> Query::getStoredQueryNames() {
 bool Query::isQueryNameInDatabase() const {
   // Listing the results key, without reading it, tells a first run from
   // results that exist but cannot be read. Only the keys starting with the
-  // name are scanned, rather than every stored key.
+  // name are scanned, rather than every stored key. A failed scan is not taken
+  // for a first run either, which would overwrite results that may exist.
   std::vector<std::string> keys;
-  scanDatabaseKeys(kQueries, keys, name_);
+  if (!scanDatabaseKeys(kQueries, keys, name_).ok()) {
+    return true;
+  }
   return std::find(keys.begin(), keys.end(), name_) != keys.end();
 }
 

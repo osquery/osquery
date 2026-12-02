@@ -50,6 +50,10 @@ DECLARE_bool(disable_events);
 
 RecursiveMutex kAttachMutex;
 
+/// Aliases that xCreate() failed to create on this thread. xCreate() cannot
+/// report them, so attachVirtualTables() compares the count around attaching.
+static thread_local size_t kFailedAliases = 0;
+
 namespace tables {
 namespace sqlite {
 /// For planner and debugging an incrementing cursor ID is used.
@@ -690,7 +694,10 @@ int xCreate(sqlite3* db,
   if (argc > 2 && name == argv[2]) {
     for (const auto& alias : aliases) {
       statement = "CREATE VIRTUAL TABLE temp." + alias + " USING " + name;
-      sqlite3_exec(db, statement.c_str(), nullptr, nullptr, nullptr);
+      if (sqlite3_exec(db, statement.c_str(), nullptr, nullptr, nullptr) !=
+          SQLITE_OK) {
+        ++kFailedAliases;
+      }
     }
   }
 
@@ -1235,6 +1242,7 @@ bool attachVirtualTables(const SQLiteDBInstanceRef& instance) {
   PluginResponse response;
   bool is_extension = false;
   bool complete = true;
+  const auto failed_aliases = kFailedAliases;
 
   for (const auto& name : RegistryFactory::get().names("table")) {
     // A disabled table is never attached, so it cannot be left out.
@@ -1272,6 +1280,7 @@ bool attachVirtualTables(const SQLiteDBInstanceRef& instance) {
       complete = false;
     }
   }
-  return complete;
+  // A table whose alias failed is attached, but the alias is not.
+  return complete && kFailedAliases == failed_aliases;
 }
 } // namespace osquery

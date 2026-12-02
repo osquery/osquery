@@ -348,6 +348,35 @@ TEST_F(SQLiteUtilTests, test_contended_connection_retries_failed_attach) {
   tables->remove("test_table");
 }
 
+TEST_F(SQLiteUtilTests, test_contended_connection_retries_failed_alias) {
+  auto primary = SQLiteDBManager::get();
+  ASSERT_TRUE(primary->isPrimary());
+
+  // The requests made while a connection is built and inside the table's
+  // xCreate() succeed; the third one, creating the alias, fails. The table
+  // is attached but its alias is not.
+  auto tables = RegistryFactory::get().registry("table");
+  auto table = std::make_shared<flakyAliasTablePlugin>();
+  table->columns_requests_left = 2;
+  ASSERT_TRUE(tables->add("test_table", table).ok());
+  auto query_alias = [] {
+    auto dbc = SQLiteDBManager::get();
+    EXPECT_FALSE(dbc->isPrimary());
+    QueryData results;
+    return queryInternal("select x from test_alias", results, dbc);
+  };
+
+  EXPECT_FALSE(query_alias().ok());
+  EXPECT_EQ(table->columns_requests_left, 0);
+
+  // Found only if the connection without the alias was not cached.
+  table->columns_requests_left = -1;
+  auto status = query_alias();
+  EXPECT_TRUE(status.ok()) << status.getMessage();
+
+  tables->remove("test_table");
+}
+
 TEST_F(SQLiteUtilTests, test_contended_connection_reuse_is_clean) {
   auto primary = SQLiteDBManager::get();
   ASSERT_TRUE(primary->isPrimary());

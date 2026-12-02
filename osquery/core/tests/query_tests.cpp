@@ -301,6 +301,9 @@ class UnreadableKeyDatabasePlugin : public DatabasePlugin {
               std::vector<std::string>& results,
               const std::string& prefix,
               uint64_t) const override {
+    if (fail_scan) {
+      return Status(1, "Scan failed");
+    }
     for (const auto& item : data) {
       if (item.first.compare(0, prefix.size(), prefix) == 0) {
         results.push_back(item.first);
@@ -310,6 +313,7 @@ class UnreadableKeyDatabasePlugin : public DatabasePlugin {
   }
 
   std::string unreadable_key;
+  bool fail_scan{false};
   std::map<std::string, std::string> data;
 };
 
@@ -351,6 +355,17 @@ TEST_F(QueryTests, test_unreadable_results_are_not_a_first_run) {
   EXPECT_EQ(counter, 1UL);
   EXPECT_TRUE(epoch_dr.added.empty());
   EXPECT_EQ(epoch_dr.removed.size(), getTestDBExpectedResults().size() - 1);
+
+  // Nor is a failed scan of the keys: the results are diffed as usual.
+  plugin->unreadable_key.clear();
+  plugin->fail_scan = true;
+  EXPECT_TRUE(cf.isQueryNameInDatabase());
+  DiffResults scan_dr;
+  auto all_results = getTestDBExpectedResults();
+  EXPECT_TRUE(cf.addNewResults(all_results, 0, counter, scan_dr).ok());
+  EXPECT_EQ(counter, 2UL);
+  EXPECT_EQ(scan_dr.added.size(), all_results.size() - 1);
+  plugin->fail_scan = false;
 
   rf.setActive("database", previous_plugin);
   rf.registry("database")->remove("unreadable_key");
