@@ -195,21 +195,13 @@ std::vector<std::string> Query::getStoredQueryNames() {
   return results;
 }
 
-/// True if the results key of a query is listed. Only needed when its epoch
-/// could not be read, to tell a first run from an epoch that is missing or
-/// unreadable next to existing results.
-static bool isResultsKeyListed(const std::string& name) {
-  std::vector<std::string> keys;
-  scanDatabaseKeys(kQueries, keys, name);
-  return std::find(keys.begin(), keys.end(), name) != keys.end();
-}
-
 bool Query::isQueryNameInDatabase() const {
-  // A point lookup of the epoch key, which exists only while the results do,
-  // rather than a scan of every stored key.
-  std::string raw;
-  return getDatabaseValue(kQueries, name_ + "epoch", raw).ok() ||
-         isResultsKeyListed(name_);
+  // Listing the results key, without reading it, tells a first run from
+  // results that exist but cannot be read. Only the keys starting with the
+  // name are scanned, rather than every stored key.
+  std::vector<std::string> keys;
+  scanDatabaseKeys(kQueries, keys, name_);
+  return std::find(keys.begin(), keys.end(), name_) != keys.end();
 }
 
 static inline void saveQuery(const std::string& name,
@@ -234,21 +226,26 @@ void Query::getQueryStatus(uint64_t epoch,
                            bool& new_query_epoch,
                            bool& new_query_sql,
                            std::string& stored_epoch) const {
-  // Same check as isQueryNameInDatabase(), keeping the epoch value so that
-  // addNewResults() compares its hash without reading it a second time. The
-  // stored results are not read here: a matching hash never needs them.
-  bool epoch_read =
-      getDatabaseValue(kQueries, name_ + "epoch", stored_epoch).ok();
-  if (!epoch_read) {
-    stored_epoch.clear();
-  }
-  if (!epoch_read && !isResultsKeyListed(name_)) {
+  // The epoch value is kept so that addNewResults() compares its hash without
+  // reading it a second time. The stored results are not read here: a
+  // matching hash never needs them.
+  stored_epoch.clear();
+  if (!isQueryNameInDatabase()) {
     // This is the first encounter of the scheduled query.
     new_query_epoch = true;
     new_query_sql = true;
     LOG(INFO) << "Storing initial results for new scheduled query: " << name_;
     saveQuery(name_, query_);
-  } else if ((epoch_read ? std::stoull(stored_epoch) : 0) != epoch) {
+    return;
+  }
+
+  uint64_t previous_epoch = 0;
+  if (getDatabaseValue(kQueries, name_ + "epoch", stored_epoch).ok()) {
+    previous_epoch = std::stoull(stored_epoch);
+  } else {
+    stored_epoch.clear();
+  }
+  if (previous_epoch != epoch) {
     new_query_epoch = true;
     LOG(INFO) << "New Epoch " << epoch << " for scheduled query " << name_;
   } else if (isNewQuerySql()) {

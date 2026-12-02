@@ -295,5 +295,21 @@ void DatabasePluginTests::testScanPrefix() {
   s = getPlugin()->scan(kQueries, keys, "nomatch.", 0);
   EXPECT_TRUE(s.ok());
   EXPECT_TRUE(keys.empty());
+
+  // The prefix is literal: a quote, '_' and '%' match only themselves, and
+  // case matters.
+  getPlugin()->put(kQueries, "owner's_q", "6");
+  getPlugin()->put(kQueries, "ownerXs_q", "7");
+  getPlugin()->put(kQueries, "OWNER's_q", "8");
+  getPlugin()->put(kQueries, "pct%x", "9");
+  getPlugin()->put(kQueries, "pctax", "10");
+  keys.clear();
+  s = getPlugin()->scan(kQueries, keys, "owner's_", 0);
+  EXPECT_TRUE(s.ok());
+  EXPECT_EQ(keys, std::vector<std::string>({"owner's_q"}));
+  keys.clear();
+  s = getPlugin()->scan(kQueries, keys, "pct%", 0);
+  EXPECT_TRUE(s.ok());
+  EXPECT_EQ(keys, std::vector<std::string>({"pct%x"}));
 }
 } // namespace osquery

@@ -212,6 +212,37 @@ TEST_F(QueryTests, test_query_name_with_expired_results) {
   EXPECT_TRUE(cf.isQueryNameInDatabase());
 }
 
+TEST_F(QueryTests, test_epoch_without_results_is_a_first_run) {
+  // Config::purge() deletes the results before the epoch, so a purge that
+  // stops in between leaves an epoch, with the hash of the results, and no
+  // results. That is a first run, even when the rows are unchanged.
+  auto query = getOsqueryScheduledQuery();
+  auto cf = Query("orphan_epoch_query", query);
+  DiffResults dr;
+  uint64_t counter = 128;
+  auto results = getTestDBExpectedResults();
+  ASSERT_TRUE(cf.addNewResults(results, 0, counter, dr).ok());
+  // Unchanged rows: the stored hash matches and nothing is reported.
+  ASSERT_TRUE(cf.addNewResults(results, 0, counter, dr).ok());
+  EXPECT_TRUE(dr.hasNoResults());
+  ASSERT_TRUE(deleteDatabaseValue(kQueries, "orphan_epoch_query").ok());
+  EXPECT_FALSE(cf.isQueryNameInDatabase());
+
+  DiffResults orphan_dr;
+  EXPECT_TRUE(cf.addNewResults(results, 0, counter, orphan_dr).ok());
+  EXPECT_EQ(counter, 0UL);
+  EXPECT_EQ(orphan_dr.added.size(), results.size());
+  EXPECT_TRUE(cf.isQueryNameInDatabase());
+
+  // The same with an epoch written before the hash was stored with it.
+  ASSERT_TRUE(deleteDatabaseValue(kQueries, "orphan_epoch_query").ok());
+  ASSERT_TRUE(setDatabaseValue(kQueries, "orphan_epoch_queryepoch", "0").ok());
+  DiffResults legacy_dr;
+  EXPECT_TRUE(cf.addNewResults(results, 0, counter, legacy_dr).ok());
+  EXPECT_EQ(counter, 0UL);
+  EXPECT_EQ(legacy_dr.added.size(), results.size());
+}
+
 /// A database where one key is listed but cannot be read, as after an I/O or
 /// checksum error on its stored value.
 class UnreadableKeyDatabasePlugin : public DatabasePlugin {
