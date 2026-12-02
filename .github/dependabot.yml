@@ -1,0 +1,17 @@
+version: 2
+
+updates:
+  # Keep the commit-hash pins in .github/workflows current, along with
+  # their version comments
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # Wait a week after a release before proposing it
+    cooldown:
+      default-days: 7
+    # One pull request per month for all action updates
+    groups:
+      github-actions:
+        patterns:
+          - "*"
