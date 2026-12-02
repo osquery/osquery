@@ -195,8 +195,9 @@ std::vector<std::string> Query::getStoredQueryNames() {
   return results;
 }
 
-/// True if the results key of a query is listed. Only needed when reading it
-/// failed, to tell a key that does not exist from one that cannot be read.
+/// True if the results key of a query is listed. Only needed when its epoch
+/// could not be read, to tell a first run from an epoch that is missing or
+/// unreadable next to existing results.
 static bool isResultsKeyListed(const std::string& name) {
   std::vector<std::string> keys;
   scanDatabaseKeys(kQueries, keys, name);

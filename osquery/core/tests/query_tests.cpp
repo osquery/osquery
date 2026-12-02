@@ -311,6 +311,16 @@ TEST_F(QueryTests, test_unreadable_results_are_not_a_first_run) {
   EXPECT_TRUE(unreadable_dr.hasNoResults());
   EXPECT_EQ(plugin->data, stored);
 
+  // An unreadable epoch is not a first run either: the results are still
+  // listed, so this run diffs against them and the counter keeps counting.
+  plugin->unreadable_key = "unreadable_queryepoch";
+  EXPECT_TRUE(cf.isQueryNameInDatabase());
+  DiffResults epoch_dr;
+  EXPECT_TRUE(cf.addNewResults(results, 0, counter, epoch_dr).ok());
+  EXPECT_EQ(counter, 1UL);
+  EXPECT_TRUE(epoch_dr.added.empty());
+  EXPECT_EQ(epoch_dr.removed.size(), getTestDBExpectedResults().size() - 1);
+
   rf.setActive("database", previous_plugin);
   rf.registry("database")->remove("unreadable_key");
 }
