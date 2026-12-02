@@ -365,13 +365,20 @@ TEST_F(HashTableTest, hashes_are_correct) {
 
 TEST_F(HashTableTest, test_cache_rehashes_rewritten_file_with_restored_mtime) {
   SetContent(0);
+
+  // last_write_time takes a time_t and writes a zero sub-second part, so the
+  // modification time is normalized through it before the first query. The
+  // restore below then reproduces the cached mtime exactly, including its
+  // nanoseconds, and the rehash can only come from the ctime comparison.
+  auto last_mtime = std::time(nullptr);
+  boost::filesystem::last_write_time(tmpPath, last_mtime);
+
   SQL r1(qry);
   ASSERT_EQ(r1.rows().size(), 1U);
   EXPECT_EQ(r1.rows()[0].at("md5"), contentMd5);
 
   // Not every filesystem stores sub-second timestamps, so let the clock move
-  // past the second the file was created in before rewriting it.
-  auto last_mtime = boost::filesystem::last_write_time(tmpPath);
+  // past the second the cached stat was taken in before rewriting the file.
   while (std::time(nullptr) <= last_mtime) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
