@@ -156,10 +156,13 @@ class Query {
    *
    * @param json  Json serialized results string
    * @param epoch  Epoch the results are from
+   * @param hash  Hash of the results, saved with the epoch
    *
    * @return the success or failure of the operation.
    */
-  Status saveQueryResults(const std::string& json, uint64_t epoch) const;
+  Status saveQueryResults(const std::string& json,
+                          uint64_t epoch,
+                          const std::string& hash) const;
 
   /**
    * @brief Get the epoch associated with the previous query results.
@@ -260,12 +263,12 @@ class Query {
   static std::vector<std::string> getStoredQueryNames();
 
  private:
-  /// getQueryStatus() that also returns the stored results JSON, if any.
-  /// Fails if the stored results exist but could not be read.
-  Status getQueryStatus(uint64_t epoch,
-                        bool& new_query_epoch,
-                        bool& new_query_sql,
-                        std::string& previous_json) const;
+  /// getQueryStatus() that also returns the stored epoch value ("<epoch>
+  /// <hash>"), empty if it could not be read.
+  void getQueryStatus(uint64_t epoch,
+                      bool& new_query_epoch,
+                      bool& new_query_sql,
+                      std::string& stored_epoch) const;
 
   /// The scheduled query's query string.
   std::string query_;
