@@ -172,11 +172,18 @@ The read request sends the enrollment **node_key** for identification. The distr
     "id1": 0,
     "id2": 0,
     "id3": 2,
+  },
+  "stats": {
+    "id1": {"wall_time_ms": 2, "user_time": 1, "system_time": 0, "memory": 0, "rows": 2},
+    "id2": {"wall_time_ms": 3, "user_time": 2, "system_time": 1, "memory": 4096, "rows": 2},
+    "id3": {"wall_time_ms": 0, "user_time": 0, "system_time": 0, "memory": 0, "rows": 0}
   }
 }
 ```
 
 As of osquery version 2.1.2, the distributed write API includes a top-level `statuses` key. These error codes correspond to SQLite error codes. Consider non-0 values to indicate query execution failures.
+
+The top-level `stats` key holds per-query statistics. `wall_time_ms` is the query's run time in milliseconds, `user_time` and `system_time` are the CPU time in milliseconds the osquery worker spent running it, and `memory` is the growth in the worker's resident memory in bytes. These four are present only when osquery could measure them. `rows` is the number of rows sent for the query under `queries`, and is always present, so a server can compare it with the number of rows it received.
 
 **Distributed write** response POST body:
 

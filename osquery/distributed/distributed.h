@@ -379,5 +379,6 @@ class Distributed {
   FRIEND_TEST(DistributedTests, test_accept_work_basic);
   FRIEND_TEST(DistributedTests, test_accept_work_with_discovery);
   FRIEND_TEST(DistributedTests, test_accept_work_with_discovery_all_fail);
+  FRIEND_TEST(DistributedTests, test_serialize_results_reports_row_counts);
 };
 } // namespace osquery
