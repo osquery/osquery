@@ -32,6 +32,8 @@ const std::string kNodeKeyAuthScheme = "NodeKey";
 /// Run-time overridable prefix of the User-Agent used for TLS requests.
 DECLARE_string(tls_user_agent);
 
+extern const std::string kTLSUserAgentBase;
+
 const std::string kTLSCiphers =
     "ECDH+AESGCM:DH+AESGCM:ECDH+AES256:DH+AES256:ECDH+AES128:DH+AES:ECDH+3DES:"
     "DH+3DES:RSA+AESGCM:RSA+AES:RSA+3DES:!aNULL:!MD5:!CBC:!SHA:!DSS:!kDHE:!"

@@ -25,5 +25,7 @@ namespace tables {
  */
 std::string sanitizeHttpHeaderValue(const std::string& value);
 
+std::string getDefaultUserAgent();
+
 } // namespace tables
 } // namespace osquery

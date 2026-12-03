@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <osquery/tables/networking/curl.h>
+#include <osquery/utils/info/version.h>
 
 namespace osquery {
 namespace tables {
@@ -84,6 +85,10 @@ TEST_F(CurlTests, test_sanitize_http_header_value_multiple_injections) {
 
   EXPECT_EQ(sanitized.find('\r'), std::string::npos);
   EXPECT_EQ(sanitized.find('\n'), std::string::npos);
+}
+
+TEST_F(CurlTests, test_default_user_agent) {
+  EXPECT_EQ(getDefaultUserAgent(), "osquery/" + kVersion);
 }
 
 TEST_F(CurlTests, test_sanitize_http_header_value_preserves_special_chars) {
