@@ -16,6 +16,7 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/asio.hpp>
+#include <boost/filesystem.hpp>
 #include <boost/foreach.hpp>
 #include <boost/property_tree/json_parser.hpp>
 
@@ -25,7 +26,10 @@
 
 #include <osquery/core/flags.h>
 #include <osquery/core/tables.h>
+#include <osquery/filesystem/fileops.h>
+#include <osquery/filesystem/filesystem.h>
 #include <osquery/logger/logger.h>
+#include <osquery/tables/applications/posix/docker.h>
 #include <osquery/utils/conversions/join.h>
 #include <osquery/utils/info/platform_type.h>
 #include <osquery/utils/json/json.h>
@@ -54,6 +58,31 @@ FLAG(string,
 
 namespace tables {
 
+std::string resolveDockerSocketPath(
+    const std::string& configured_socket,
+    const std::string& default_socket,
+    const boost::optional<std::string>& home_directory) {
+  if (configured_socket != default_socket) {
+    return configured_socket;
+  }
+
+  if (pathExists(configured_socket).ok()) {
+    return configured_socket;
+  }
+
+  if (home_directory.is_initialized()) {
+    auto fallback = boost::filesystem::path(*home_directory);
+    fallback /= ".docker";
+    fallback /= "run";
+    fallback /= "docker.sock";
+    if (pathExists(fallback).ok()) {
+      return fallback.string();
+    }
+  }
+
+  return configured_socket;
+}
+
 /**
  * @brief Makes API calls to the docker UNIX socket.
  *
@@ -66,7 +95,12 @@ Status dockerApi(const std::string& uri, pt::ptree& tree) {
   static const std::regex httpOkRegex("HTTP/1\\.(0|1) 200 OK\\\r");
 
   try {
-    local::stream_protocol::endpoint ep(FLAGS_docker_socket);
+    std::string socket_path = FLAGS_docker_socket;
+#ifdef __APPLE__
+    socket_path = resolveDockerSocketPath(
+        FLAGS_docker_socket, kDefaultDockerSocketPath, getHomeDirectory());
+#endif
+    local::stream_protocol::endpoint ep(socket_path);
     local::stream_protocol::iostream stream(ep);
     if (!stream) {
       return Status(
