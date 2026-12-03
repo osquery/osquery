@@ -11,6 +11,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -830,6 +831,56 @@ TEST_F(ConfigTests, test_pack_file_paths) {
   get().update({{"data", "{}"}});
   get().files(fileCounter);
   EXPECT_EQ(count, 0U);
+}
+
+// removePack(name) removes a pack from any source, so it must remove the
+// pack's files from the pack's own source, not from an empty source.
+TEST_F(ConfigTests, test_pack_file_paths_removed_with_source) {
+  size_t count = 0;
+  auto fileCounter = [&count](const std::string& c,
+                              const std::vector<std::string>& files) {
+    count += files.size();
+  };
+
+  get().addPack("unrestricted_pack", "source", getUnrestrictedPack().doc());
+  get().files(fileCounter);
+  EXPECT_EQ(count, 2U);
+
+  count = 0;
+  get().removePack("unrestricted_pack");
+  get().files(fileCounter);
+  EXPECT_EQ(count, 0U);
+}
+
+// With two packs configuring file paths, removing one must remove only that
+// pack's paths and leave the other pack's paths in place.
+TEST_F(ConfigTests, test_pack_file_paths_remove_one_of_two) {
+  std::set<std::string> paths;
+  auto pathCollector = [&paths](const std::string& c,
+                                const std::vector<std::string>& files) {
+    paths.insert(files.begin(), files.end());
+  };
+
+  auto makePack = [](const std::string& path) {
+    auto doc = JSON::newObject();
+    doc.fromString("{\"file_paths\": {\"category\": [\"" + path + "\"]}}");
+    return doc;
+  };
+
+  get().addPack("pack_a", "source_a", makePack("/pack_a").doc());
+  get().addPack("pack_b", "source_b", makePack("/pack_b").doc());
+  get().files(pathCollector);
+  EXPECT_EQ(paths, (std::set<std::string>{"/pack_a", "/pack_b"}));
+
+  paths.clear();
+  get().removePack("pack_a");
+  get().files(pathCollector);
+  EXPECT_EQ(paths, std::set<std::string>{"/pack_b"});
+
+  paths.clear();
+  get().removePack("pack_b");
+  get().files(pathCollector);
+  EXPECT_TRUE(paths.empty());
 }
 
 void waitForConfig(std::shared_ptr<TestConfigPlugin>& plugin, size_t count) {
