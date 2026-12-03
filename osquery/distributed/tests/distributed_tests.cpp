@@ -440,6 +440,51 @@ TEST_F(DistributedTests, test_run_queries_with_denylisted_query) {
   ASSERT_TRUE(ts2.empty());
 }
 
+// Each query's stats include the number of rows sent for it, so a server can
+// compare it with what it received. A failed query reports 0 rows.
+TEST_F(DistributedTests, test_serialize_results_reports_row_counts) {
+  auto dist = DistributedMock();
+  // flushCompleted is mocked so the results stay to be serialized.
+  EXPECT_CALL(dist, flushCompleted).Times(1);
+
+  const std::string work = R"json(
+{
+  "queries": {
+    "two_rows": "SELECT 1 AS n UNION ALL SELECT 2",
+    "no_rows": "SELECT 1 AS n WHERE 0",
+    "failed": "SELECT * FROM does_not_exist"
+  }
+}
+)json";
+  auto status = dist.acceptWork(work);
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+  status = dist.runQueries();
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+
+  std::string json;
+  status = dist.serializeResults(json);
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+
+  auto doc = JSON::newObject();
+  ASSERT_TRUE(doc.fromString(json).ok()) << json;
+  const auto& queries = doc.doc()["queries"];
+  const auto& stats = doc.doc()["stats"];
+
+  ASSERT_TRUE(stats.HasMember("two_rows")) << json;
+  ASSERT_TRUE(stats["two_rows"].HasMember("rows")) << json;
+  EXPECT_EQ(stats["two_rows"]["rows"].GetUint64(), 2U);
+  EXPECT_EQ(queries["two_rows"].Size(), 2U);
+
+  ASSERT_TRUE(stats.HasMember("no_rows")) << json;
+  ASSERT_TRUE(stats["no_rows"].HasMember("rows")) << json;
+  EXPECT_EQ(stats["no_rows"]["rows"].GetUint64(), 0U);
+
+  ASSERT_TRUE(stats.HasMember("failed")) << json;
+  ASSERT_TRUE(stats["failed"].HasMember("rows")) << json;
+  EXPECT_EQ(stats["failed"]["rows"].GetUint64(), 0U);
+  EXPECT_NE(doc.doc()["statuses"]["failed"].GetInt(), 0);
+}
+
 TEST_F(DistributedTests, test_accept_work_basic) {
   auto dist = Distributed();
 
