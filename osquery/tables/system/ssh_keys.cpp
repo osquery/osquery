@@ -47,8 +47,13 @@ bool isOpenSSHKey(const std::string& keys_content) {
 
 // `true` if the openssh key is encrypted, `false` otherwise.
 bool isOpenSSHKeyEncrypted(const std::string& keys_content) {
-  const std::string prefix = keys_content.substr(
-      kOpenSshHeader.size() + 1, kOpenSshUnencryptedPrefix.size());
+  const auto prefix_start = kOpenSshHeader.size() + 1;
+  if (keys_content.size() < prefix_start) {
+    return true;
+  }
+
+  const std::string prefix =
+      keys_content.substr(prefix_start, kOpenSshUnencryptedPrefix.size());
   return prefix != kOpenSshUnencryptedPrefix;
 }
 
