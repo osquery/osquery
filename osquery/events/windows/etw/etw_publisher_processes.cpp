@@ -200,8 +200,12 @@ void EtwPublisherProcesses::providerPreProcessor(
               static_cast<unsigned int>(etwUserProcStartVersion::Version2)) {
         procStartData->Flags = parser.parse<uint32_t>(L"Flags");
 
-      } else if (eventVersion ==
-                 static_cast<unsigned int>(etwUserProcStartVersion::Version3)) {
+      } else if (eventVersion == static_cast<unsigned int>(
+                                     etwUserProcStartVersion::Version3) ||
+                 eventVersion == static_cast<unsigned int>(
+                                     etwUserProcStartVersion::Version4)) {
+        // Version 4 (Windows 11 24H2 and later) is version 3 with
+        // SecurityMitigations appended, so it is parsed the same way
         procStartData->Flags = parser.parse<uint32_t>(L"Flags");
         krabs::sid mandatoryLabel = parser.parse<krabs::sid>(L"MandatoryLabel");
         procStartData->MandatoryLabelSid.assign(mandatoryLabel.sid_string);
@@ -449,7 +453,9 @@ bool EtwPublisherProcesses::isSupportedUserProcessStartEvent(
            header.EventDescriptor.Version ==
                static_cast<UCHAR>(etwUserProcStartVersion::Version2) ||
            header.EventDescriptor.Version ==
-               static_cast<UCHAR>(etwUserProcStartVersion::Version3)));
+               static_cast<UCHAR>(etwUserProcStartVersion::Version3) ||
+           header.EventDescriptor.Version ==
+               static_cast<UCHAR>(etwUserProcStartVersion::Version4)));
 }
 
 // Check if given ETW event ID is supported by preprocessor logic
