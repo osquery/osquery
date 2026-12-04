@@ -28,8 +28,8 @@ class DockerSocketPathTests : public testing::Test {
 
     default_socket_ = directory_ / fs::path("default.sock");
     home_ = directory_ / fs::path("home");
-    fallback_socket_ = home_ / fs::path(".docker") / fs::path("run") /
-                       fs::path("docker.sock");
+    fallback_socket_ =
+        home_ / fs::path(".docker") / fs::path("run") / fs::path("docker.sock");
   }
 
   void TearDown() override {
@@ -52,43 +52,43 @@ TEST_F(DockerSocketPathTests, explicit_socket_wins) {
   createEmptyFile(default_socket_);
   createEmptyFile(fallback_socket_);
 
-  EXPECT_EQ(resolveDockerSocketPath("/custom/docker.sock",
-                                    default_socket_.string(),
-                                    home_.string()),
-            "/custom/docker.sock");
+  EXPECT_EQ(
+      resolveDockerSocketPath(
+          "/custom/docker.sock", default_socket_.string(), home_.string()),
+      "/custom/docker.sock");
 }
 
 TEST_F(DockerSocketPathTests, default_socket_exists) {
   createEmptyFile(default_socket_);
   createEmptyFile(fallback_socket_);
 
-  EXPECT_EQ(resolveDockerSocketPath(default_socket_.string(),
-                                    default_socket_.string(),
-                                    home_.string()),
-            default_socket_.string());
+  EXPECT_EQ(
+      resolveDockerSocketPath(
+          default_socket_.string(), default_socket_.string(), home_.string()),
+      default_socket_.string());
 }
 
 TEST_F(DockerSocketPathTests, falls_back_to_home_socket) {
   createEmptyFile(fallback_socket_);
 
-  EXPECT_EQ(resolveDockerSocketPath(default_socket_.string(),
-                                    default_socket_.string(),
-                                    home_.string()),
-            fallback_socket_.string());
+  EXPECT_EQ(
+      resolveDockerSocketPath(
+          default_socket_.string(), default_socket_.string(), home_.string()),
+      fallback_socket_.string());
 }
 
 TEST_F(DockerSocketPathTests, no_socket_anywhere) {
-  EXPECT_EQ(resolveDockerSocketPath(default_socket_.string(),
-                                    default_socket_.string(),
-                                    home_.string()),
-            default_socket_.string());
+  EXPECT_EQ(
+      resolveDockerSocketPath(
+          default_socket_.string(), default_socket_.string(), home_.string()),
+      default_socket_.string());
 }
 
 TEST_F(DockerSocketPathTests, no_home_directory) {
-  EXPECT_EQ(resolveDockerSocketPath(default_socket_.string(),
-                                    default_socket_.string(),
-                                    boost::none),
-            default_socket_.string());
+  EXPECT_EQ(
+      resolveDockerSocketPath(
+          default_socket_.string(), default_socket_.string(), boost::none),
+      default_socket_.string());
 }
 
 } // namespace tables
