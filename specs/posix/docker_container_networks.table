@@ -11,7 +11,8 @@ schema([
     Column("ipv6_gateway", TEXT, "IPv6 gateway"),
     Column("ipv6_address", TEXT, "IPv6 address"),
     Column("ipv6_prefix_len", INTEGER, "IPv6 subnet prefix length"),
-    Column("mac_address", TEXT, "MAC address", collate="nocase")
+    Column("mac_address", TEXT, "MAC address", collate="nocase"),
+    Column("socket", TEXT, "Docker socket path used for this query", hidden=True)
 ])
 implementation("applications/docker@genContainerNetworks")
 examples([

@@ -23,5 +23,7 @@ std::string resolveDockerSocketPath(
     const std::string& default_socket,
     const boost::optional<std::string>& home_directory);
 
+std::string getDockerSocketPath();
+
 } // namespace tables
 } // namespace osquery

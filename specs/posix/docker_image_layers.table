@@ -3,7 +3,8 @@ description("Docker image layers information.")
 schema([
     Column("id", TEXT, "Image ID", index=True, collate="nocase"),
     Column("layer_id", TEXT, "Layer ID", collate="nocase"),
-    Column("layer_order", INTEGER, "Layer Order (1 = base layer)")
+    Column("layer_order", INTEGER, "Layer Order (1 = base layer)"),
+    Column("socket", TEXT, "Docker socket path used for this query", hidden=True)
 ])
 implementation("applications/docker@genImageLayers")
 examples([
