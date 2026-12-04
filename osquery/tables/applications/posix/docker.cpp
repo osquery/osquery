@@ -16,6 +16,7 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/asio.hpp>
+#include <boost/filesystem.hpp>
 #include <boost/foreach.hpp>
 #include <boost/property_tree/json_parser.hpp>
 
@@ -25,7 +26,10 @@
 
 #include <osquery/core/flags.h>
 #include <osquery/core/tables.h>
+#include <osquery/filesystem/fileops.h>
+#include <osquery/filesystem/filesystem.h>
 #include <osquery/logger/logger.h>
+#include <osquery/tables/applications/posix/docker.h>
 #include <osquery/utils/conversions/join.h>
 #include <osquery/utils/info/platform_type.h>
 #include <osquery/utils/json/json.h>
@@ -54,6 +58,40 @@ FLAG(string,
 
 namespace tables {
 
+std::string resolveDockerSocketPath(
+    const std::string& configured_socket,
+    const std::string& default_socket,
+    const boost::optional<std::string>& home_directory) {
+  if (configured_socket != default_socket) {
+    return configured_socket;
+  }
+
+  if (pathExists(configured_socket).ok()) {
+    return configured_socket;
+  }
+
+  if (home_directory.is_initialized()) {
+    auto fallback = boost::filesystem::path(*home_directory);
+    fallback /= ".docker";
+    fallback /= "run";
+    fallback /= "docker.sock";
+    if (pathExists(fallback).ok()) {
+      return fallback.string();
+    }
+  }
+
+  return configured_socket;
+}
+
+std::string getDockerSocketPath() {
+#ifdef __APPLE__
+  return resolveDockerSocketPath(
+      FLAGS_docker_socket, kDefaultDockerSocketPath, getHomeDirectory());
+#else
+  return FLAGS_docker_socket;
+#endif
+}
+
 /**
  * @brief Makes API calls to the docker UNIX socket.
  *
@@ -66,7 +104,8 @@ Status dockerApi(const std::string& uri, pt::ptree& tree) {
   static const std::regex httpOkRegex("HTTP/1\\.(0|1) 200 OK\\\r");
 
   try {
-    local::stream_protocol::endpoint ep(FLAGS_docker_socket);
+    std::string socket_path = getDockerSocketPath();
+    local::stream_protocol::endpoint ep(socket_path);
     local::stream_protocol::iostream stream(ep);
     if (!stream) {
       return Status(
@@ -126,6 +165,7 @@ QueryData genVersion(QueryContext& context) {
   }
 
   Row r;
+  r["socket"] = getDockerSocketPath();
   r["version"] = tree.get<std::string>("Version", "");
   r["api_version"] = tree.get<std::string>("ApiVersion", "");
   r["min_api_version"] = tree.get<std::string>("MinAPIVersion", "");
@@ -153,6 +193,7 @@ QueryData genInfo(QueryContext& context) {
   }
 
   Row r;
+  r["socket"] = getDockerSocketPath();
   r["id"] = tree.get<std::string>("ID", "");
   r["containers"] = INTEGER(tree.get<int>("Containers", 0));
   r["containers_running"] = INTEGER(tree.get<int>("ContainersRunning", 0));
@@ -337,6 +378,7 @@ QueryData getLabels(QueryContext& context,
 
       for (const auto& label : node.get_child("Labels")) {
         Row r;
+        r["socket"] = getDockerSocketPath();
         r[column] = pk;
         r["key"] = label.first.data();
         r["value"] = label.second.data();
@@ -383,6 +425,7 @@ QueryData genContainers(QueryContext& context) {
   for (const auto& entry : containers) {
     const pt::ptree& container = entry.second;
     Row r;
+    r["socket"] = getDockerSocketPath();
     r["id"] = getValue(container, ids, "Id");
     if (container.count("Names") > 0) {
       for (const auto& name : container.get_child("Names")) {
@@ -496,6 +539,7 @@ QueryData genContainerEnvs(QueryContext& context) {
     if (s.ok()) {
       for (const auto& env_var : container_details.get_child("Config.Env")) {
         Row r;
+        r["socket"] = getDockerSocketPath();
         r["id"] = id;
         auto buf = std::string(env_var.second.data());
         size_t idx = buf.find_first_of("=");
@@ -542,6 +586,7 @@ QueryData genContainerMounts(QueryContext& context) {
       for (const auto& node : container.get_child("Mounts")) {
         const pt::ptree& mount = node.second;
         Row r;
+        r["socket"] = getDockerSocketPath();
         r["id"] = getValue(container, ids, "Id");
         r["type"] = mount.get<std::string>("Type", "");
         r["name"] = mount.get<std::string>("Name", "");
@@ -579,6 +624,7 @@ QueryData genContainerNetworks(QueryContext& context) {
       for (const auto& node : container.get_child("NetworkSettings.Networks")) {
         const pt::ptree& network = node.second;
         Row r;
+        r["socket"] = getDockerSocketPath();
         r["id"] = getValue(container, ids, "Id");
         r["name"] = node.first.data();
         r["network_id"] = network.get<std::string>("NetworkID", "");
@@ -619,6 +665,7 @@ QueryData genContainerPorts(QueryContext& context) {
       for (const auto& node : container.get_child("Ports")) {
         const pt::ptree& details = node.second;
         Row r;
+        r["socket"] = getDockerSocketPath();
         r["id"] = getValue(container, ids, "Id");
         r["type"] = details.get<std::string>("Type", "");
         r["port"] = INTEGER(details.get<int>("PrivatePort", 0));
@@ -665,6 +712,7 @@ QueryData genContainerProcesses(QueryContext& context) {
         }
 
         Row r;
+        r["socket"] = getDockerSocketPath();
         r["id"] = id;
         if (vector.size() == 21) {
           r["pid"] = BIGINT(vector.at(0));
@@ -748,6 +796,7 @@ QueryData genContainerFsChanges(QueryContext& context) {
           continue;
         }
         Row r;
+        r["socket"] = getDockerSocketPath();
         r["id"] = id;
         r["path"] = node.get<std::string>("Path");
         r["change_type"] = change_type;
@@ -874,6 +923,7 @@ QueryData genContainerStats(QueryContext& context) {
 
     try {
       Row r;
+      r["socket"] = getDockerSocketPath();
       r["id"] = id;
       r["name"] = container.get<std::string>("name", "");
       r["pids"] = INTEGER(container.get<int>("pids_stats.current", 0));
@@ -962,6 +1012,7 @@ QueryData genNetworks(QueryContext& context) {
     try {
       const pt::ptree& node = entry.second;
       Row r;
+      r["socket"] = getDockerSocketPath();
       r["id"] = getValue(node, ids, "Id");
       r["name"] = node.get<std::string>("Name", "");
       r["driver"] = node.get<std::string>("Driver", "");
@@ -1018,6 +1069,7 @@ QueryData genVolumes(QueryContext& context) {
     try {
       const pt::ptree& node = entry.second;
       Row r;
+      r["socket"] = getDockerSocketPath();
       r["name"] = getValue(node, names, "Name");
       r["driver"] = node.get<std::string>("Driver", "");
       r["mount_point"] = node.get<std::string>("Mountpoint", "");
@@ -1073,6 +1125,7 @@ void getImageLayers(const std::string& image_id, QueryData& results) {
 
   for (size_t index = 0; index < layers.size(); index++) {
     Row r;
+    r["socket"] = getDockerSocketPath();
     r["id"] = image_id;
     r["layer_order"] = std::to_string(index + 1);
     r["layer_id"] = layers[index];
@@ -1149,6 +1202,7 @@ void getImageHistory(const std::string& image_id, QueryData& results) {
       }
 
       Row r;
+      r["socket"] = getDockerSocketPath();
       r["id"] = image_id;
       r["created"] = BIGINT(node.get<uint64_t>("Created", 0));
       r["size"] = BIGINT(node.get<uint64_t>("Size", 0));
@@ -1220,6 +1274,7 @@ QueryData genImages(QueryContext& context) {
     try {
       const pt::ptree& node = entry.second;
       Row r;
+      r["socket"] = getDockerSocketPath();
       r["id"] = node.get<std::string>("Id", "");
       if (boost::starts_with(r["id"], "sha256:")) {
         r["id"].erase(0, 7);
