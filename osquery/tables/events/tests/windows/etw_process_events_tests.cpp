@@ -79,6 +79,11 @@ TEST_F(ETWProcessEventsTests, test_process_event_sanity_check) {
   // ProcessStart and ProcessStop events
   EXPECT_GE(results.rows().size(), 2U);
 
+  // The start must be there too: newer Windows versions send newer versions
+  // of the start event (version 4 on Windows 11 24H2 and later)
+  SQL startResults(query + " and type = 'ProcessStart'");
+  EXPECT_GE(startResults.rows().size(), 1U);
+
   // Sanity check on selected fields
   const auto& testEvent = results.rows().front();
   EXPECT_FALSE(testEvent.at("cmdline").empty());
