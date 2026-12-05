@@ -72,6 +72,7 @@ function(generateOsqueryTablesNetworking)
     osquery_core
     osquery_filesystem
     osquery_remote_utility
+    osquery_remote_transports_transportstls
     osquery_utils
     osquery_utils_conversions
     osquery_tables_system_systemtable

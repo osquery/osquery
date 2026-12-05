@@ -21,6 +21,7 @@
 #include <osquery/core/tables.h>
 #include <osquery/logger/logger.h>
 #include <osquery/tables/networking/curl.h>
+#include <osquery/utils/info/version.h>
 #include <osquery/utils/status/status.h>
 
 #include <algorithm>
@@ -28,7 +29,9 @@
 namespace osquery {
 namespace tables {
 
-const std::string kOsqueryUserAgent{"osquery"};
+std::string getDefaultUserAgent() {
+  return FLAGS_tls_user_agent + kVersion;
+}
 
 std::string sanitizeHttpHeaderValue(const std::string& value) {
   std::string result;
@@ -97,7 +100,7 @@ QueryData genCurl(QueryContext& context) {
     r["method"] = "GET";
     // Sanitize user_agent to prevent HTTP header injection (CRLF injection)
     r["user_agent"] = user_agents.empty()
-                          ? kOsqueryUserAgent
+                          ? getDefaultUserAgent()
                           : sanitizeHttpHeaderValue(*(user_agents.begin()));
 
     auto status = processRequest(r);
