@@ -30,7 +30,7 @@ namespace osquery {
 namespace tables {
 
 std::string getDefaultUserAgent() {
-  return kTLSUserAgentBase + kVersion;
+  return FLAGS_tls_user_agent + kVersion;
 }
 
 std::string sanitizeHttpHeaderValue(const std::string& value) {

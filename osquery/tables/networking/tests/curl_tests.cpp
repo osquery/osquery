@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <osquery/remote/transports/tls.h>
 #include <osquery/tables/networking/curl.h>
 #include <osquery/utils/info/version.h>
 
@@ -89,6 +90,13 @@ TEST_F(CurlTests, test_sanitize_http_header_value_multiple_injections) {
 
 TEST_F(CurlTests, test_default_user_agent) {
   EXPECT_EQ(getDefaultUserAgent(), "osquery/" + kVersion);
+}
+
+TEST_F(CurlTests, test_default_user_agent_follows_tls_user_agent_flag) {
+  const auto previous_flag = FLAGS_tls_user_agent;
+  FLAGS_tls_user_agent = "acme-osquery/";
+  EXPECT_EQ(getDefaultUserAgent(), "acme-osquery/" + kVersion);
+  FLAGS_tls_user_agent = previous_flag;
 }
 
 TEST_F(CurlTests, test_sanitize_http_header_value_preserves_special_chars) {
