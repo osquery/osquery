@@ -224,7 +224,6 @@ std::set<BlockDevice> enumerateBlockDevices(std::set<std::string>& context,
   // devices.
   // [See](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=edfaa7c36574f1bf09c65ad602412db9da5f96bf)
   mountpoint /= "class/block";
-  std::filesystem::current_path(mountpoint);
 
   // Initially set block device name, path, and parent for all block devices
   // before checking context. We do this to cache the block devices, so that we
@@ -239,9 +238,16 @@ std::set<BlockDevice> enumerateBlockDevices(std::set<std::string>& context,
       continue;
     }
 
+    // canonical() follows the relative sysfs symlink from its own directory,
+    // so the process working directory is never involved.
+    std::error_code ec;
     BlockDevice block_device;
-    block_device.path = std::filesystem::canonical(
-        std::filesystem::read_symlink(device.path()));
+    block_device.path = std::filesystem::canonical(device.path(), ec);
+    if (ec) {
+      VLOG(1) << "Could not resolve sysfs symlink for block device: "
+              << device.path().filename().string() << ": " << ec.message();
+      continue;
+    }
     block_device.name = "/dev/" + block_device.path.filename().string();
 
     if (!validBlockDevice(block_device)) {

@@ -93,7 +93,7 @@ QueryData genKvaSpeculative(QueryContext& context) {
   }
 
   r["bp_mitigations"] = INTEGER(specInfo.SpeculationControlFlags.BpbEnabled);
-  r["bp_system_policy_disabled"] =
+  r["bp_system_pol_disabled"] =
       INTEGER(specInfo.SpeculationControlFlags.BpbDisabledSystemPolicy);
   r["bp_microcode_disabled"] =
       INTEGER(specInfo.SpeculationControlFlags.BpbDisabledNoHardwareSupport);
