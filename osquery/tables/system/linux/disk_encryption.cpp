@@ -10,6 +10,7 @@
 #include <osquery/core/core.h>
 #include <osquery/core/tables.h>
 #include <osquery/logger/logger.h>
+#include <osquery/tables/system/linux/zfs_encryption.h>
 #include <osquery/tables/system/posix/disk_encryption.h>
 #include <osquery/utils/conversions/join.h>
 #include <osquery/utils/linux/block_device_enumeration.h>
@@ -103,24 +104,32 @@ void genFDEStatusForBlockDevice(const BlockDevice& block_device,
 QueryData genFDEStatus(QueryContext& context) {
   QueryData results;
 
-  if (getuid() || geteuid()) {
-    VLOG(1) << "Not running as root, disk encryption status not available";
-    return results;
-  }
-
-  std::map<std::string, Row> encryption_status;
   auto query_context = context.constraints["name"].getAll(EQUALS);
-  auto block_devices = enumerateBlockDevices(query_context, true);
 
-  for (const auto& block_device : block_devices) {
-    // Since `genFDEStatusForBlockDevice` is recursive, ensure no duplicates.
-    if (!encryption_status.count(block_device.name)) {
-      genFDEStatusForBlockDevice(
-          block_device, block_devices, encryption_status);
+  if (getuid() || geteuid()) {
+    VLOG(1) << "Not running as root, block device encryption status not "
+               "available";
+  } else {
+    std::map<std::string, Row> encryption_status;
+    auto block_devices = enumerateBlockDevices(query_context, true);
+
+    for (const auto& block_device : block_devices) {
+      // Since `genFDEStatusForBlockDevice` is recursive, ensure no duplicates.
+      if (!encryption_status.count(block_device.name)) {
+        genFDEStatusForBlockDevice(
+            block_device, block_devices, encryption_status);
+      }
+
+      results.push_back(encryption_status[block_device.name]);
     }
-
-    results.push_back(encryption_status[block_device.name]);
   }
+
+  // ZFS datasets are not block devices and their encryption is reported by
+  // ZFS itself, which does not require root to read it.
+  auto zfs_results = genZfsEncryptionStatus(query_context);
+  results.insert(results.end(),
+                 std::make_move_iterator(zfs_results.begin()),
+                 std::make_move_iterator(zfs_results.end()));
 
   return results;
 }
