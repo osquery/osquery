@@ -21,7 +21,7 @@
 	url = https://github.com/Tencent/rapidjson
 [submodule "libraries/cmake/source/rocksdb/src"]
 	path = libraries/cmake/source/rocksdb/src
-	url = https://github.com/facebook/rocksdb
+	url = https://github.com/meta/rocksdb
 [submodule "libraries/cmake/source/sleuthkit/src"]
 	path = libraries/cmake/source/sleuthkit/src
 	url = https://github.com/sleuthkit/sleuthkit
@@ -42,7 +42,7 @@
 	url = https://github.com/madler/zlib
 [submodule "libraries/cmake/source/zstd/src"]
 	path = libraries/cmake/source/zstd/src
-	url = https://github.com/facebook/zstd
+	url = https://github.com/meta/zstd
 [submodule "libraries/cmake/source/augeas/src"]
 	path = libraries/cmake/source/augeas/src
 	url = https://github.com/hercules-team/augeas
@@ -138,7 +138,7 @@
 	url = https://github.com/awslabs/aws-lc.git
 [submodule "libraries/cmake/source/aws-sdk-cpp/src/s2n"]
 	path = libraries/cmake/source/aws-sdk-cpp/src/s2n
-	url = https://github.com/awslabs/s2n.git
+	url = https://github.com/aws/s2n-tls.git
 [submodule "libraries/cmake/source/aws-sdk-cpp/src/aws-sdk-cpp"]
 	path = libraries/cmake/source/aws-sdk-cpp/src/aws-sdk-cpp
 	url = https://github.com/aws/aws-sdk-cpp
