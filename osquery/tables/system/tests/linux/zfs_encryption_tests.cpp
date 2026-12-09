@@ -65,7 +65,15 @@ TEST_F(ZfsEncryptionTests, test_mounted_datasets_filtered_by_name) {
 
 TEST_F(ZfsEncryptionTests, test_no_mounted_datasets) {
   EXPECT_TRUE(getDatasets("/dev/sda1 / ext4 rw,relatime 0 0\n", {}).empty());
-  EXPECT_TRUE(getDatasets("", {}).empty());
+}
+
+TEST_F(ZfsEncryptionTests, test_empty_mounts) {
+  // fmemopen cannot open an empty buffer, use an empty temporary file.
+  std::unique_ptr<std::FILE, decltype(&std::fclose)> file(std::tmpfile(),
+                                                          &std::fclose);
+  ASSERT_NE(file, nullptr);
+
+  EXPECT_TRUE(getMountedZfsDatasets(file.get(), {}).empty());
 }
 
 TEST_F(ZfsEncryptionTests, test_encrypted_dataset_row) {
