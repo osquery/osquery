@@ -9,11 +9,11 @@
 
 #pragma once
 
+#include <cstdio>
 #include <set>
 #include <string>
 
 #include <osquery/core/tables.h>
-#include <osquery/filesystem/linux/mounts.h>
 
 namespace osquery {
 namespace tables {
@@ -26,11 +26,15 @@ namespace tables {
  * (e.g. "rpool/home") as the device, which is also what disk_encryption uses
  * as the row name so the two tables can be joined.
  *
- * @param mounted_fs the mounted filesystems
+ * Only the mount entries are parsed: unlike the mounts table, this does not
+ * statfs the mounted filesystems, so a hung network or FUSE mount cannot
+ * delay the disk_encryption table on hosts without ZFS.
+ *
+ * @param mounts a mounts file such as /proc/mounts, opened with setmntent
  * @param names when not empty, only the datasets in this set are returned
  */
-std::set<std::string> getMountedZfsDatasets(
-    const MountedFilesystems& mounted_fs, const std::set<std::string>& names);
+std::set<std::string> getMountedZfsDatasets(std::FILE* mounts,
+                                            const std::set<std::string>& names);
 
 /**
  * @brief Builds the disk_encryption row of a ZFS dataset.

@@ -7,6 +7,10 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <cstdio>
+#include <memory>
+#include <string>
+
 #include <gtest/gtest.h>
 
 #include <osquery/tables/system/linux/zfs_encryption.h>
@@ -15,50 +19,51 @@ namespace osquery {
 namespace tables {
 namespace {
 
-MountInformation makeMount(const std::string& type,
-                           const std::string& device,
-                           const std::string& path) {
-  MountInformation mount_info;
-  mount_info.type = type;
-  mount_info.device = device;
-  mount_info.device_alias = device;
-  mount_info.path = path;
-  return mount_info;
-}
-
-const MountedFilesystems kMounts{
-    makeMount("zfs", "rpool/root", "/"),
-    makeMount("vfat", "/dev/nvme0n1p1", "/boot"),
-    makeMount("zfs", "rpool/nix", "/nix"),
+const std::string kMounts =
+    "rpool/root / zfs rw,relatime,xattr,posixacl,casesensitive 0 0\n"
+    "/dev/nvme0n1p1 /boot vfat rw,relatime,fmask=0022 0 0\n"
+    "rpool/nix /nix zfs rw,relatime,xattr,posixacl,casesensitive 0 0\n"
     // A dataset can be mounted more than once, e.g. through a bind mount.
-    makeMount("zfs", "rpool/nix", "/nix/store"),
-    makeMount("tmpfs", "tmpfs", "/tmp"),
-    makeMount("zfs", "rpool/root@daily", "/.zfs/snapshot/daily"),
-};
+    "rpool/nix /nix/store zfs ro,relatime,xattr,posixacl 0 0\n"
+    "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n"
+    // Spaces in dataset names are escaped in /proc/mounts.
+    "tank/my\\040data /data zfs rw,relatime 0 0\n";
+
+std::set<std::string> getDatasets(const std::string& mounts,
+                                  const std::set<std::string>& names) {
+  std::unique_ptr<std::FILE, decltype(&std::fclose)> file(
+      fmemopen(const_cast<char*>(mounts.data()), mounts.size(), "r"),
+      &std::fclose);
+  EXPECT_NE(file, nullptr);
+  if (file == nullptr) {
+    return {};
+  }
+
+  return getMountedZfsDatasets(file.get(), names);
+}
 
 } // namespace
 
 class ZfsEncryptionTests : public testing::Test {};
 
 TEST_F(ZfsEncryptionTests, test_mounted_datasets) {
-  auto datasets = getMountedZfsDatasets(kMounts, {});
+  auto datasets = getDatasets(kMounts, {});
 
-  std::set<std::string> expected{"rpool/nix", "rpool/root", "rpool/root@daily"};
+  std::set<std::string> expected{"rpool/nix", "rpool/root", "tank/my data"};
   EXPECT_EQ(datasets, expected);
 }
 
 TEST_F(ZfsEncryptionTests, test_mounted_datasets_filtered_by_name) {
   auto datasets =
-      getMountedZfsDatasets(kMounts, {"rpool/nix", "/dev/nvme0n1p1", "other"});
+      getDatasets(kMounts, {"rpool/nix", "/dev/nvme0n1p1", "other"});
 
   std::set<std::string> expected{"rpool/nix"};
   EXPECT_EQ(datasets, expected);
 }
 
 TEST_F(ZfsEncryptionTests, test_no_mounted_datasets) {
-  MountedFilesystems mounts{makeMount("ext4", "/dev/sda1", "/")};
-
-  EXPECT_TRUE(getMountedZfsDatasets(mounts, {}).empty());
+  EXPECT_TRUE(getDatasets("/dev/sda1 / ext4 rw,relatime 0 0\n", {}).empty());
+  EXPECT_TRUE(getDatasets("", {}).empty());
 }
 
 TEST_F(ZfsEncryptionTests, test_encrypted_dataset_row) {

@@ -8,8 +8,11 @@
  */
 
 #include <dlfcn.h>
+#include <mntent.h>
 
 #include <cstddef>
+#include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -22,6 +25,9 @@ namespace osquery {
 namespace tables {
 
 namespace {
+
+// The same source as the mounts table, so the dataset names match its devices.
+const std::string kMountsFile = "/proc/mounts";
 
 // libzfs is CDDL licensed, so it is never linked into osquery nor are its
 // headers used. Instead the few functions needed are resolved at runtime from
@@ -153,19 +159,26 @@ std::string getZfsDatasetProperty(const LibzfsApi& api,
 } // namespace
 
 std::set<std::string> getMountedZfsDatasets(
-    const MountedFilesystems& mounted_fs, const std::set<std::string>& names) {
+    std::FILE* mounts, const std::set<std::string>& names) {
   std::set<std::string> datasets;
+  std::vector<char> buffer(4096);
 
-  for (const auto& mount_info : mounted_fs) {
-    if (mount_info.type != "zfs") {
+  for (;;) {
+    mntent entry = {};
+    if (getmntent_r(mounts, &entry, buffer.data(), buffer.size()) == nullptr) {
+      break;
+    }
+
+    if (std::strcmp(entry.mnt_type, "zfs") != 0) {
       continue;
     }
 
-    if (!names.empty() && names.count(mount_info.device) == 0) {
+    std::string dataset = entry.mnt_fsname;
+    if (!names.empty() && names.count(dataset) == 0) {
       continue;
     }
 
-    datasets.insert(mount_info.device);
+    datasets.insert(std::move(dataset));
   }
 
   return datasets;
@@ -198,14 +211,14 @@ Row genZfsDatasetEncryptionRow(const std::string& dataset,
 }
 
 QueryData genZfsEncryptionStatus(const std::set<std::string>& names) {
-  MountedFilesystems mounted_fs;
-  auto status = getMountedFilesystems(mounted_fs);
-  if (!status.ok()) {
-    VLOG(1) << "Cannot list the mounted ZFS datasets: " << status.getMessage();
+  std::unique_ptr<std::FILE, decltype(&endmntent)> mounts(
+      setmntent(kMountsFile.c_str(), "r"), &endmntent);
+  if (mounts == nullptr) {
+    VLOG(1) << "Cannot open " << kMountsFile;
     return {};
   }
 
-  auto datasets = getMountedZfsDatasets(mounted_fs, names);
+  auto datasets = getMountedZfsDatasets(mounts.get(), names);
   if (datasets.empty()) {
     return {};
   }
