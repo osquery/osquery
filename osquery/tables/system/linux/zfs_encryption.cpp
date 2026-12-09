@@ -30,15 +30,11 @@ namespace {
 // The same source as the mounts table, so the dataset names match its devices.
 const std::string kMountsFile = "/proc/mounts";
 
-// The ZFS control device. libzfs_init waits for it to appear when the ZFS
-// kernel module is loaded but the device is not visible, as in containers.
+// libzfs_init waits for it to appear, e.g. in containers without it.
 const std::string kZfsDevice = "/dev/zfs";
 
-// libzfs is CDDL licensed, so it is never linked into osquery nor are its
-// headers used. Instead the few functions needed are resolved at runtime from
-// the library installed alongside the ZFS kernel module, if any. Each OpenZFS
-// release that broke the libzfs ABI bumped the soname; the functions below
-// have kept the same signature across all of them.
+// libzfs is CDDL: loaded at runtime, without its headers. The functions used
+// kept their signatures across these sonames.
 const std::vector<std::string> kLibzfsLibraryNames{
     "libzfs.so.7", // OpenZFS 2.4
     "libzfs.so.6", // OpenZFS 2.2 and 2.3
@@ -56,8 +52,7 @@ const int kZpropInval = -1;
 const std::size_t kZfsMaxPropLen = 8192;
 
 extern "C" {
-// libzfs_handle_t and zfs_handle_t are opaque, zfs_prop_t is an enum and
-// boolean_t an enum of B_FALSE and B_TRUE, all of them passed as int.
+// Opaque handles as void*, zfs_prop_t and boolean_t as int.
 typedef void* (*LibzfsInitFn)();
 typedef void (*LibzfsFiniFn)(void* libzfs);
 typedef void* (*ZfsOpenFn)(void* libzfs, const char* name, int types);
@@ -82,11 +77,7 @@ struct LibzfsApi {
   ZfsPropGetFn prop_get{nullptr};
 };
 
-// Loads libzfs once and keeps it loaded for the lifetime of the process:
-// libzfs and its dependencies register thread-local and atexit state when
-// they are loaded, which makes unloading them unsafe. This includes a library
-// that lacks the required symbols. Returns nullptr when libzfs is not
-// available.
+// Never dlclose'd: libzfs registers thread-local and atexit state on load.
 const LibzfsApi* getLibzfsApi() {
   static LibzfsApi api;
   static bool loaded = false;
@@ -126,8 +117,7 @@ const LibzfsApi* getLibzfsApi() {
   return loaded ? &api : nullptr;
 }
 
-// Reads a property of a dataset as zfs get would display it. Returns an
-// empty string if the dataset or the property cannot be read.
+// Returns an empty string if the property cannot be read.
 std::string getZfsDatasetProperty(const LibzfsApi& api,
                                   void* libzfs,
                                   const std::string& dataset,
@@ -168,9 +158,7 @@ std::set<std::string> getMountedZfsDatasets(
       continue;
     }
 
-    // Snapshots are automounted under .zfs/snapshot when accessed and
-    // unmounted when idle. They share the encryption of their dataset, so
-    // reporting them would only add rows that come and go.
+    // Skip automounted snapshots, they share their dataset's encryption.
     std::string dataset = entry.mnt_fsname;
     if (dataset.find('@') != std::string::npos) {
       continue;
@@ -197,15 +185,12 @@ Row genZfsDatasetEncryptionRow(const std::string& dataset,
     r["encryption_status"] = kEncryptionStatusUndefined;
     r["type"] = "";
   } else if (encryption == "off") {
-    // This only covers ZFS native encryption: a pool on encrypted block
-    // devices, such as LUKS, has unencrypted datasets on encrypted disks.
+    // Native encryption only, a pool on LUKS still reports "off".
     r["encrypted"] = "0";
     r["encryption_status"] = kEncryptionStatusNotEncrypted;
     r["type"] = "";
   } else {
-    // The encryption of a dataset is set when it is created and cannot be
-    // changed, so it reflects how the data is stored on disk whether or not
-    // its key is currently loaded.
+    // Immutable after creation, so it does not depend on the key being loaded.
     r["encrypted"] = "1";
     r["encryption_status"] = kEncryptionStatusEncrypted;
     r["type"] = "zfs-" + encryption;
@@ -238,8 +223,7 @@ QueryData genZfsEncryptionStatus(const std::set<std::string>& names) {
     return {};
   }
 
-  // libzfs initializes process wide state in libzfs_init, so queries running
-  // concurrently must not use it at the same time.
+  // libzfs_init sets up process wide state.
   static std::mutex libzfs_mutex;
   std::lock_guard<std::mutex> lock(libzfs_mutex);
 

@@ -19,41 +19,23 @@ namespace osquery {
 namespace tables {
 
 /**
- * @brief Lists the ZFS datasets that are currently mounted.
+ * @brief Lists the mounted ZFS datasets, named as the mounts table devices.
  *
- * ZFS datasets are not block devices, so they are not covered by the
- * block_devices table. The mounts table reports them with the dataset name
- * (e.g. "rpool/home") as the device, which is also what disk_encryption uses
- * as the row name so the two tables can be joined.
- *
- * Only the mount entries are parsed: unlike the mounts table, this does not
- * statfs the mounted filesystems, so a hung network or FUSE mount cannot
- * delay the disk_encryption table on hosts without ZFS.
- *
- * @param mounts a mounts file such as /proc/mounts, opened with setmntent
+ * @param mounts a mounts file opened with setmntent
  * @param names when not empty, only the datasets in this set are returned
  */
 std::set<std::string> getMountedZfsDatasets(std::FILE* mounts,
                                             const std::set<std::string>& names);
 
 /**
- * @brief Builds the disk_encryption row of a ZFS dataset.
- *
- * @param dataset the dataset name
- * @param encryption the value of the dataset's "encryption" property, such
- * as "off" or "aes-256-gcm", or an empty string if it could not be read
+ * @param encryption the "encryption" property, empty if it could not be read
  */
 Row genZfsDatasetEncryptionRow(const std::string& dataset,
                                const std::string& encryption);
 
 /**
- * @brief Generates the disk_encryption rows of the mounted ZFS datasets.
- *
- * The properties are read through libzfs, which is loaded at runtime when
- * one of the datasets is first queried. No rows are generated when libzfs is
- * not available.
- *
- * @param names when not empty, only the datasets in this set are returned
+ * @brief Generates the disk_encryption rows of the mounted ZFS datasets, none
+ * when libzfs is not available.
  */
 QueryData genZfsEncryptionStatus(const std::set<std::string>& names);
 
