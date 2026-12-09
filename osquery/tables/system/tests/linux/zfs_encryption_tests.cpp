@@ -26,6 +26,8 @@ const std::string kMounts =
     // A dataset can be mounted more than once, e.g. through a bind mount.
     "rpool/nix /nix/store zfs ro,relatime,xattr,posixacl 0 0\n"
     "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n"
+    // Snapshots are automounted when accessed.
+    "rpool/root@daily /.zfs/snapshot/daily zfs ro,relatime 0 0\n"
     // Spaces in dataset names are escaped in /proc/mounts.
     "tank/my\\040data /data zfs rw,relatime 0 0\n";
 

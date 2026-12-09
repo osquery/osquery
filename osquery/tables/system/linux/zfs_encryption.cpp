@@ -41,9 +41,8 @@ const std::vector<std::string> kLibzfsLibraryNames{
     "libzfs.so.2", // ZFS on Linux 0.8
 };
 
-// zfs_type_t values from sys/fs/zfs.h, unchanged since the type was added.
+// zfs_type_t value from sys/fs/zfs.h, unchanged since the type was added.
 const int kZfsTypeFilesystem = 1 << 0;
-const int kZfsTypeSnapshot = 1 << 1;
 
 // zfs_name_to_prop returns ZPROP_INVAL for unknown properties.
 const int kZpropInval = -1;
@@ -134,8 +133,7 @@ std::string getZfsDatasetProperty(const LibzfsApi& api,
     return {};
   }
 
-  auto handle =
-      api.open(libzfs, dataset.c_str(), kZfsTypeFilesystem | kZfsTypeSnapshot);
+  auto handle = api.open(libzfs, dataset.c_str(), kZfsTypeFilesystem);
   if (handle == nullptr) {
     VLOG(1) << "Cannot open the ZFS dataset " << dataset;
     return {};
@@ -173,7 +171,14 @@ std::set<std::string> getMountedZfsDatasets(
       continue;
     }
 
+    // Snapshots are automounted under .zfs/snapshot when accessed and
+    // unmounted when idle. They share the encryption of their dataset, so
+    // reporting them would only add rows that come and go.
     std::string dataset = entry.mnt_fsname;
+    if (dataset.find('@') != std::string::npos) {
+      continue;
+    }
+
     if (!names.empty() && names.count(dataset) == 0) {
       continue;
     }
