@@ -9,6 +9,7 @@
 
 #include <dlfcn.h>
 #include <mntent.h>
+#include <unistd.h>
 
 #include <cstddef>
 #include <cstring>
@@ -29,6 +30,10 @@ namespace {
 // The same source as the mounts table, so the dataset names match its devices.
 const std::string kMountsFile = "/proc/mounts";
 
+// The ZFS control device. libzfs_init waits for it to appear when the ZFS
+// kernel module is loaded but the device is not visible, as in containers.
+const std::string kZfsDevice = "/dev/zfs";
+
 // libzfs is CDDL licensed, so it is never linked into osquery nor are its
 // headers used. Instead the few functions needed are resolved at runtime from
 // the library installed alongside the ZFS kernel module, if any. Each OpenZFS
@@ -47,8 +52,8 @@ const int kZfsTypeFilesystem = 1 << 0;
 // zfs_name_to_prop returns ZPROP_INVAL for unknown properties.
 const int kZpropInval = -1;
 
-// The size of the property buffers used by the zfs command (ZFS_MAXPROPLEN).
-const std::size_t kZfsMaxPropLen = 4096;
+// The size of the property buffers used by the zfs command, ZFS_MAXPROPLEN.
+const std::size_t kZfsMaxPropLen = 8192;
 
 extern "C" {
 // libzfs_handle_t and zfs_handle_t are opaque, zfs_prop_t is an enum and
@@ -78,8 +83,10 @@ struct LibzfsApi {
 };
 
 // Loads libzfs once and keeps it loaded for the lifetime of the process:
-// libzfs and its dependencies register thread-local and atexit state, which
-// makes unloading them unsafe. Returns nullptr when libzfs is not available.
+// libzfs and its dependencies register thread-local and atexit state when
+// they are loaded, which makes unloading them unsafe. This includes a library
+// that lacks the required symbols. Returns nullptr when libzfs is not
+// available.
 const LibzfsApi* getLibzfsApi() {
   static LibzfsApi api;
   static bool loaded = false;
@@ -89,7 +96,7 @@ const LibzfsApi* getLibzfsApi() {
     for (const auto& library_name : kLibzfsLibraryNames) {
       auto library = dlopen(library_name.c_str(), RTLD_NOW | RTLD_LOCAL);
       if (library == nullptr) {
-        VLOG(1) << "libzfs is not available: " << dlerror();
+        VLOG(1) << "Cannot load " << library_name << " " << dlerror();
         continue;
       }
 
@@ -105,10 +112,8 @@ const LibzfsApi* getLibzfsApi() {
       if (api.init == nullptr || api.fini == nullptr || api.open == nullptr ||
           api.close == nullptr || api.name_to_prop == nullptr ||
           api.prop_get == nullptr) {
-        VLOG(1) << "libzfs at " << library_name
-                << " is missing required symbols, ZFS datasets cannot be "
-                   "queried";
-        dlclose(library);
+        VLOG(1) << "The ZFS library " << library_name
+                << " is missing required symbols";
         api = LibzfsApi{};
         continue;
       }
@@ -126,32 +131,24 @@ const LibzfsApi* getLibzfsApi() {
 std::string getZfsDatasetProperty(const LibzfsApi& api,
                                   void* libzfs,
                                   const std::string& dataset,
-                                  const std::string& property) {
-  auto prop = api.name_to_prop(property.c_str());
-  if (prop == kZpropInval) {
-    VLOG(1) << "The ZFS property " << property << " is not supported";
-    return {};
-  }
-
+                                  int prop) {
   auto handle = api.open(libzfs, dataset.c_str(), kZfsTypeFilesystem);
   if (handle == nullptr) {
     VLOG(1) << "Cannot open the ZFS dataset " << dataset;
     return {};
   }
 
-  std::string value(kZfsMaxPropLen, '\0');
+  std::vector<char> value(kZfsMaxPropLen, '\0');
   auto result = api.prop_get(
-      handle, prop, &value[0], value.size(), nullptr, nullptr, 0, 0);
+      handle, prop, value.data(), value.size(), nullptr, nullptr, 0, 0);
   api.close(handle);
 
   if (result != 0) {
-    VLOG(1) << "Cannot read the property " << property << " of the ZFS dataset "
-            << dataset;
+    VLOG(1) << "Cannot read a property of the ZFS dataset " << dataset;
     return {};
   }
 
-  value.resize(value.find('\0'));
-  return value;
+  return std::string(value.data(), strnlen(value.data(), value.size()));
 }
 
 } // namespace
@@ -200,6 +197,8 @@ Row genZfsDatasetEncryptionRow(const std::string& dataset,
     r["encryption_status"] = kEncryptionStatusUndefined;
     r["type"] = "";
   } else if (encryption == "off") {
+    // This only covers ZFS native encryption: a pool on encrypted block
+    // devices, such as LUKS, has unencrypted datasets on encrypted disks.
     r["encrypted"] = "0";
     r["encryption_status"] = kEncryptionStatusNotEncrypted;
     r["type"] = "";
@@ -228,25 +227,42 @@ QueryData genZfsEncryptionStatus(const std::set<std::string>& names) {
     return {};
   }
 
+  if (access(kZfsDevice.c_str(), F_OK) != 0) {
+    VLOG(1) << "ZFS datasets are mounted but " << kZfsDevice
+            << " is not available";
+    return {};
+  }
+
   auto api = getLibzfsApi();
   if (api == nullptr) {
     return {};
   }
 
-  auto libzfs = api->init();
+  // libzfs initializes process wide state in libzfs_init, so queries running
+  // concurrently must not use it at the same time.
+  static std::mutex libzfs_mutex;
+  std::lock_guard<std::mutex> lock(libzfs_mutex);
+
+  std::unique_ptr<void, LibzfsFiniFn> libzfs(api->init(), api->fini);
   if (libzfs == nullptr) {
     VLOG(1) << "Cannot initialize libzfs";
+    return {};
+  }
+
+  // The property table is set up by libzfs_init.
+  auto encryption_prop = api->name_to_prop("encryption");
+  if (encryption_prop == kZpropInval) {
+    VLOG(1) << "This ZFS version does not support native encryption";
     return {};
   }
 
   QueryData results;
   for (const auto& dataset : datasets) {
     auto encryption =
-        getZfsDatasetProperty(*api, libzfs, dataset, "encryption");
+        getZfsDatasetProperty(*api, libzfs.get(), dataset, encryption_prop);
     results.push_back(genZfsDatasetEncryptionRow(dataset, encryption));
   }
 
-  api->fini(libzfs);
   return results;
 }
 
