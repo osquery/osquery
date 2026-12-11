@@ -135,5 +135,39 @@ TEST_F(AuthorizedKeysTests, key_type_outside_the_key_field) {
   EXPECT_EQ(results[1].at("options"), "command=\"echo ssh-rsa AAAAFAKE\"");
 }
 
+// DSA and XMSS keys are recognized, in the first field and after options.
+TEST_F(AuthorizedKeysTests, dsa_and_xmss_keys) {
+  auto work_directory =
+      fs::temp_directory_path() /
+      fs::unique_path("osquery.authorized_keys_tests.%%%%-%%%%");
+  auto directory = work_directory / ".ssh";
+  ASSERT_TRUE(fs::create_directories(directory));
+  auto const path_guard = scope_guard::create(
+      [work_directory]() { fs::remove_all(work_directory); });
+
+  {
+    auto fout = std::ofstream((directory / "authorized_keys").native());
+    fout << "ssh-dss AAAAB3NzaC1kc3MAAA...dss= dsa@host\n"
+         << "from=\"10.0.0.0/8\" ssh-dss AAAAB3NzaC1kc3MAAA...opt= opt@host\n"
+         << "ssh-xmss@openssh.com AAAAFHNzaC14bXNz...xmss= xmss@host\n";
+  }
+
+  auto results = QueryData{};
+  GLOGLogger logger;
+  genSSHkeysForUser("0", "0", work_directory.string(), results, logger);
+  ASSERT_EQ(results.size(), 3u);
+
+  EXPECT_EQ(results[0].at("algorithm"), "ssh-dss");
+  EXPECT_EQ(results[0].at("key"), "AAAAB3NzaC1kc3MAAA...dss=");
+  EXPECT_EQ(results[0].at("comment"), "dsa@host");
+
+  EXPECT_EQ(results[1].at("algorithm"), "ssh-dss");
+  EXPECT_EQ(results[1].at("key"), "AAAAB3NzaC1kc3MAAA...opt=");
+  EXPECT_EQ(results[1].at("options"), "from=\"10.0.0.0/8\"");
+
+  EXPECT_EQ(results[2].at("algorithm"), "ssh-xmss@openssh.com");
+  EXPECT_EQ(results[2].at("key"), "AAAAFHNzaC14bXNz...xmss=");
+}
+
 } // namespace tables
 } // namespace osquery
