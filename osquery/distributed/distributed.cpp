@@ -144,6 +144,13 @@ Status Distributed::serializeResults(std::string& json) {
                     obj.GetAllocator());
     };
 
+    // The number of rows sent for this query under "queries". It is reported
+    // for every query, including failed ones, since it does not depend on the
+    // performance snapshot above.
+    obj.AddMember("rows",
+                  static_cast<uint64_t>(result.results.size()),
+                  obj.GetAllocator());
+
     doc.addCopy(result.request.id, obj, stats_obj);
   }
 
