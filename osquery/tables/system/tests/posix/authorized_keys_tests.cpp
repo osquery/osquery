@@ -95,5 +95,45 @@ TEST_F(AuthorizedKeysTests, basic_authorized_keys) {
             "SSHAuthKeysRing uniq-ssh-dsa\"");
 }
 
+TEST_F(AuthorizedKeysTests, key_type_outside_the_key_field) {
+  auto work_directory =
+      fs::temp_directory_path() /
+      fs::unique_path("osquery.authorized_keys_tests.%%%%-%%%%");
+
+  auto directory = work_directory / ".ssh";
+
+  ASSERT_TRUE(fs::create_directories(directory));
+
+  auto const path_guard =
+      scope_guard::create([directory]() { fs::remove_all(directory); });
+
+  auto authorized_keys_file = directory / fs::path("authorized_keys");
+
+  {
+    auto fout = std::ofstream(authorized_keys_file.native());
+    fout << "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5REALKEY ssh-rsa decoy\n"
+         << "command=\"echo ssh-rsa AAAAFAKE\" ssh-ed25519 "
+            "AAAAC3NzaREALKEY user@hostname\n";
+  }
+
+  auto results = QueryData{};
+  GLOGLogger logger;
+  genSSHkeysForUser("0", "0", work_directory.string(), results, logger);
+
+  ASSERT_EQ(results.size(), 2);
+
+  // A key type in the comment does not name the key.
+  EXPECT_EQ(results[0].at("algorithm"), "ssh-ed25519");
+  EXPECT_EQ(results[0].at("key"), "AAAAC3NzaC1lZDI1NTE5REALKEY");
+  EXPECT_EQ(results[0].at("comment"), "ssh-rsa decoy");
+  EXPECT_TRUE(results[0].find("options") == results[0].end());
+
+  // Nor does one inside a quoted option value.
+  EXPECT_EQ(results[1].at("algorithm"), "ssh-ed25519");
+  EXPECT_EQ(results[1].at("key"), "AAAAC3NzaREALKEY");
+  EXPECT_EQ(results[1].at("comment"), "user@hostname");
+  EXPECT_EQ(results[1].at("options"), "command=\"echo ssh-rsa AAAAFAKE\"");
+}
+
 } // namespace tables
 } // namespace osquery
