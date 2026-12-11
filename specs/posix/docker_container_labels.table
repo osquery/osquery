@@ -3,7 +3,8 @@ description("Docker container labels.")
 schema([
     Column("id", TEXT, "Container ID", index=True, collate="nocase"),
     Column("key", TEXT, "Label key", index=True),
-    Column("value", TEXT, "Optional label value")
+    Column("value", TEXT, "Optional label value"),
+    Column("socket", TEXT, "Docker socket path used for this query", hidden=True)
 ])
 implementation("applications/docker@genContainerLabels")
 examples([

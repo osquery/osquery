@@ -7,8 +7,24 @@
 
 function(osqueryTablesApplicationsPosixTestsMain)
   if(DEFINED PLATFORM_POSIX)
+    generateOsqueryTablesApplicationsPosixTestsDockertestsTest()
     generateOsqueryTablesApplicationsPosixTestsPrometheusmetricstestsTest()
   endif()
+endfunction()
+
+function(generateOsqueryTablesApplicationsPosixTestsDockertestsTest)
+  add_osquery_executable(osquery_tables_applications_posix_tests_dockertests-test docker_tests.cpp)
+
+  target_link_libraries(osquery_tables_applications_posix_tests_dockertests-test PRIVATE
+    osquery_cxx_settings
+    osquery_database
+    osquery_extensions
+    osquery_extensions_implthrift
+    osquery_registry
+    osquery_tables_applications
+    tests_helper
+    thirdparty_googletest
+  )
 endfunction()
 
 function(generateOsqueryTablesApplicationsPosixTestsPrometheusmetricstestsTest)
