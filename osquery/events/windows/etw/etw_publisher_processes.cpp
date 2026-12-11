@@ -297,6 +297,12 @@ void EtwPublisherProcesses::providerPostProcessor(
           procStartData->CreateTime.dwLowDateTime == 0) {
         GetSystemTimeAsFileTime(&procStartData->CreateTime);
       }
+
+      // Expire old entries here too: if the other half of a start event
+      // never arrives, nothing is dispatched and the cache would only grow.
+      // This runs before the insert, so the new entry stays until a later
+      // event, as it did before
+      cleanOldAggregationCacheEntries();
       processStartAggregationCache_.insert({searchKey, procStartData});
     } else {
       // A previous event was found on the cache, aggregate and dispatch it
@@ -385,10 +391,10 @@ void EtwPublisherProcesses::cleanOldAggregationCacheEntries() {
     if ((eventTimestamp.QuadPart + expiredTime10secs) <
         currentTimestamp.QuadPart) {
       // event expire and should be deleted
-      processStartAggregationCache_.erase(it);
+      it = processStartAggregationCache_.erase(it);
+    } else {
+      ++it;
     }
-
-    ++it;
   }
 }
 
