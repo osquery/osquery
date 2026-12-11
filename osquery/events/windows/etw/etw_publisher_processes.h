@@ -57,7 +57,8 @@ class EtwPublisherProcesses
     Version0 = 0,
     Version1,
     Version2,
-    Version3
+    Version3,
+    Version4
   };
 
   /**
