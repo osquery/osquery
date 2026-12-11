@@ -7,11 +7,17 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <set>
 #include <string>
 #include <vector>
 
+#ifndef WIN32
+#include <sys/stat.h>
+#endif
+
 #include <osquery/core/core.h>
 #include <osquery/core/tables.h>
+#include <osquery/filesystem/fileops.h>
 #include <osquery/filesystem/filesystem.h>
 #include <osquery/logger/logger.h>
 #include <osquery/tables/system/system_utils.h>
@@ -143,6 +149,42 @@ std::string keyTypeAsString(int key_type) {
   }
 }
 
+void genSSHkeyForFile(const std::string& uid,
+                      const std::string& path,
+                      QueryData& results,
+                      Logger& logger) {
+  std::string keys_content;
+  auto s = readFile(path, keys_content);
+  if (!s.ok()) {
+    // Cannot read a specific keys file.
+    logger.log(google::GLOG_WARNING, s.getMessage());
+    return;
+  }
+  int key_type;
+  std::string key_group_name;
+  int key_length = -1;
+  int key_security_bits = -1;
+  bool encrypted;
+  bool parsed = parsePrivateKey(keys_content,
+                                key_type,
+                                key_group_name,
+                                key_length,
+                                key_security_bits,
+                                encrypted);
+  if (parsed) {
+    Row r;
+    r["pid_with_namespace"] = "0";
+    r["uid"] = uid;
+    r["path"] = path;
+    r["encrypted"] = encrypted ? "1" : "0";
+    r["key_type"] = keyTypeAsString(key_type);
+    r["key_group_name"] = key_group_name;
+    r["key_length"] = INTEGER(key_length);
+    r["key_security_bits"] = INTEGER(key_security_bits);
+    results.push_back(r);
+  }
+}
+
 void genSSHkeyForHosts(const std::string& uid,
                        const std::string& gid,
                        const std::string& directory,
@@ -159,41 +201,75 @@ void genSSHkeyForHosts(const std::string& uid,
 
   // Go through each file
   for (const auto& kfile : files_list) {
-    std::string keys_content;
-    auto s = readFile(kfile, keys_content);
-    if (!s.ok()) {
-      // Cannot read a specific keys file.
-      logger.log(google::GLOG_WARNING, s.getMessage());
+    genSSHkeyForFile(uid, kfile, results, logger);
+  }
+}
+
+namespace {
+
+// The uid of the owner of a file, or the empty string if it can't be read.
+std::string fileOwnerUid(const std::string& path) {
+#ifdef WIN32
+  WINDOWS_STAT file_stat;
+  if (!platformStat(path, &file_stat).ok()) {
+    return "";
+  }
+  return BIGINT(file_stat.uid);
+#else
+  struct stat file_stat;
+  if (::stat(path.c_str(), &file_stat) != 0) {
+    return "";
+  }
+  return BIGINT(file_stat.st_uid);
+#endif
+}
+
+// The files named by `path = ...` and `path LIKE ...` constraints.
+std::set<std::string> keyPathsFromConstraints(const QueryContext& context) {
+  auto paths = context.constraints.at("path").getAll(EQUALS);
+  context.expandConstraints(
+      "path",
+      LIKE,
+      paths,
+      ([](const std::string& pattern, std::set<std::string>& out) {
+        std::vector<std::string> patterns;
+        auto status =
+            resolveFilePattern(pattern, patterns, GLOB_FILES | GLOB_NO_CANON);
+        if (status.ok()) {
+          out.insert(patterns.begin(), patterns.end());
+        }
+        return status;
+      }));
+  return paths;
+}
+
+} // namespace
+
+void genSSHkeysForPaths(const std::set<std::string>& paths,
+                        QueryData& results,
+                        Logger& logger) {
+  for (const auto& path : paths) {
+    boost::system::error_code ec;
+    if (!boost::filesystem::is_regular_file(path, ec)) {
       continue;
     }
-    int key_type;
-    std::string key_group_name;
-    int key_length = -1;
-    int key_security_bits = -1;
-    bool encrypted;
-    bool parsed = parsePrivateKey(keys_content,
-                                  key_type,
-                                  key_group_name,
-                                  key_length,
-                                  key_security_bits,
-                                  encrypted);
-    if (parsed) {
-      Row r;
-      r["pid_with_namespace"] = "0";
-      r["uid"] = uid;
-      r["path"] = kfile;
-      r["encrypted"] = encrypted ? "1" : "0";
-      r["key_type"] = keyTypeAsString(key_type);
-      r["key_group_name"] = key_group_name;
-      r["key_length"] = INTEGER(key_length);
-      r["key_security_bits"] = INTEGER(key_security_bits);
-      results.push_back(r);
-    }
+    // The path is reported as requested, so that SQLite's re-check of the
+    // path constraint matches, and uid is the owner of the key file.
+    genSSHkeyForFile(fileOwnerUid(path), path, results, logger);
   }
 }
 
 QueryData getUserSshKeysImpl(QueryContext& context, Logger& logger) {
   QueryData results;
+
+  // A path constraint reads those files instead of each user's ~/.ssh, so that
+  // keys stored elsewhere (e.g. a service's key under /etc or /opt) can be
+  // inventoried. Without one, every user's ~/.ssh is searched.
+  if (context.hasConstraint("path", EQUALS) ||
+      context.hasConstraint("path", LIKE)) {
+    genSSHkeysForPaths(keyPathsFromConstraints(context), results, logger);
+    return results;
+  }
 
   // Iterate over each user
   auto users = usersFromContext(context);
