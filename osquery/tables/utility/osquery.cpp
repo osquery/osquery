@@ -112,8 +112,15 @@ void genFlag(const std::string& name,
   r["name"] = name;
   r["type"] = flag.type;
   r["description"] = flag.description;
-  r["default_value"] = flag.default_value;
-  r["value"] = flag.value;
+  // Never return the value of a flag that holds a credential, only whether
+  // it is set.
+  if (flag.detail.secret) {
+    r["default_value"] = flag.default_value.empty() ? "" : kRedactedFlagValue;
+    r["value"] = flag.value.empty() ? "" : kRedactedFlagValue;
+  } else {
+    r["default_value"] = flag.default_value;
+    r["value"] = flag.value;
+  }
   r["shell_only"] = (flag.detail.shell) ? "1" : "0";
   results.push_back(r);
 }
