@@ -53,6 +53,24 @@ TEST_F(CGroupTest, invalid) {
   EXPECT_EQ("", got);
 }
 
+class ProcStatSessionTest : public ::testing::Test {};
+
+TEST_F(ProcStatSessionTest, session_is_sixth_field) {
+  auto got = parseProcStatSession(
+      "1234 (cat) R 100 200 300 400 500 0 0 0 0 0 0 0 0 0 0 0 1 0 1 0 0 0");
+  EXPECT_EQ("300", got);
+}
+
+TEST_F(ProcStatSessionTest, comm_with_spaces_and_parens) {
+  auto got = parseProcStatSession("1234 (my (cat)) R 100 200 300 400");
+  EXPECT_EQ("300", got);
+}
+
+TEST_F(ProcStatSessionTest, invalid) {
+  EXPECT_EQ("", parseProcStatSession("not a stat line"));
+  EXPECT_EQ("", parseProcStatSession("1234 (cat) R 100"));
+}
+
 class ProcMapsInodeTest : public ::testing::Test {};
 
 TEST_F(ProcMapsInodeTest, binary_path) {
