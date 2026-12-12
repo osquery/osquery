@@ -19,11 +19,13 @@ function(generateOsqueryFilesystem)
   set(source_files
     file_compression.cpp
     filesystem.cpp
+    local_path.cpp
   )
 
   set(public_header_files
     fileops.h
     filesystem.h
+    local_path.h
   )
 
   if(DEFINED PLATFORM_MACOS)
@@ -125,6 +127,7 @@ function(generateOsqueryFilesystemTest)
   set(source_files
     tests/fileops.cpp
     tests/filesystem.cpp
+    tests/local_path.cpp
   )
 
   if(DEFINED PLATFORM_POSIX)
