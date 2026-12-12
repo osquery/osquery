@@ -9,7 +9,9 @@
 
 #include <gtest/gtest.h>
 
+#include <osquery/remote/transports/tls.h>
 #include <osquery/tables/networking/curl.h>
+#include <osquery/utils/info/version.h>
 
 namespace osquery {
 namespace tables {
@@ -84,6 +86,17 @@ TEST_F(CurlTests, test_sanitize_http_header_value_multiple_injections) {
 
   EXPECT_EQ(sanitized.find('\r'), std::string::npos);
   EXPECT_EQ(sanitized.find('\n'), std::string::npos);
+}
+
+TEST_F(CurlTests, test_default_user_agent) {
+  EXPECT_EQ(getDefaultUserAgent(), FLAGS_tls_user_agent + kVersion);
+}
+
+TEST_F(CurlTests, test_default_user_agent_follows_tls_user_agent_flag) {
+  const auto previous_flag = FLAGS_tls_user_agent;
+  FLAGS_tls_user_agent = "acme-osquery/";
+  EXPECT_EQ(getDefaultUserAgent(), "acme-osquery/" + kVersion);
+  FLAGS_tls_user_agent = previous_flag;
 }
 
 TEST_F(CurlTests, test_sanitize_http_header_value_preserves_special_chars) {
