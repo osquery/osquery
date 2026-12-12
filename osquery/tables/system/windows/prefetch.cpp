@@ -195,7 +195,7 @@ PrefetchFileInfo parseFileInfo(
   case kPrefetchVersionWindows8:
     last_run_time = prefetch_file_info->ext.v26.LastRunTime;
     result.run_count = prefetch_file_info->ext.v26.RunCount;
-    for (const auto& entry : prefetch_file_info->ext.v30v2.OtherRunTimes) {
+    for (const auto& entry : prefetch_file_info->ext.v26.OtherRunTimes) {
       run_times.push_back(std::to_string(filetimeToUnixtime(entry)));
     }
     result.run_times = osquery::join(run_times, ",");
@@ -262,7 +262,14 @@ PrefetchVolumeInfo parseVolumeInfo(
       prefetch_file_info->VolumesInformationSize, data.size() - volume_offset);
 
   // Headers are stacked sequentially.
-  auto volume_header_offset = volume_offset;
+  size_t volume_header_offset = volume_offset;
+
+  // Every volume names its own directory strings, but a file can point all of
+  // its volumes at the same strings, so parsing each volume's would produce
+  // the strings once per volume: work and output quadratic in the file size.
+  // In a real file the volume headers and all directory strings lie in the
+  // volume information, so together they cannot take more bytes than it holds.
+  size_t used_bytes = 0;
 
   std::vector<std::string> directories;
   std::vector<std::string> volume_serials;
@@ -281,6 +288,10 @@ PrefetchVolumeInfo parseVolumeInfo(
     const auto serial = prefetch_volume_info->VolumeSerialNumber;
     volume_serials.push_back((boost::format("%x") % serial).str());
     volume_header_offset += volume_header_size;
+    used_bytes += volume_header_size;
+    if (used_bytes > volume_size) {
+      break;
+    }
 
     const auto dir_count = prefetch_volume_info->NumberOfDirectoryStrings;
     size_t dir_offset = prefetch_volume_info->DirectoryStringsOffset;
@@ -289,8 +300,7 @@ PrefetchVolumeInfo parseVolumeInfo(
     }
 
     for (size_t j = 0; j < dir_count; j++) {
-      if (volume_offset + dir_offset + sizeof(PDIRECTORY_STRING) >
-          data.size()) {
+      if (volume_offset + dir_offset + sizeof(DIRECTORY_STRING) > data.size()) {
         // Unexpected offset.
         break;
       }
@@ -310,9 +320,19 @@ PrefetchVolumeInfo parseVolumeInfo(
         break;
       }
 
+      used_bytes += sizeof(DIRECTORY_STRING) + length * sizeof(WCHAR);
+      if (used_bytes > volume_size) {
+        // More directory strings than the volume information can hold.
+        break;
+      }
+
       auto filename = wstringToString(prefetch_directory->Directory);
       directories.emplace_back(std::move(filename));
       dir_offset += (length + 1) * sizeof(WCHAR);
+    }
+
+    if (used_bytes > volume_size) {
+      break;
     }
   }
 
