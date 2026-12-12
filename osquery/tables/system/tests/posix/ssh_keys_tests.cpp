@@ -156,21 +156,26 @@ TEST_F(SshKeysTests, invalid_key) {
 }
 
 TEST_F(SshKeysTests, openssh_header_only) {
-  auto results = QueryData{};
+  const std::string header = "-----BEGIN OPENSSH PRIVATE KEY-----";
 
-  auto filepath = ssh_directory / fs::path("header_only");
-  {
-    auto fout =
-        std::ofstream(filepath.native(), std::ios::out | std::ios::binary);
-    fout << "-----BEGIN OPENSSH PRIVATE KEY-----";
+  // Neither of these has key material after the header: the bare header is
+  // the input that threw out of substr, and the header plus a newline used to
+  // be reported as an encrypted key. Neither is a key, so neither gets a row.
+  for (const auto& content : {header, header + "\n"}) {
+    auto results = QueryData{};
+
+    auto filepath = ssh_directory / fs::path("header_only");
+    {
+      auto fout =
+          std::ofstream(filepath.native(), std::ios::out | std::ios::binary);
+      fout << content;
+    }
+    auto const uid = std::to_string(geteuid());
+    GLOGLogger logger;
+    ASSERT_NO_THROW(genSSHkeyForHosts(
+        uid, std::to_string(getegid()), directory.native(), results, logger));
+    EXPECT_EQ(results.size(), 0u);
   }
-  auto const uid = std::to_string(geteuid());
-  GLOGLogger logger;
-  ASSERT_NO_THROW(genSSHkeyForHosts(
-      uid, std::to_string(getegid()), directory.native(), results, logger));
-  ASSERT_EQ(results.size(), 1u);
-  EXPECT_EQ(results[0].at("path"), fs::canonical(filepath).native());
-  EXPECT_EQ(results[0].at("encrypted"), "1");
 }
 
 TEST_F(SshKeysTests, rsa_key_unencrypted) {
