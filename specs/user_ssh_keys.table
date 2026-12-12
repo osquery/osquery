@@ -1,8 +1,8 @@
 table_name("user_ssh_keys")
-description("Returns the private keys in the users ~/.ssh directory and whether or not they are encrypted.")
+description("Returns the private keys in the users ~/.ssh directory and whether or not they are encrypted. With a path constraint, reads those key files instead, wherever they are.")
 schema([
     Column("uid", BIGINT, "The local user that owns the key file", additional=True, optimized=True),
-    Column("path", TEXT, "Path to key file", index=True),
+    Column("path", TEXT, "Path to key file. Constrain it (= or LIKE) to read key files outside users' ~/.ssh; uid is then the file's owner", index=True),
     Column("encrypted", INTEGER, "1 if key is encrypted, 0 otherwise"),
     Column("key_type", TEXT, "The type of the private key. One of [rsa, dsa, dh, ec, hmac, cmac], or the empty string."),
     Column("key_group_name", TEXT, "The group of the private key. Supported for a subset of key_types implemented by OpenSSL"),
@@ -17,6 +17,7 @@ attributes(user_data=True, no_pkey=True)
 implementation("user_ssh_keys@getUserSshKeys")
 examples([
     "select * from users join user_ssh_keys using (uid) where encrypted = 0",
+    "select * from user_ssh_keys where path like '/etc/ssh/%_key'",
 ])
 fuzz_paths([
     "/home",
