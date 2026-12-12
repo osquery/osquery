@@ -283,9 +283,13 @@ void SchedulerRunner::start() {
   // A set of query names which have run for the first time.
   std::unordered_set<std::string> first_query_runs;
 
-  for (; (end == 0) || (i <= end); ++i) {
+  // A monotonic count of scheduler steps, unlike i which follows the wall
+  // clock and can skip values when an iteration runs long.
+  uint64_t step = 0;
+
+  for (; (end == 0) || (i <= end); ++i, ++step) {
     auto start_time_point = std::chrono::steady_clock::now();
-    Config::get().scheduledQueries(([&i, &first_query_runs](
+    Config::get().scheduledQueries(([&i, &step, &first_query_runs](
                                         const std::string& name,
                                         const ScheduledQuery& query) {
       bool query_has_not_run =
@@ -307,8 +311,12 @@ void SchedulerRunner::start() {
                            true);
 
 #ifdef OSQUERY_LINUX
-        // Attempt to release some unused memory kept by malloc internal caching
-        releaseRetainedMemory();
+        // Attempt to release some unused memory kept by malloc internal
+        // caching, but no more than once every five minutes: the madvise
+        // calls also cost CPU under the endpoint security sensors.
+        if ((step % 300) == 0) {
+          releaseRetainedMemory();
+        }
 #endif
       }
     }));
