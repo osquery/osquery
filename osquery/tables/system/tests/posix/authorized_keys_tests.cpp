@@ -113,14 +113,18 @@ TEST_F(AuthorizedKeysTests, key_type_outside_the_key_field) {
     auto fout = std::ofstream(authorized_keys_file.native());
     fout << "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5REALKEY ssh-rsa decoy\n"
          << "command=\"echo ssh-rsa AAAAFAKE\" ssh-ed25519 "
-            "AAAAC3NzaREALKEY user@hostname\n";
+            "AAAAC3NzaREALKEY user@hostname\n"
+         << "command=\"echo \\\\\" ssh-rsa AAAAFAKE \\\\\"\" "
+            "ssh-ed25519 AAAAC3NzaESCAPEDKEY user@hostname\n"
+         << "command=\"ssh-ed25519-wrapper\" ssh-ed25519 "
+            "AAAAC3NzaWRAPPERKEY user@hostname\n";
   }
 
   auto results = QueryData{};
   GLOGLogger logger;
   genSSHkeysForUser("0", "0", work_directory.string(), results, logger);
 
-  ASSERT_EQ(results.size(), 2);
+  ASSERT_EQ(results.size(), 4);
 
   // A key type in the comment does not name the key.
   EXPECT_EQ(results[0].at("algorithm"), "ssh-ed25519");
@@ -133,6 +137,21 @@ TEST_F(AuthorizedKeysTests, key_type_outside_the_key_field) {
   EXPECT_EQ(results[1].at("key"), "AAAAC3NzaREALKEY");
   EXPECT_EQ(results[1].at("comment"), "user@hostname");
   EXPECT_EQ(results[1].at("options"), "command=\"echo ssh-rsa AAAAFAKE\"");
+
+  // A backslash escapes a double quote and nothing else, so the pair of
+  // backslashes before each quote leaves the quoted value open across them.
+  EXPECT_EQ(results[2].at("algorithm"), "ssh-ed25519");
+  EXPECT_EQ(results[2].at("key"), "AAAAC3NzaESCAPEDKEY");
+  EXPECT_EQ(results[2].at("comment"), "user@hostname");
+  EXPECT_EQ(results[2].at("options"),
+            "command=\"echo \\\\\" ssh-rsa AAAAFAKE \\\\\"\"");
+
+  // A key type that is only part of a longer word in an option is not a field,
+  // and the real key type after the options still is.
+  EXPECT_EQ(results[3].at("algorithm"), "ssh-ed25519");
+  EXPECT_EQ(results[3].at("key"), "AAAAC3NzaWRAPPERKEY");
+  EXPECT_EQ(results[3].at("comment"), "user@hostname");
+  EXPECT_EQ(results[3].at("options"), "command=\"ssh-ed25519-wrapper\"");
 }
 
 } // namespace tables

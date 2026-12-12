@@ -43,6 +43,9 @@ const std::string kWhitespace{"\t "};
  * <key> [comment]", so only its first field and the field after it can name
  * the key type. An option value may be double quoted and contain whitespace,
  * so the end of the options field is not simply the first space on the line.
+ * The scan follows sshd's own, in sshkey_advance_past_options(): a backslash
+ * escapes a double quote and nothing else, so "\\" is a literal backslash
+ * rather than an escape for the quote that may follow it.
  */
 std::vector<size_t> KeyTypeOffsets(const std::string& line) {
   std::vector<size_t> offsets{0};
@@ -50,8 +53,9 @@ std::vector<size_t> KeyTypeOffsets(const std::string& line) {
   bool quoted = false;
   size_t offset = 0;
   for (; offset < line.size(); ++offset) {
-    if (quoted && line[offset] == '\\') {
-      // Inside a quoted value a backslash escapes the next character.
+    if (line[offset] == '\\' && offset + 1 < line.size() &&
+        line[offset + 1] == '"') {
+      // An escaped double quote does not open or close a quoted value.
       ++offset;
     } else if (line[offset] == '"') {
       quoted = !quoted;
