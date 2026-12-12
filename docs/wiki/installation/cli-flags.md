@@ -373,7 +373,7 @@ Notes:
 
 - The limit counts files and directories before `GLOB_FILES`/`GLOB_FOLDERS` filtering, so a files-only query can return fewer rows than the limit.
 - Flat directory expansions and single-wildcard patterns (e.g. `/dir/*`) are expanded by `glob()` up front before recursion begins and are not bounded by this limit. Operators should tune queries to avoid single directories with tens of thousands of immediate children.
-- The limit applies to every recursive glob osquery expands, not only queries. This includes `file_paths` and `exclude_paths` resolved by file integrity monitoring (inotify, FSEvents, EndpointSecurity, NTFS journal) and Windows YARA events. A truncated include list leaves paths unmonitored, and a truncated exclude list stops excluding paths, which can increase event volume.
+- The limit applies to every recursive glob osquery expands, not only queries. This includes recursive directory enumeration for inotify watches and `file_paths`/`exclude_paths` expansion for EndpointSecurity, NTFS journal, and Windows YARA events. FSEvents subscriptions are not capped because their recursive wildcard is removed before path expansion; inotify and FSEvents exclusions are matched as patterns and are not truncated. Where expansion is capped, a truncated include list leaves paths unmonitored, and a truncated exclude list stops excluding paths, which can increase event volume.
 
 ## Linux-only runtime control flags
 
