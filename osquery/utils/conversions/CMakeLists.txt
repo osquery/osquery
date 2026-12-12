@@ -19,6 +19,7 @@ function(generateOsqueryUtilsConversions)
     split.cpp
     tryto.cpp
     trim.cpp
+    xml_tags.cpp
   )
 
   if(DEFINED PLATFORM_MACOS)
@@ -59,6 +60,7 @@ function(generateOsqueryUtilsConversions)
     split.h
     tryto.h
     trim.h
+    xml_tags.h
   )
 
   generateIncludeNamespace(osquery_utils_conversions "osquery/utils/conversions" "FILE_ONLY" ${public_header_files})
@@ -108,6 +110,7 @@ function(generateOsqueryUtilsConversionsMergedtestsTest)
     tests/tryto.cpp
     tests/trim.cpp
     tests/to.cpp
+    tests/xml_tags.cpp
   )
 
   if(DEFINED PLATFORM_MACOS)
