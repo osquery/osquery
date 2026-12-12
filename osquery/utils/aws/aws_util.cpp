@@ -50,7 +50,7 @@ namespace Model = Aws::STS::Model;
 namespace osquery {
 
 FLAG(string, aws_access_key_id, "", "AWS access key ID");
-FLAG(string, aws_secret_access_key, "", "AWS secret access key");
+SECRET_FLAG(string, aws_secret_access_key, "", "AWS secret access key");
 FLAG(string,
      aws_profile_name,
      "",
@@ -63,7 +63,7 @@ FLAG(uint64,
      aws_sts_timeout,
      3600,
      "AWS STS assume role credential validity in seconds (default 3600)");
-FLAG(string, aws_session_token, "", "AWS STS session token");
+SECRET_FLAG(string, aws_session_token, "", "AWS STS session token");
 FLAG(bool,
      aws_enable_proxy,
      false,
@@ -79,10 +79,10 @@ FLAG(string,
      aws_proxy_username,
      "",
      "Proxy username for use in AWS client config");
-FLAG(string,
-     aws_proxy_password,
-     "",
-     "Proxy password for use in AWS client config");
+SECRET_FLAG(string,
+            aws_proxy_password,
+            "",
+            "Proxy password for use in AWS client config");
 FLAG(bool, aws_debug, false, "Enable AWS SDK debug logging");
 
 FLAG(uint32,

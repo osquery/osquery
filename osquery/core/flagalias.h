@@ -67,7 +67,7 @@ class FlagAlias {
   namespace flags {                                                            \
   static GFLAGS_NAMESPACE::FlagRegisterer oflag_##a(                           \
       #a, #a, #a, &FLAGS_##n, &FLAGS_##n);                                     \
-  const int flag_alias_##a = Flag::createAlias(#a, {#n, s, e, 0, 1});          \
+  const int flag_alias_##a = Flag::createAlias(#a, {#n, s, e, 0, 1, 0});       \
   }
 
 /// See FLAG, FLAG_ALIAS aliases a flag name to an existing FLAG.

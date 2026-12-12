@@ -33,6 +33,8 @@ When working with AWS, osquery will look for credentials and region configuratio
 4. `default` profile in the AWS config files
 5. Profile from the EC2 Instance Metadata Service
 
+Prefer credentials that are not stored in the osquery configuration: an EC2 instance role, a profile selected with `--aws_profile_name`, or the environment variables, optionally combined with `aws_sts_arn_role` for temporary credentials. If you do set static keys with `aws_access_key_id` and `aws_secret_access_key`, scope them to the minimum IAM permissions osquery needs (for example `kinesis:PutRecords` or `firehose:PutRecordBatch` on one stream), and keep in mind that a configuration's contents can end up in osquery's logs. The `osquery_flags` table shows `<redacted>` instead of the value of `aws_secret_access_key`, `aws_session_token` and `aws_proxy_password`; `aws_access_key_id` and `aws_proxy_username` are shown as set.
+
 All of the STS configuration flags are optional. However, if `aws_sts_arn_role` is set, you can utilize temporary credentials via assume role with the [AWS Security Token Service](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html).
 
 ### Kinesis Streams
@@ -62,8 +64,6 @@ If the region to be used is different from the default one present in `aws_regio
     "schedule_splay_percent": 10,
     "aws_kinesis_stream": "foo_stream",
     "aws_firehose_stream": "bar_delivery_stream",
-    "aws_access_key_id": "ACCESS_KEY",
-    "aws_secret_access_key": "SECRET_KEY",
     "aws_region": "us-east-1"
   },
   "schedule": {
