@@ -1,9 +1,9 @@
 table_name("tpm_info")
 description("A table that lists the TPM related information.")
 schema([
-  Column("activated", INTEGER, "TPM is activated"),
-  Column("enabled", INTEGER, "TPM is enabled"),
-  Column("owned", INTEGER, "TPM is owned"),
+  Column("activated", INTEGER, "TPM is activated. On Linux with TPM 2.0, which has no separate activation step, the same as enabled"),
+  Column("enabled", INTEGER, "TPM is enabled. On Linux with TPM 2.0: its storage and endorsement hierarchies are enabled"),
+  Column("owned", INTEGER, "TPM is owned. On Linux with TPM 2.0: an owner authorization value is set"),
   Column("manufacturer_version", TEXT, "TPM version", collate="version"),
   Column("manufacturer_id", INTEGER, "TPM manufacturers ID"),
   Column("manufacturer_name", TEXT, "TPM manufacturers name"),
