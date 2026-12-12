@@ -69,6 +69,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       darwin/startup_items_tests.mm
       darwin/system_extensions_test.cpp
       darwin/signature_tests.mm
+      darwin/unified_log_tests.mm
       darwin/keychain_test.cpp
     )
   elseif(DEFINED PLATFORM_WINDOWS)
