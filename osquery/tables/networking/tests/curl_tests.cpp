@@ -89,7 +89,7 @@ TEST_F(CurlTests, test_sanitize_http_header_value_multiple_injections) {
 }
 
 TEST_F(CurlTests, test_default_user_agent) {
-  EXPECT_EQ(getDefaultUserAgent(), "osquery/" + kVersion);
+  EXPECT_EQ(getDefaultUserAgent(), FLAGS_tls_user_agent + kVersion);
 }
 
 TEST_F(CurlTests, test_default_user_agent_follows_tls_user_agent_flag) {
