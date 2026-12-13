@@ -14,6 +14,7 @@
 #include <osquery/events/eventsubscriber.h>
 #include <osquery/logger/logger.h>
 #include <osquery/registry/registry_factory.h>
+#include <osquery/tables/events/event_utils.h>
 #include <osquery/tables/yara/yara_utils.h>
 
 /// The file change event publishers are slightly different in OS X and Linux.
@@ -29,6 +30,11 @@
 #include <yara.h>
 
 namespace osquery {
+
+#ifdef __linux__
+/// How often at most a file that keeps being written is scanned again.
+constexpr std::uint64_t kYaraRescanInterval = 60;
+#endif
 
 /// The file change event publishers are slightly different in OS X and Linux.
 #ifdef __APPLE__
@@ -68,6 +74,11 @@ class YARAEventSubscriber : public FileEventSubscriber {
    */
   Status Callback(const FileEventContextRef& ec,
                   const FileSubscriptionContextRef& sc);
+
+#ifdef __linux__
+  /// Rescan limiter for files still being written.
+  FilePathRateLimiter rescan_limiter_{kYaraRescanInterval};
+#endif
 };
 
 /**
@@ -133,6 +144,22 @@ Status YARAEventSubscriber::Callback(const FileEventContextRef& ec,
       ec->action != "MOVED_TO") {
     return Status(1, "Invalid action");
   }
+
+#ifdef __linux__
+  // Scanning only part of a file being written is wasted work; scan on
+  // close, and at most once per rescan interval while the writes continue.
+  // The same policy gates hashing in file_events: scan created and
+  // closed files, recording them so the following interval skips, and
+  // at most once per rescan interval while the writes continue.
+  if (ec->action == "UPDATED" && !(ec->event->mask & IN_CLOSE_WRITE)) {
+    if (!rescan_limiter_.allow(ec->path)) {
+      return Status(0);
+    }
+  } else if (ec->action == "CREATED" ||
+             (ec->event->mask & IN_CLOSE_WRITE) != 0) {
+    rescan_limiter_.record(ec->path);
+  }
+#endif
 
   Row r;
   r["action"] = ec->action;
