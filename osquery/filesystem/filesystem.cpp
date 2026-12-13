@@ -50,6 +50,14 @@ HIDDEN_FLAG(bool, allow_unsafe, false, "Allow unsafe executable permissions");
 namespace {
 const size_t kMaxRecursiveGlobs = 64;
 
+/// glibc glob() recurses once per path component (overflow at ~250 under ASan,
+/// ~310 on a 512 KB stack, #6346), so bound depth rather than length.
+const size_t kMaxGlobPatternDepth = 128;
+
+/// glob() with GLOB_BRACE recurses per brace group (overflow at ~300+) and
+/// {a,b}x20 takes ~5s of CPU.
+const size_t kMaxGlobPatternBraces = 16;
+
 constexpr std::size_t kBlockSize = 16384;
 
 Status checkFileReadLimit(std::size_t file_size,
@@ -385,6 +393,34 @@ static void genGlobs(std::string path,
                      GlobLimits limits) {
   // Use our helped escape/replace for wildcards.
   replaceGlobWildcards(path, limits);
+
+  // A run of separators is one component. On POSIX a backslash escapes the next
+  // character, so it is not a separator and an escaped brace is not a group.
+  const bool posix = fs::path::preferred_separator != '\\';
+  size_t depth = 0, open = 0, braces = 0;
+  bool prev_sep = false, escaped = false;
+  for (char c : path) {
+    bool sep = c == '/' || (!posix && c == '\\');
+    depth += sep && !prev_sep;
+    prev_sep = sep;
+    if (escaped) {
+      escaped = false;
+    } else if (posix && c == '\\') {
+      escaped = true;
+    } else {
+      open += c == '{';
+      if (c == '}' && open > 0) {
+        open--;
+        braces++;
+      }
+    }
+  }
+  if (depth > kMaxGlobPatternDepth || braces > kMaxGlobPatternBraces) {
+    LOG(WARNING) << "Glob pattern exceeds maximum depth of "
+                 << kMaxGlobPatternDepth << " or " << kMaxGlobPatternBraces
+                 << " brace groups: " << path.substr(0, 100) << "...";
+    return;
+  }
 
   // inodes of traversed directories to avoid loops from symlinks
   std::set<DirIdentifier> dir_inos;
