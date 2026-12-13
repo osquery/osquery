@@ -12,6 +12,7 @@
 #include <osquery/logger/logger.h>
 
 #include <osquery/events/linux/udev.h>
+#include <osquery/tables/system/linux/usb_devices.h>
 #include <osquery/utils/conversions/split.h>
 
 namespace osquery {
@@ -81,8 +82,10 @@ QueryData genUSBDevices(QueryContext &context) {
     }
 
     // Address/port accessors.
-    r["usb_address"] = UdevEventPublisher::getValue(device, kUSBKeyAddress);
-    r["usb_port"] = UdevEventPublisher::getValue(device, kUSBKeyPort);
+    r["usb_address"] = normalizeUSBNumber(
+        UdevEventPublisher::getValue(device, kUSBKeyAddress));
+    r["usb_port"] =
+        normalizeUSBNumber(UdevEventPublisher::getValue(device, kUSBKeyPort));
 
     // Removable detection.
     auto removable = UdevEventPublisher::getAttr(device, "removable");

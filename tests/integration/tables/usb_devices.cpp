@@ -12,6 +12,10 @@
 
 #include <osquery/tests/integration/tables/helper.h>
 
+#ifdef __linux__
+#include <osquery/tables/system/linux/usb_devices.h>
+#endif
+
 namespace osquery {
 namespace table_tests {
 
@@ -49,6 +53,17 @@ TEST_F(usbDevices, test_sanity) {
   // 4. Perform validation
   // validate_rows(data, row_map);
 }
+
+#ifdef __linux__
+TEST_F(usbDevices, test_zero_padded_udev_numbers) {
+  EXPECT_EQ(tables::normalizeUSBNumber("002"), "2");
+  EXPECT_EQ(tables::normalizeUSBNumber("008"), "8");
+  EXPECT_EQ(tables::normalizeUSBNumber("009"), "9");
+  EXPECT_EQ(tables::normalizeUSBNumber("010"), "10");
+  EXPECT_TRUE(tables::normalizeUSBNumber("").empty());
+  EXPECT_TRUE(tables::normalizeUSBNumber("invalid").empty());
+}
+#endif
 
 } // namespace table_tests
 } // namespace osquery
