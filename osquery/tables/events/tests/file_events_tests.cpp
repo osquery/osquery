@@ -16,6 +16,12 @@
 #include <unistd.h>
 #endif
 
+#ifdef __linux__
+#include <sys/inotify.h>
+
+#include <osquery/tables/events/linux/file_events.h>
+#endif
+
 #include <osquery/config/config.h>
 #include <osquery/config/tests/test_utils.h>
 #include <osquery/core/flags.h>
@@ -103,6 +109,63 @@ TEST_F(FileEventsTableTests, test_decorate_file_event_hashes_regular_file) {
 
   ::unlink(file_path.c_str());
 }
+
+#ifdef __linux__
+namespace {
+constexpr unsigned int kTestNoEventMask = 0;
+} // namespace
+
+TEST_F(FileEventsTableTests, test_file_event_should_hash) {
+  FilePathRateLimiter limiter(30);
+
+  // Creation and close are always hashed.
+  EXPECT_TRUE(fileEventShouldHash("CREATED", kTestNoEventMask, "/a", limiter));
+  EXPECT_TRUE(fileEventShouldHash("UPDATED", IN_CLOSE_WRITE, "/a", limiter));
+  EXPECT_TRUE(fileEventShouldHash("UPDATED", IN_CLOSE_WRITE, "/a", limiter));
+
+  // Creation and close count as a hash for their interval, so the write
+  // that follows a create, and the first write after a close, are skipped.
+  EXPECT_TRUE(fileEventShouldHash("CREATED", kTestNoEventMask, "/c", limiter));
+  EXPECT_FALSE(fileEventShouldHash("UPDATED", kTestNoEventMask, "/c", limiter));
+  EXPECT_TRUE(fileEventShouldHash("UPDATED", IN_CLOSE_WRITE, "/c", limiter));
+  EXPECT_FALSE(fileEventShouldHash("UPDATED", kTestNoEventMask, "/c", limiter));
+
+  // A write in progress is hashed at most once per interval.
+  EXPECT_TRUE(fileEventShouldHash("UPDATED", kTestNoEventMask, "/b", limiter));
+  EXPECT_FALSE(fileEventShouldHash("UPDATED", kTestNoEventMask, "/b", limiter));
+
+  // Other actions are not hashed.
+  EXPECT_FALSE(fileEventShouldHash("MOVED_TO", IN_MOVED_TO, "/a", limiter));
+  EXPECT_FALSE(fileEventShouldHash("OPENED", IN_OPEN, "/a", limiter));
+}
+
+TEST_F(FileEventsTableTests, test_file_path_rate_limiter) {
+  FilePathRateLimiter limiter(3600);
+
+  EXPECT_TRUE(limiter.allow("/a"));
+  EXPECT_FALSE(limiter.allow("/a"));
+  EXPECT_TRUE(limiter.allow("/b"));
+
+  limiter.clear();
+  EXPECT_TRUE(limiter.allow("/a"));
+
+  // A dropped path is allowed again immediately.
+  FilePathRateLimiter forgotten(3600);
+  EXPECT_TRUE(forgotten.allow("/gone"));
+  forgotten.forget("/gone");
+  EXPECT_TRUE(forgotten.allow("/gone"));
+
+  // Recording outside the limiter suppresses the next allowance.
+  FilePathRateLimiter recorded(3600);
+  recorded.record("/done-elsewhere");
+  EXPECT_FALSE(recorded.allow("/done-elsewhere"));
+
+  // A zero interval disables the limiting.
+  FilePathRateLimiter unlimited(0);
+  EXPECT_TRUE(unlimited.allow("/a"));
+  EXPECT_TRUE(unlimited.allow("/a"));
+}
+#endif
 
 TEST_F(FileEventsTableTests, test_subscriber_exists) {
   ASSERT_TRUE(Registry::get().exists("event_subscriber", "file_events"));

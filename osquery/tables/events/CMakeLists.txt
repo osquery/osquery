@@ -102,6 +102,7 @@ function(generateOsqueryTablesEventsEventstable)
 
   if(DEFINED PLATFORM_LINUX)
     set(platform_public_header_files
+      linux/file_events.h
       linux/process_events.h
       linux/process_file_events.h
       linux/bpf_process_events.h
