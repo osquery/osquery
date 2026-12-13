@@ -497,6 +497,116 @@ TEST_F(FilesystemTests, test_wildcard_invalid_path) {
   EXPECT_EQ(results.size(), 0U);
 }
 
+TEST_F(FilesystemTests, test_glob_too_deep_pattern) {
+  // "./" components keep the pattern pointing at real files, so only the
+  // depth check can make the deep pattern return nothing.
+  std::vector<char> separators = {'/'};
+#ifdef WIN32
+  // Backslashes separate components on Windows, and escape on POSIX.
+  separators.push_back('\\');
+#endif
+  for (char sep : separators) {
+    auto pattern = [&](size_t depth) {
+      std::string p = fake_directory_.string() + sep;
+      for (size_t i = 0; i < depth; i++) {
+        p += '.';
+        p += sep;
+      }
+      return p + "%";
+    };
+
+    std::vector<std::string> results;
+    resolveFilePattern(pattern(10), results, GLOB_ALL | GLOB_NO_CANON);
+    EXPECT_FALSE(results.empty());
+
+    results.clear();
+    auto status =
+        resolveFilePattern(pattern(200), results, GLOB_ALL | GLOB_NO_CANON);
+    EXPECT_TRUE(status.ok());
+    EXPECT_TRUE(results.empty());
+  }
+}
+
+TEST_F(FilesystemTests, test_glob_repeated_separators_are_one_component) {
+  // Repeated slashes collapse to a single component for glob().
+  std::vector<std::string> results;
+  resolveFilePattern(fake_directory_.string() + std::string(200, '/') + "%",
+                     results,
+                     GLOB_ALL | GLOB_NO_CANON);
+  EXPECT_FALSE(results.empty());
+}
+
+TEST_F(FilesystemTests, test_glob_too_many_braces) {
+  // glibc recurses once per brace group, so brace-heavy patterns with no
+  // separators must be bounded too.
+  auto pattern = [this](size_t groups) {
+    return fake_directory_.string() + "/" + std::string(groups, '{') + "root" +
+           std::string(groups, '}') + "*";
+  };
+
+#ifndef WIN32
+  std::vector<std::string> results;
+  resolveFilePattern(pattern(4), results, GLOB_ALL | GLOB_NO_CANON);
+  EXPECT_FALSE(results.empty());
+#endif
+
+  std::vector<std::string> deep;
+  auto status =
+      resolveFilePattern(pattern(200), deep, GLOB_ALL | GLOB_NO_CANON);
+  EXPECT_TRUE(status.ok());
+  EXPECT_TRUE(deep.empty());
+}
+
+TEST_F(FilesystemTests, test_glob_literal_braces_are_not_groups) {
+#ifndef WIN32
+  // Escaped and unmatched braces need no expansion, so they must not count
+  // toward the brace group limit.
+  const std::string literal(17, '{');
+  writeTextFile(fake_directory_ / (literal + "x"), "data");
+
+  std::string escaped = fake_directory_.string() + "/";
+  for (char c : literal) {
+    escaped += '\\';
+    escaped += c;
+  }
+
+  // Closing braces before the opening ones pair with nothing.
+  const std::string reversed = std::string(17, '}') + literal;
+  writeTextFile(fake_directory_ / (reversed + "x"), "data");
+
+  for (const auto& pattern :
+       {escaped + "x",
+        fake_directory_.string() + "/" + literal + "x",
+        fake_directory_.string() + "/" + reversed + "x"}) {
+    std::vector<std::string> results;
+    resolveFilePattern(pattern, results, GLOB_ALL | GLOB_NO_CANON);
+    EXPECT_FALSE(results.empty()) << pattern;
+  }
+#endif
+}
+
+TEST_F(FilesystemTests, test_glob_escaped_backslashes_are_not_separators) {
+#ifndef WIN32
+  // On POSIX, backslashes escape characters rather than separate path
+  // components and must not be counted toward the depth limit.
+  std::string filename(130, 'a');
+  filename += ".txt";
+  writeTextFile(fake_directory_ / filename, "data");
+
+  std::string escaped_pattern = fake_directory_.string() + "/";
+  for (char c : filename) {
+    escaped_pattern += '\\';
+    escaped_pattern += c;
+  }
+
+  std::vector<std::string> results;
+  auto status =
+      resolveFilePattern(escaped_pattern, results, GLOB_ALL | GLOB_NO_CANON);
+  EXPECT_TRUE(status.ok());
+  EXPECT_FALSE(results.empty());
+#endif
+}
+
 TEST_F(FilesystemTests, test_wildcard_dotdot_files) {
   std::vector<std::string> results;
   auto status = resolveFilePattern(
