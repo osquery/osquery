@@ -262,9 +262,11 @@ void genSSHkeysForPaths(const std::set<std::string>& paths,
 QueryData getUserSshKeysImpl(QueryContext& context, Logger& logger) {
   QueryData results;
 
-  // A path constraint reads those files instead of each user's ~/.ssh, so that
+  // A path constraint reads those files instead of users' ~/.ssh, so that
   // keys stored elsewhere (e.g. a service's key under /etc or /opt) can be
-  // inventoried. Without one, every user's ~/.ssh is searched.
+  // inventoried. Without one, the ~/.ssh of each user from usersFromContext is
+  // searched: the users named by a uid constraint, or else only the current
+  // user.
   if (context.hasConstraint("path", EQUALS) ||
       context.hasConstraint("path", LIKE)) {
     genSSHkeysForPaths(keyPathsFromConstraints(context), results, logger);
