@@ -559,14 +559,16 @@ TEST_F(ConfigTests, test_config_refresh_interval_from_options) {
   rf.registry("config")->add("test_refresh_interval", plugin);
   EXPECT_TRUE(rf.setActive("config", "test_refresh_interval").ok());
 
-  // The runner starts with the flag value, as set in load().
+  // The runner starts with the flag value, as set in load(). 30 stands for a
+  // value given on the command line or in the flagfile.
   const auto config_refresh = FLAGS_config_refresh;
   FLAGS_config_refresh = 30;
   get().setRefresh(FLAGS_config_refresh);
   ASSERT_EQ(get().getRefresh(), 30U);
 
-  // Applying a config whose options set config_refresh updates the flag and
-  // propagates the new interval to the refresh runner.
+  // Applying a config whose options set config_refresh overrides that value,
+  // as config options override every flag they set, and propagates the new
+  // interval to the refresh runner.
   ASSERT_TRUE(get().refresh().ok());
   EXPECT_EQ(FLAGS_config_refresh, 3U);
   EXPECT_EQ(get().getRefresh(), 3U);
