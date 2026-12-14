@@ -24,7 +24,8 @@ schema([
     Column("user", TEXT, "User name"),
     Column("time", TEXT, "Cumulative CPU time. [DD-]HH:MM:SS format"),
     Column("cpu", DOUBLE, "CPU utilization as percentage"),
-    Column("mem", DOUBLE, "Memory utilization as percentage")
+    Column("mem", DOUBLE, "Memory utilization as percentage"),
+    Column("socket", TEXT, "Docker socket path used for this query", hidden=True)
 ])
 implementation("applications/docker@genContainerProcesses")
 examples([

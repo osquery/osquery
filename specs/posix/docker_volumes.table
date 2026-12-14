@@ -4,7 +4,8 @@ schema([
     Column("name", TEXT, "Volume name", index=True),
     Column("driver", TEXT, "Volume driver"),
     Column("mount_point", TEXT, "Mount point"),
-    Column("type", TEXT, "Volume type")
+    Column("type", TEXT, "Volume type"),
+    Column("socket", TEXT, "Docker socket path used for this query", hidden=True)
 ])
 implementation("applications/docker@genVolumes")
 examples([

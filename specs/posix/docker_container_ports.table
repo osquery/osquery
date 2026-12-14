@@ -5,7 +5,8 @@ schema([
     Column("type", TEXT, "Protocol (tcp, udp)"),
     Column("port", INTEGER, "Port inside the container"),
     Column("host_ip", TEXT, "Host IP address on which public port is listening"),
-    Column("host_port", INTEGER, "Host port")
+    Column("host_port", INTEGER, "Host port"),
+    Column("socket", TEXT, "Docker socket path used for this query", hidden=True)
 ])
 implementation("applications/docker@genContainerPorts")
 examples([

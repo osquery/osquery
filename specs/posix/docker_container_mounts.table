@@ -9,7 +9,8 @@ schema([
     Column("driver", TEXT, "Driver providing the mount"),
     Column("mode", TEXT, "Mount options (rw, ro)"),
     Column("rw", INTEGER, "1 if read/write. 0 otherwise"),
-    Column("propagation", TEXT, "Mount propagation")
+    Column("propagation", TEXT, "Mount propagation"),
+    Column("socket", TEXT, "Docker socket path used for this query", hidden=True)
 ])
 implementation("applications/docker@genContainerMounts")
 examples([

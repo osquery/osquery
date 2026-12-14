@@ -9,7 +9,8 @@ schema([
     Column("os", TEXT, "Operating system"),
     Column("arch", TEXT, "Hardware architecture"),
     Column("kernel_version", TEXT, "Kernel version", collate="version"),
-    Column("build_time", TEXT, "Build time")
+    Column("build_time", TEXT, "Build time"),
+    Column("socket", TEXT, "Docker socket path used for this query", hidden=True)
 ])
 attributes(cacheable=True)
 implementation("applications/docker@genVersion")

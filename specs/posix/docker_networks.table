@@ -7,7 +7,8 @@ schema([
     Column("created", BIGINT, "Time of creation as UNIX time"),
     Column("enable_ipv6", INTEGER, "1 if IPv6 is enabled on this network. 0 otherwise"),
     Column("subnet", TEXT, "Network subnet"),
-    Column("gateway", TEXT, "Network gateway")
+    Column("gateway", TEXT, "Network gateway"),
+    Column("socket", TEXT, "Docker socket path used for this query", hidden=True)
 ])
 implementation("applications/docker@genNetworks")
 examples([

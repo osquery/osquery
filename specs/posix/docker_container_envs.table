@@ -3,7 +3,8 @@ description("Docker container environment variables.")
 schema([
     Column("id", TEXT, "Container ID", index=True, collate="nocase"),
     Column("key", TEXT, "Environment variable name"),
-    Column("value", TEXT, "Environment variable value")
+    Column("value", TEXT, "Environment variable value"),
+    Column("socket", TEXT, "Docker socket path used for this query", hidden=True)
 ])
 implementation("applications/docker@genContainerEnvs")
 examples([

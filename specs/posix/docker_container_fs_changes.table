@@ -3,7 +3,8 @@ description("Changes to files or directories on container's filesystem.")
 schema([
     Column("id", TEXT, "Container ID", index=True, required=True, collate="nocase"),
     Column("path", TEXT, "FIle or directory path relative to rootfs"),
-    Column("change_type", TEXT, "Type of change: C:Modified, A:Added, D:Deleted")
+    Column("change_type", TEXT, "Type of change: C:Modified, A:Added, D:Deleted"),
+    Column("socket", TEXT, "Docker socket path used for this query", hidden=True)
 ])
 implementation("applications/docker@genContainerFsChanges")
 examples([
