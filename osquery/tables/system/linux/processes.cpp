@@ -279,6 +279,20 @@ void genProcessMap(const std::string& pid, QueryData& results) {
   }
 }
 
+std::string parseProcStatSession(const std::string& content) {
+  auto start = content.find_last_of(")");
+  if (start == std::string::npos || content.size() <= start + 2) {
+    return {};
+  }
+
+  auto details = osquery::split(content.substr(start + 2), " ");
+  if (details.size() <= 3) {
+    return {};
+  }
+
+  return details.at(3);
+}
+
 /**
  *  Output from string parsing /proc/<pid>/status.
  */
@@ -296,6 +310,7 @@ struct SimpleProcStat : private boost::noncopyable {
   std::string state;
   std::string parent;
   std::string group;
+  std::string session;
   std::string nice;
   std::string threads;
   std::string user_time;
@@ -332,6 +347,7 @@ SimpleProcStat::SimpleProcStat(const std::string& pid) {
     this->nice = details.at(16);
     this->threads = details.at(17);
     this->start_time = details.at(19);
+    this->session = parseProcStatSession(content);
   }
 
   // /proc/N/status may be not available, or readable by this user.
@@ -510,6 +526,7 @@ void genProcess(const std::string& pid,
   r["path"] = readProcLink("exe", pid);
   r["name"] = proc_stat.name;
   r["pgroup"] = proc_stat.group;
+  r["session"] = proc_stat.session;
   r["state"] = proc_stat.state;
   r["nice"] = proc_stat.nice;
   r["threads"] = proc_stat.threads;
