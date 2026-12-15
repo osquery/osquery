@@ -242,6 +242,10 @@ See the **tls**/[remote](../deployment/remote.md) plugin documentation. Optional
 
 See the **tls**/[remote](../deployment/remote.md) plugin documentation. Optionally provide a path to a PEM-formatted server or authority certificate bundle. This path will be used as either an explicit set of accepted certificates or an OpenSSL-verify path directory of well-formed filename certificates.
 
+`--tls_groups=?*X25519MLKEM768 / ?*X25519:?secp256r1 / ?X448:?secp384r1:?secp521r1`
+
+TLS key-exchange groups offered by osquery's TLS client, in OpenSSL groups list syntax (see `SSL_CTX_set1_groups_list(3)`). The default is OpenSSL's built-in list without the finite-field (FFDHE) groups: the hybrid post-quantum group `X25519MLKEM768` is preferred, with `X25519` and the NIST curves as classical fallbacks. A `?` prefix skips a group that OpenSSL does not support. An empty value uses OpenSSL's built-in default, and an invalid list makes TLS connections fail. The Kafka logger uses the same value for `ssl.curves.list` when connecting over `ssl://`.
+
 `--disable_enrollment=false`
 
 See the **tls**/[remote](../deployment/remote.md) plugin documentation. Remote plugins use an enrollment process to enable possible server-side implemented authentication and identification/authorization. Config and logger plugins implicitly require enrollment features. It is not recommended to disable enrollment and this option may be removed in the future.

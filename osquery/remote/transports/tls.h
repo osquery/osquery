@@ -48,6 +48,21 @@ DECLARE_string(tls_client_cert);
 DECLARE_string(tls_hostname);
 
 /**
+ * @brief Default TLS key-exchange groups, in OpenSSL groups list syntax.
+ *
+ * This is OpenSSL's built-in default list without the finite-field (FFDHE)
+ * groups. The tuple structure ('/') and key-share markers ('*') are kept, so
+ * the hybrid post-quantum group X25519MLKEM768 stays the most preferred and a
+ * classical X25519 key share is still sent. The '?' prefix skips a group that
+ * the linked OpenSSL does not implement instead of failing.
+ */
+const std::string kTLSGroups =
+    "?*X25519MLKEM768 / ?*X25519:?secp256r1 / ?X448:?secp384r1:?secp521r1";
+
+/// TLS key-exchange groups offered by the TLS client.
+DECLARE_string(tls_groups);
+
+/**
  * @brief HTTP verb selections.
  */
 enum HTTPVerb {

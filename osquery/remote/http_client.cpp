@@ -15,6 +15,9 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio/connect.hpp>
 #include <chrono>
+#include <stdexcept>
+
+#include <openssl/err.h>
 
 #ifndef WIN32
 #include <resolv.h>
@@ -268,6 +271,15 @@ void Client::encryptConnection() {
 
   if (client_options_.ssl_options_) {
     ctx.set_options(client_options_.ssl_options_);
+  }
+
+  if (client_options_.groups_ &&
+      ::SSL_CTX_set1_groups_list(ctx.native_handle(),
+                                 client_options_.groups_->c_str()) != 1) {
+    // Fail the connection rather than fall back to the OpenSSL default groups.
+    ::ERR_clear_error();
+    throw std::runtime_error("Invalid TLS groups list: " +
+                             *client_options_.groups_);
   }
 
   if (client_options_.client_certificate_file_) {
