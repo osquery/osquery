@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <deque>
+#include <future>
 #include <random>
 #include <sstream>
 #include <thread>
@@ -25,6 +26,7 @@
 #include <osquery/registry/registry_factory.h>
 #include <osquery/sql/sql.h>
 #include <osquery/utils/conversions/tryto.h>
+#include <osquery/utils/system/env.h>
 #include <osquery/utils/system/time.h>
 
 #include <osquery/process/process.h>
@@ -35,6 +37,9 @@
 #include <osquery/core/windows/global_users_groups_cache.h>
 #include <osquery/system/usersgroups/windows/groups_service.h>
 #include <osquery/system/usersgroups/windows/users_service.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 namespace fs = boost::filesystem;
@@ -104,7 +109,11 @@ void initTesting() {
 
   // Set safe default values for path-based flags.
   // Specific unittests may edit flags temporarily.
-  kTestWorkingDirectory += std::to_string(platformGetUid()) + "/";
+  kTestWorkingDirectory += std::to_string(platformGetUid());
+  // Test processes must not remove each other's database and socket
+  // directories.
+  kTestWorkingDirectory += "-" + std::to_string(platformGetPid());
+  kTestWorkingDirectory += "/";
   kFakeDirectory = kTestWorkingDirectory + kFakeDirectoryName;
 
   fs::remove_all(kTestWorkingDirectory);
@@ -123,6 +132,7 @@ void initTesting() {
 void shutdownTesting() {
   shutdownDatabase();
   platformTeardown();
+  fs::remove_all(kTestWorkingDirectory);
 }
 
 #ifdef OSQUERY_WINDOWS
@@ -190,5 +200,28 @@ TableRows genRows(EventSubscriberPlugin* sub) {
   }
   return results;
 }
+
+#ifndef OSQUERY_WINDOWS
+bool returnsWithoutBlockingOnFifo(const fs::path& fifo,
+                                  std::function<void()> read) {
+  auto done = std::async(std::launch::async, std::move(read));
+  if (done.wait_for(std::chrono::seconds(5)) == std::future_status::ready) {
+    return true;
+  }
+
+  // A writer's open wakes a blocked reader's open, which then completes even
+  // though the writer is gone, and its reads see the end of the file. read()
+  // may open the FIFO again, so this goes on until it returns.
+  do {
+    int writer = ::open(fifo.c_str(), O_WRONLY | O_NONBLOCK);
+    if (writer >= 0) {
+      ::close(writer);
+    }
+  } while (done.wait_for(std::chrono::milliseconds(100)) !=
+           std::future_status::ready);
+
+  return false;
+}
+#endif
 
 } // namespace osquery

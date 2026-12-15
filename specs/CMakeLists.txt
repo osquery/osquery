@@ -24,8 +24,10 @@ function(specsMain)
   generateCopyFileTarget("specs_table_files" "" "REGEX" "*.table" "${TEST_CONFIGS_DIR}/specs")
 endfunction()
 
-function(generateForeignTables spec_file_list)
-  generateTableCategoryAmalgamation("foreign" ${spec_file_list})
+# The caller expands the spec list into separate arguments, so take them all
+# from ARGN; a named parameter would only receive the first spec file.
+function(generateForeignTables)
+  generateTableCategoryAmalgamation("foreign" ${ARGN})
   set(generateForeignTables_output "${generateTableCategoryAmalgamation_output}" PARENT_SCOPE)
 endfunction()
 
@@ -90,6 +92,7 @@ function(generateNativeTables)
     "arp_cache.table:linux,macos,windows"
     "vscode_extensions.table:linux,macos,windows"
     "cpu_info.table:linux,macos,windows"
+    "gpu_info.table:linux,macos,windows"
     "gpu_metrics.table:linux,macos,windows"
     "darwin/account_policy_data.table:macos"
     "darwin/ad_config.table:macos"
@@ -162,10 +165,14 @@ function(generateNativeTables)
     "darwin/xprotect_entries.table:macos"
     "darwin/xprotect_meta.table:macos"
     "darwin/xprotect_reports.table:macos"
+    "device_file.table:linux,macos,windows"
+    "device_hash.table:linux,macos,windows"
+    "device_partitions.table:linux,macos,windows"
     "jetbrains_plugins.table:linux,macos,windows"
     "linux/apparmor_events.table:linux"
     "linux/apparmor_profiles.table:linux"
     "linux/apt_sources.table:linux"
+    "linux/cpu_features.table:linux"
     "linux/iptables.table:linux"
     "linux/kernel_keys.table:linux"
     "linux/kernel_modules.table:linux"
@@ -249,7 +256,6 @@ function(generateNativeTables)
     "posix/memory_error_info.table:linux,macos"
     "posix/mounts.table:linux,macos"
     "posix/oem_strings.table:linux,macos"
-    "posix/gpu_info.table:linux,macos,windows"
     "posix/pci_devices.table:linux,macos"
     "posix/process_envs.table:linux,macos"
     "posix/process_events.table:linux,macos"
@@ -266,9 +272,6 @@ function(generateNativeTables)
     "posix/usb_devices.table:linux,macos"
     "posix/user_events.table:linux,macos"
     "secureboot.table:linux,macos,windows"
-    "sleuthkit/device_file.table:linux,macos,windows"
-    "sleuthkit/device_hash.table:linux,macos,windows"
-    "sleuthkit/device_partitions.table:linux,macos,windows"
     "user_groups.table:linux,macos,windows"
     "windows/background_activities_moderator.table:windows"
     "windows/bitlocker_info.table:windows"
@@ -326,6 +329,12 @@ function(generateNativeTables)
     "windows/process_open_handles.table:windows"
   )
 
+  if(OSQUERY_BUILD_BPF)
+    list(APPEND platform_dependent_spec_files
+      "linux/bpf_process_events.table:linux"
+      "linux/bpf_socket_events.table:linux"
+    )
+  endif()
 
   if(OSQUERY_BUILD_ETW)
     list(APPEND platform_dependent_spec_files

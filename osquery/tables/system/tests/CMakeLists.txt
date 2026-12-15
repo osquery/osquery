@@ -22,20 +22,26 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       posix/ssh_keys_tests.cpp
       posix/sshd_config_tests.cpp
       posix/sudoers_tests.cpp
+      posix/drop_privileges_tests.cpp
       posix/last_tests.cpp
       posix/authorized_keys_tests.cpp
       posix/augeas_tests.cpp
+      posix/magic_tests.cpp
+      posix/crontab_tests.cpp
+      posix/openssl_utils_tests.cpp
     )
   endif()
 
   if(DEFINED PLATFORM_LINUX)
     list(APPEND source_files
       linux/apt_sources_tests.cpp
+      linux/block_devices_tests.cpp
       linux/extended_attributes_tests.cpp
       linux/flatpak_packages_tests.cpp
       linux/md_tables_tests.cpp
       linux/pacman_packages_tests.cpp
       linux/snap_packages_tests.cpp
+      linux/startup_items_tests.cpp
       linux/pci_devices_tests.cpp
       linux/pcidb_tests.cpp
       linux/portage_tests.cpp
@@ -50,6 +56,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       darwin/apps_tests.cpp
       darwin/asl_tests.cpp
       darwin/certificates_tests.cpp
+      darwin/crashes_tests.cpp
       darwin/extended_attributes_tests.cpp
       darwin/firewall_tests.cpp
       darwin/kernel_panics_tests.cpp
@@ -67,8 +74,10 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
   elseif(DEFINED PLATFORM_WINDOWS)
     list(APPEND source_files
       windows/certificates_tests.cpp
+      windows/prefetch_tests.cpp
       windows/processes_tests.cpp
       windows/programs_tests.cpp
+      windows/recent_files_tests.cpp
       windows/registry_tests.cpp
       windows/token_privileges_tests.cpp
       windows/windows_eventlog_tests.cpp
