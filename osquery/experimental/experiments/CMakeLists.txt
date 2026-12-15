@@ -7,7 +7,7 @@
 
 add_subdirectory("loader")
 
-if(PLATFORM_LINUX)
+if(PLATFORM_LINUX AND OSQUERY_BUILD_BPF)
   add_subdirectory("linuxevents")
 endif()
 
