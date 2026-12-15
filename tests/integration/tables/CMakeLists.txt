@@ -31,11 +31,31 @@ function(generateTestsIntegrationTablesIntegrationtestshelper)
 endfunction()
 
 function(generateTestsIntegrationTablesTestsTest)
+  if(NOT DEFINED OSQUERY_INTEGRATION_TEST_SHARDS)
+    include(ProcessorCount)
+    ProcessorCount(integration_test_shards)
+
+    if(integration_test_shards EQUAL 0)
+      message(WARNING "Could not determine the processor count; using one integration test shard")
+      set(integration_test_shards 1)
+    endif()
+
+    set(OSQUERY_INTEGRATION_TEST_SHARDS "${integration_test_shards}" CACHE STRING
+      "Number of CTest shards for integration table tests; use 1 to disable sharding"
+    )
+  endif()
+
+  if(NOT "${OSQUERY_INTEGRATION_TEST_SHARDS}" MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "OSQUERY_INTEGRATION_TEST_SHARDS must be a positive integer")
+  endif()
+
   set(source_files
+    ai_agent_skills.cpp
     carbon_black_info.cpp
     carves.cpp
     certificates.cpp
     chrome_extensions.cpp
+    chrome_search_engines.cpp
     curl.cpp
     curl_certificate.cpp
     etc_hosts.cpp
@@ -84,12 +104,17 @@ function(generateTestsIntegrationTablesTestsTest)
   if(NOT PLATFORM_LINUX OR OSQUERY_BUILD_ROOT_TESTS)
     list(APPEND source_files
       cpu_info.cpp
+      gpu_metrics.cpp
       memory_devices.cpp
     )
   endif()
 
   if(TARGET_PROCESSOR STREQUAL "x86_64")
     list(APPEND source_files cpuid.cpp)
+  endif()
+
+  if(DEFINED PLATFORM_LINUX AND TARGET_PROCESSOR STREQUAL "aarch64")
+    list(APPEND source_files cpu_features.cpp)
   endif()
 
   if(DEFINED PLATFORM_POSIX)
@@ -120,7 +145,9 @@ function(generateTestsIntegrationTablesTestsTest)
       docker_volume_labels.cpp
       docker_volumes.cpp
       file_events.cpp
+      gpu_info.cpp
       hardware_events.cpp
+      homebrew_packages.cpp
       interface_ipv6.cpp
       known_hosts.cpp
       last.cpp
@@ -139,6 +166,7 @@ function(generateTestsIntegrationTablesTestsTest)
       prometheus_metrics.cpp
       shell_history.cpp
       smbios_tables.cpp
+      sshd_config.cpp
       sudoers.cpp
       suid_bin.cpp
       system_controls.cpp
@@ -172,6 +200,9 @@ function(generateTestsIntegrationTablesTestsTest)
       memory_info.cpp
       memory_map.cpp
       msr.cpp
+      flatpak_packages.cpp
+      pacman_packages.cpp
+      snap_packages.cpp
       portage_keywords.cpp
       portage_packages.cpp
       portage_use.cpp
@@ -233,7 +264,7 @@ function(generateTestsIntegrationTablesTestsTest)
       fan_speed_sensors.cpp
       gatekeeper.cpp
       gatekeeper_approved_apps.cpp
-      homebrew_packages.cpp
+      macports_packages.cpp
       ibridge.cpp
       iokit_devicetree.cpp
       iokit_registry.cpp
@@ -301,6 +332,7 @@ function(generateTestsIntegrationTablesTestsTest)
       default_environment.cpp
       disk_info.cpp
       drivers.cpp
+      gpu_info.cpp
       ie_extensions.cpp
       intel_me_info.cpp
       logon_sessions.cpp
@@ -378,6 +410,12 @@ function(generateTestsIntegrationTablesTestsTest)
     thirdparty_googletest
   )
 
+  # The magic tests load the database the build compiles (TEST_MAGIC_DB),
+  # which a build of only this target would otherwise not produce.
+  if(DEFINED PLATFORM_POSIX)
+    add_dependencies(tests_integration_tables-test generate_magic_db)
+  endif()
+
   if(DEFINED PLATFORM_LINUX)
     set(root_test_name_list
       "memoryDevices.test_sanity"
@@ -395,14 +433,7 @@ function(generateTestsIntegrationTablesTestsTest)
       set(gtest_filter "${gtest_filter}${root_test_name}")
     endforeach()
 
-    add_test(NAME tests_integration_tables-test
-      COMMAND tests_integration_tables-test "--gtest_filter=-${gtest_filter}"
-    )
-
-    set_tests_properties(
-      tests_integration_tables-test
-      PROPERTIES ENVIRONMENT "TEST_CONF_FILES_DIR=${TEST_CONFIGS_DIR}"
-    )
+    set(test_arguments "--gtest_filter=-${gtest_filter}")
 
     if(OSQUERY_BUILD_ROOT_TESTS)
       add_test(NAME tests_integration_tables_root-test
@@ -415,20 +446,46 @@ function(generateTestsIntegrationTablesTestsTest)
 
       set_tests_properties(
         tests_integration_tables_root-test
-        PROPERTIES ENVIRONMENT "TEST_CONF_FILES_DIR=${TEST_CONFIGS_DIR}"
+        PROPERTIES ENVIRONMENT "TEST_CONF_FILES_DIR=${TEST_CONFIGS_DIR};TEST_MAGIC_DB=${CMAKE_BINARY_DIR}/magic.mgc"
+      )
+    endif()
+  endif()
+
+  set(integration_test_cost 60)
+  if(DEFINED PLATFORM_WINDOWS)
+    set(integration_test_cost 80)
+  elseif(DEFINED PLATFORM_MACOS)
+    set(integration_test_cost 75)
+  endif()
+
+  math(EXPR last_shard_index "${OSQUERY_INTEGRATION_TEST_SHARDS} - 1")
+  foreach(shard_index RANGE 0 ${last_shard_index})
+    set(test_name tests_integration_tables-test)
+    if(shard_index GREATER 0)
+      string(APPEND test_name "-shard-${shard_index}")
+    endif()
+
+    add_test(NAME "${test_name}"
+      COMMAND tests_integration_tables-test ${test_arguments}
+    )
+
+    set(test_environment
+      "TEST_CONF_FILES_DIR=${TEST_CONFIGS_DIR}"
+      "TEST_MAGIC_DB=${CMAKE_BINARY_DIR}/magic.mgc"
+    )
+    if(OSQUERY_INTEGRATION_TEST_SHARDS GREATER 1)
+      list(APPEND test_environment
+        "GTEST_TOTAL_SHARDS=${OSQUERY_INTEGRATION_TEST_SHARDS}"
+        "GTEST_SHARD_INDEX=${shard_index}"
       )
     endif()
 
-  else()
-    add_test(NAME tests_integration_tables-test
-      COMMAND tests_integration_tables-test
+    # Start integration shards early, even on fresh builds with no timing history.
+    set_tests_properties("${test_name}" PROPERTIES
+      ENVIRONMENT "${test_environment}"
+      COST "${integration_test_cost}"
     )
-
-    set_tests_properties(
-      tests_integration_tables-test
-      PROPERTIES ENVIRONMENT "TEST_CONF_FILES_DIR=${TEST_CONFIGS_DIR}"
-    )
-  endif()
+  endforeach()
 endfunction()
 
 testsIntegrationTablesMain()

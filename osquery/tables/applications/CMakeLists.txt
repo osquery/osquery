@@ -19,7 +19,9 @@ function(generateOsqueryTablesApplications)
   set(source_files
     chrome/chrome_extensions.cpp
     chrome/chrome_extension_content_scripts.cpp
+    chrome/chrome_search_engines.cpp
     chrome/utils.cpp
+    ai_agent_skills.cpp
     browser_firefox.cpp
     jetbrains_plugins.cpp
     vscode_extensions.cpp
@@ -59,11 +61,13 @@ function(generateOsqueryTablesApplications)
     osquery_config
     osquery_filesystem
     osquery_tables_system_systemtable
+    osquery_utils
     osquery_utils_conversions
     osquery_utils_info
     osquery_utils_json
     plugins_config_parsers
     thirdparty_boost
+    thirdparty_yaml-cpp
   )
 
   if(DEFINED PLATFORM_MACOS)
@@ -76,6 +80,7 @@ function(generateOsqueryTablesApplications)
   set(public_header_files
     chrome/utils.h
     jetbrains_plugins.h
+    vscode_extensions.h
   )
 
   if(DEFINED PLATFORM_POSIX)
