@@ -17,6 +17,7 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace osquery {
@@ -27,8 +28,8 @@ class ProcessOpenPipesTest : public testing::Test {
   std::string pipe_path_;
   std::string dir_path_;
   std::string test_type_;
-  int fd_[2] = {-1};
-  int fd_signal_[2] = {-1};
+  int fd_[2] = {-1, -1};
+  int fd_signal_[2] = {-1, -1};
 
   void SetUp() override {
     setUpEnvironment();
@@ -58,77 +59,48 @@ class ProcessOpenPipesTest : public testing::Test {
 
   void runForever() {
     while (true) {
+      pause();
     }
   }
 
-  void signal_parent() {
+  void signal_parent(bool success) {
     // Runs in a child process, where a test assertion would not be reported.
-    char buf = '1';
+    char buf = success ? '1' : '0';
     if (write(fd_signal_[1], &buf, 1) != 1) {
       LOG(ERROR) << "Error signaling the parent process";
-    }
-  }
-
-  int setup_writer() {
-    close(fd_signal_[0]);
-    if (test_type_ == "named_pipe") {
-      int fd = open(pipe_path_.c_str(), O_WRONLY);
-      if (fd == -1) {
-        LOG(ERROR) << "Error in opening named pipe";
-      }
-      return fd;
-    } else { // unnamed_pipe
-      close(fd_[0]);
-      return fd_[1];
-    }
-  }
-
-  int setup_reader() {
-    close(fd_signal_[0]);
-    if (test_type_ == "named_pipe") {
-      int fd = open(pipe_path_.c_str(), O_RDONLY);
-      if (fd == -1) {
-        LOG(ERROR) << "Error in opening named pipe";
-      }
-      return fd;
-    } else { // unnamed_pipe
-      close(fd_[1]);
-      return fd_[0];
+      _exit(1);
     }
   }
 
   void do_writer() {
-    std::string buf = "test";
-
-    int fd = setup_writer();
-    if (fd == -1) {
-      signal_parent();
-      return;
+    if (test_type_ == "named_pipe") {
+      int fd = open(pipe_path_.c_str(), O_WRONLY);
+      if (fd == -1) {
+        LOG(ERROR) << "Writer: Error opening named pipe";
+        signal_parent(false);
+        return;
+      }
+    } else {
+      close(fd_[0]);
     }
 
-    if (write(fd, buf.c_str(), buf.length()) == -1) {
-      signal_parent();
-      return;
-    }
-
+    signal_parent(true);
     runForever();
   }
 
   void do_reader() {
-    std::array<char, 10> buf;
-
-    int fd = setup_reader();
-    if (fd == -1) {
-      signal_parent();
-      return;
+    if (test_type_ == "named_pipe") {
+      int fd = open(pipe_path_.c_str(), O_RDONLY);
+      if (fd == -1) {
+        LOG(ERROR) << "Reader: Error opening named pipe";
+        signal_parent(false);
+        return;
+      }
+    } else {
+      close(fd_[1]);
     }
 
-    if (read(fd, buf.data(), 10) == -1) {
-      signal_parent();
-      return;
-    }
-
-    signal_parent();
+    signal_parent(true);
     runForever();
   }
 
@@ -139,22 +111,22 @@ class ProcessOpenPipesTest : public testing::Test {
       LOG(ERROR) << "Error in fork()";
       break;
     case 0: // child
+      close(fd_signal_[0]);
       if (child_type == "reader") {
         do_reader();
       } else {
         do_writer();
       }
-      break;
+      _exit(1);
     default: // parent
       break;
     }
     return ret;
   }
 
-  void wait_child_signal() {
+  bool wait_child_signal() {
     char buf;
-    EXPECT_EQ(read(fd_signal_[0], &buf, 1), 1)
-        << "Cannot read the child process' signal";
+    return read(fd_signal_[0], &buf, 1) == 1 && buf == '1';
   }
 
   void do_query(int writer_pid, int reader_pid) {
@@ -178,26 +150,38 @@ class ProcessOpenPipesTest : public testing::Test {
   }
 
   void kill_children(int writer_pid, int reader_pid) {
-    kill(writer_pid, SIGKILL);
-    kill(reader_pid, SIGKILL);
-    waitpid(writer_pid, nullptr, 0);
-    waitpid(reader_pid, nullptr, 0);
+    if (writer_pid > 0) {
+      kill(writer_pid, SIGKILL);
+      waitpid(writer_pid, nullptr, 0);
+    }
+    if (reader_pid > 0) {
+      kill(reader_pid, SIGKILL);
+      waitpid(reader_pid, nullptr, 0);
+    }
   }
 
   void do_children() {
-    int writer_pid = create_child("writer");
-    if (writer_pid <= 0) {
-      LOG(ERROR) << "Error creating writer child";
-      return;
-    }
+    ASSERT_NE(fd_signal_[0], -1) << "Cannot create child signal pipe";
 
     int reader_pid = create_child("reader");
     if (reader_pid <= 0) {
-      LOG(ERROR) << "Error creating writer child";
-      return;
+      FAIL() << "Error creating reader child";
     }
 
-    wait_child_signal();
+    int writer_pid = create_child("writer");
+    if (writer_pid <= 0) {
+      kill_children(writer_pid, reader_pid);
+      FAIL() << "Error creating writer child";
+    }
+
+    close(fd_signal_[1]);
+    fd_signal_[1] = -1;
+
+    if (!(wait_child_signal() && wait_child_signal())) {
+      kill_children(writer_pid, reader_pid);
+      FAIL() << "Child processes failed to initialize";
+    }
+
     do_query(writer_pid, reader_pid);
     kill_children(writer_pid, reader_pid);
   }
@@ -230,9 +214,12 @@ class ProcessOpenPipesTest : public testing::Test {
   }
 };
 
-TEST_F(ProcessOpenPipesTest, test_sanity) {
+TEST_F(ProcessOpenPipesTest, test_named_pipe) {
   test_named_pipe();
   ASSERT_GT(test_result_, 0);
+}
+
+TEST_F(ProcessOpenPipesTest, test_unnamed_pipe) {
   test_unnamed_pipe();
   ASSERT_GT(test_result_, 0);
 }
