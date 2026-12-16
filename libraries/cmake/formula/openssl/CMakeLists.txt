@@ -165,8 +165,6 @@ function(opensslMain)
     set(CMAKE_PREFIX_PATH "C:\\Strawberry\\perl\\bin")
     find_package(Perl REQUIRED)
 
-    set(openssl_windows_extra_cflags "")
-
     if("${TARGET_PROCESSOR}" STREQUAL "aarch64")
       set(OPENSSL_ARCH VC-WIN64-ARM)
     else()
@@ -179,7 +177,6 @@ function(opensslMain)
       "CXXFLAGS=${openssl_windows_env_cflags}"
       "${PERL_EXECUTABLE}" Configure ${OPENSSL_ARCH}
       ${common_options}
-      ${openssl_windows_extra_cflags}
     )
 
     get_filename_component(perl_bin_path "${PERL_EXECUTABLE}" DIRECTORY)
