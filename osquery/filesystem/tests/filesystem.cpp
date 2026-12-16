@@ -40,6 +40,8 @@
 #include <osquery/logger/logger.h>
 #include <osquery/process/process.h>
 #include <osquery/utils/info/platform_type.h>
+#include <osquery/utils/scope_guard.h>
+#include <osquery/utils/system/env.h>
 
 #ifdef WIN32
 #include "winbase.h"
@@ -1151,5 +1153,34 @@ TEST_F(FilesystemTests, test_archive_preserves_metadata) {
 
   archive_read_free(a);
 }
+
+#ifndef WIN32
+TEST_F(FilesystemTests, test_osquery_home_directory_is_private) {
+  // The home directory holds the shell database and the shell's extensions
+  // socket, so no other local user may enter it. osqueryHomeDirectory() caches
+  // its answer in a function static, so this is the only test here that calls
+  // it, and HOME has to be pointed at a directory this test owns before the
+  // first call.
+  auto home = test_working_dir_ / "home";
+  ASSERT_TRUE(fs::create_directories(home));
+
+  auto saved_home = getEnvVar("HOME");
+  ASSERT_TRUE(setEnvVar("HOME", home.string()));
+  auto const restore_home = scope_guard::create([&saved_home]() {
+    if (saved_home.is_initialized()) {
+      setEnvVar("HOME", *saved_home);
+    } else {
+      unsetEnvVar("HOME");
+    }
+  });
+
+  auto osquery_home = osqueryHomeDirectory();
+  ASSERT_EQ(osquery_home, (home / ".osquery").string());
+
+  struct stat sb;
+  ASSERT_EQ(0, ::stat(osquery_home.c_str(), &sb));
+  EXPECT_EQ(static_cast<mode_t>(S_IRWXU), sb.st_mode & 0777);
+}
+#endif
 
 } // namespace osquery
