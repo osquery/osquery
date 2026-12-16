@@ -77,6 +77,7 @@ function(cppcheckMain)
     foreach(definition IN LISTS windows_definitions)
       list(APPEND platform_options "$<$<BOOL:${definition}>:-D${definition}>")
     endforeach()
+    list(APPEND platform_options "-DNTDDI_VERSION=0x06010000")
     list(APPEND platform_libraries "--library=${CMAKE_CURRENT_SOURCE_DIR}/libraries/windows.cfg")
   endif()
 
