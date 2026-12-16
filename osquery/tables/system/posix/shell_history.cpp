@@ -33,7 +33,8 @@ const std::vector<std::string> kShellHistoryFiles = {
 namespace {
 
 void unmetafyZshCommand(std::string& command) {
-  // Zsh stores a byte with special meaning as 0x83 followed by byte ^ 0x20.
+  // Mirror unmetafy() in zsh's Src/utils.c: 0x83 escapes the next byte by
+  // XORing it with 32. A trailing 0x83 remains unchanged.
   std::size_t write_index = 0;
 
   for (std::size_t read_index = 0; read_index < command.size(); ++read_index) {
