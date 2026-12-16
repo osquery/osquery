@@ -44,6 +44,19 @@ class AwsUtilTests : public testing::Test {
   }
 };
 
+TEST_F(AwsUtilTests, test_credential_flags_are_secret) {
+  auto all_flags = Flag::flags();
+  for (const auto& name :
+       {"aws_secret_access_key", "aws_session_token", "aws_proxy_password"}) {
+    ASSERT_EQ(all_flags.count(name), 1U) << name;
+    EXPECT_TRUE(all_flags.at(name).detail.secret) << name;
+  }
+  for (const auto& name : {"aws_access_key_id", "aws_proxy_username"}) {
+    ASSERT_EQ(all_flags.count(name), 1U) << name;
+    EXPECT_FALSE(all_flags.at(name).detail.secret) << name;
+  }
+}
+
 TEST_F(AwsUtilTests, test_get_credentials) {
   // Set a good path for the credentials file
   auto const profile_path = getTestConfigDirectory() / "/aws/credentials";
