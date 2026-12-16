@@ -592,12 +592,6 @@ Status Config::refresh() {
     }
     status = update(response[0]);
     if (status.ok()) {
-      // An applied config may change config_refresh through its options;
-      // propagate the new interval to the refresh runner.
-      if (getRefresh() != FLAGS_config_refresh) {
-        VLOG(1) << "Config refresh interval updated by config";
-        setRefresh(FLAGS_config_refresh);
-      }
       // Let the plugin know the generated config was applied, e.g. so it
       // can acknowledge a server-supplied validator. Plugins built against
       // an older SDK reject the unknown action; that is not a failure.
@@ -629,17 +623,20 @@ Status Config::load() {
   // Set the initial and optional refresh value.
   setRefresh(FLAGS_config_refresh);
 
+  // Apply the initial configuration before deciding whether to poll: the
+  // config itself may set config_refresh through its options.
+  auto status = refresh();
+
   /*
-   * If the initial configuration includes a non-0 refresh, start an
-   * additional service that sleeps and periodically regenerates the
-   * configuration.
+   * If the configuration includes a non-0 refresh, start an additional
+   * service that sleeps and periodically regenerates the configuration.
    */
   if (!FLAGS_config_check && !started_thread_ && getRefresh() > 0) {
     Dispatcher::addService(refresh_runner_);
     started_thread_ = true;
   }
 
-  return refresh();
+  return status;
 }
 
 void stripConfigComments(std::string& json) {
@@ -1034,6 +1031,14 @@ Status Config::update(const ConfigMap& config) {
     backupConfig(config);
   }
 
+  // An applied config may change config_refresh through its options;
+  // propagate the new interval to the refresh runner. This covers the
+  // periodic refresh and asynchronous plugin updates alike.
+  if (getRefresh() != FLAGS_config_refresh) {
+    VLOG(1) << "Config refresh interval updated by config";
+    setRefresh(FLAGS_config_refresh);
+  }
+
   return Status::success();
 }
 
@@ -1367,8 +1372,9 @@ void ConfigRefreshRunner::start() {
       return;
     }
 
-    // A config may set config_refresh to 0 while the runner is active;
-    // treat that as disabled instead of spinning on a zero pause.
+    // Guard against a zero interval, e.g. an accelerated refresh of 0,
+    // instead of spinning on a zero pause. The options parser ignores
+    // config-supplied values of 0, so this is not a way to disable polling.
     if (refresh_sec_ == 0) {
       pause(std::chrono::seconds(1));
       continue;

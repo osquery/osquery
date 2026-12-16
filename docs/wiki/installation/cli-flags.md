@@ -56,7 +56,7 @@ If you want to read from multiple configuration paths, create a directory: `/etc
 
 An optional configuration refresh interval in seconds. By default a configuration is fetched only at osquery load. If the configuration should be auto-updated, set a "refresh" time to a value in seconds greater than 0. If the configuration endpoint cannot be reached during runtime, the normal retry approach is applied (e.g., the **tls** config plugin will retry 3 times).
 
-The interval can also be set in the config's `options`, for example by a **tls** config server. As with every config option, a value there overrides one given on the command line or in the flagfile. A config value of `0` disables refreshing.
+The interval can also be set in the config's `options`, for example by a **tls** config server. As with every config option, a value there overrides one given on the command line or in the flagfile, and the first configuration applied at startup controls whether polling starts. A config value of `0` is ignored: refreshing can only be disabled on the command line or in the flagfile.
 
 `--config_accelerated_refresh=300`
 
