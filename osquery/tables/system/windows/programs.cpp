@@ -21,58 +21,12 @@
 #include <osquery/logger/logger.h>
 #include <osquery/tables/system/windows/programs.h>
 #include <osquery/utils/conversions/windows/strings.h>
+#include <osquery/utils/conversions/xml_tags.h>
 
 #include "osquery/tables/system/windows/registry.h"
 
 namespace osquery {
 namespace tables {
-
-// Function to extract attributes from a tag
-std::map<std::string, std::string> parseAttributes(
-    const std::string& tagContent) {
-  std::regex attributeRegex("((\\w+)=\"([^\"]*)\")");
-  std::smatch match;
-  std::map<std::string, std::string> attributes;
-
-  std::string::const_iterator searchStart(tagContent.cbegin());
-  while (std::regex_search(
-      searchStart, tagContent.cend(), match, attributeRegex)) {
-    // match[1] is the entire attribute="value" string
-    // match[2] is the attribute name
-    // match[3] is the attribute value
-    attributes[match[2]] = match[3];
-    searchStart = match.suffix().first;
-  }
-
-  return attributes;
-}
-
-// Function to extract the contents of a specific tag
-std::string getTagContent(const std::string& xml, const std::string& tagName) {
-  std::regex tagRegex("<" + tagName + "[\\s\\S]*?>([\\s\\S]*?)<\\/" + tagName +
-                      ">");
-  std::smatch match;
-
-  if (std::regex_search(xml, match, tagRegex)) {
-    // match[0] is the entire tag with contents <TagName>contents</TagName>
-    // match[1] is the contents of the tag
-    return match[1];
-  }
-  return "";
-}
-
-// Function to find self closing tag in xml
-std::string findSelfClosingTag(const std::string& xml,
-                               const std::string& tagName) {
-  std::regex tagRegex("<" + tagName + "[\\s\\S]*?/>");
-  std::smatch match;
-
-  if (std::regex_search(xml, match, tagRegex)) {
-    // match[0] is the entire self-closing tag
-    return match[0];
-  }
-  return "";
-}
 
 // Convert a Unix timestamp to a date in YYYYMMDD format
 std::string formatTimestampToDate(time_t timestamp) {
@@ -519,21 +473,25 @@ void genMsixPrograms(const std::string& key,
       continue;
     }
 
+    // The manifest can be written by whoever registered the package (for
+    // example a user registering an unpackaged app in Developer Mode), so
+    // these lookups are linear rather than backtracking regular expressions.
+
     // Find the Identity tag, extract attributes
-    std::string identityTag = findSelfClosingTag(xmlContent, "Identity");
+    std::string identityTag = findXmlSelfClosingTag(xmlContent, "Identity");
     if (!identityTag.empty()) {
-      auto attributes = parseAttributes(identityTag);
+      auto attributes = parseXmlAttributes(identityTag);
       result["name"] = attributes["Name"];
       result["publisher"] = attributes["Publisher"];
       result["version"] = attributes["Version"];
     }
 
     // Find the Properties tag, extract child tags
-    std::string propertiesTag = getTagContent(xmlContent, "Properties");
+    std::string propertiesTag = getXmlTagContent(xmlContent, "Properties");
     if (!propertiesTag.empty()) {
-      auto displayName = getTagContent(propertiesTag, "DisplayName");
+      auto displayName = getXmlTagContent(propertiesTag, "DisplayName");
       auto publisherDisplayName =
-          getTagContent(propertiesTag, "PublisherDisplayName");
+          getXmlTagContent(propertiesTag, "PublisherDisplayName");
 
       // "ms-resource:" prefix means that the string is dynamically
       // generated from a .pri file .pri file is a binary index of all
