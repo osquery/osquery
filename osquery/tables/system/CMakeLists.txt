@@ -98,6 +98,7 @@ function(generateOsqueryTablesSystemSystemtable)
       linux/selinux_settings.cpp
       linux/apparmor_profiles.cpp
       linux/systemd_units.cpp
+      linux/tpm_info.cpp
       linux/cpu_info.cpp
       linux/cpu_features.cpp
       linux/gpu_info.cpp
@@ -367,6 +368,7 @@ function(generateOsqueryTablesSystemSystemtable)
       linux/pci_devices.h
       linux/processes.h
       linux/smbios_utils.h
+      linux/tpm_info.h
     )
 
   elseif(DEFINED PLATFORM_MACOS)
