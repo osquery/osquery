@@ -14,8 +14,6 @@ function(libelfMain)
     "${library_root}/lib/xstrndup.c"
     "${library_root}/lib/xmalloc.c"
     "${library_root}/lib/next_prime.c"
-    "${library_root}/lib/crc32.c"
-    "${library_root}/lib/crc32_file.c"
     "${library_root}/lib/eu-search.c"
     "${library_root}/lib/color.c"
     "${library_root}/lib/error.c"
