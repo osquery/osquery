@@ -557,6 +557,49 @@ TEST_F(FilesystemTests, test_glob_too_many_braces) {
   EXPECT_TRUE(deep.empty());
 }
 
+TEST_F(FilesystemTests, test_glob_limit_boundaries) {
+  auto run = [&](const std::string& pattern) {
+    std::vector<std::string> r;
+    resolveFilePattern(pattern, r, GLOB_ALL | GLOB_NO_CANON);
+    return r.size();
+  };
+  const std::string base = fake_directory_.string() + "/";
+#ifndef WIN32
+  // Depth: count the base's own separators so the totals land on 128 / 129.
+  size_t base_seps = std::count(base.begin(), base.end(), '/');
+  auto deep = [&](size_t total) {
+    std::string p = base;
+    for (size_t i = base_seps; i < total; i++) {
+      p += "./";
+    }
+    return p + "%";
+  };
+  EXPECT_GT(run(deep(128)), 0U);
+  EXPECT_EQ(run(deep(129)), 0U);
+#endif
+
+  auto groups = [&](size_t n) {
+    return base + std::string(n, '{') + "root" + std::string(n, '}') + "*";
+  };
+#ifndef WIN32
+  EXPECT_GT(run(groups(16)), 0U);
+#endif
+  EXPECT_EQ(run(groups(17)), 0U);
+
+#ifndef WIN32
+  // Repeated slashes collapse to one component, so only length is tested.
+  auto longpat = [&](size_t n) {
+    return base + std::string(n - base.size() - 1, '/') + "%";
+  };
+  ASSERT_LT(base.size() + 1, 4096U);
+#ifdef __linux__
+  // Other libcs cap patterns lower (e.g. BSD MAXPATHLEN), so only check Linux.
+  EXPECT_GT(run(longpat(4096)), 0U);
+#endif
+  EXPECT_EQ(run(longpat(4097)), 0U);
+#endif
+}
+
 TEST_F(FilesystemTests, test_glob_literal_braces_are_not_groups) {
 #ifndef WIN32
   // Escaped and unmatched braces need no expansion, so they must not count

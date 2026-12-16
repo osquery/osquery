@@ -51,12 +51,16 @@ namespace {
 const size_t kMaxRecursiveGlobs = 64;
 
 /// glibc glob() recurses once per path component (overflow at ~250 under ASan,
-/// ~310 on a 512 KB stack, #6346), so bound depth rather than length.
+/// ~310 on a 512 KB stack, #6346), so a length limit alone is not enough.
 const size_t kMaxGlobPatternDepth = 128;
 
-/// glob() with GLOB_BRACE recurses per brace group (overflow at ~300+) and
-/// {a,b}x20 takes ~5s of CPU.
+/// glob() with GLOB_BRACE recurses per brace group (overflow at ~300+). This
+/// bounds stack depth only, not the number of alternatives expanded.
 const size_t kMaxGlobPatternBraces = 16;
+
+/// glibc allocas a copy of the pattern per recursion level, so stack use is
+/// depth x length. Applied on POSIX only; Windows glob is iterative.
+const size_t kMaxGlobPatternLength = 4096;
 
 constexpr std::size_t kBlockSize = 16384;
 
@@ -397,7 +401,7 @@ static void genGlobs(std::string path,
   // A run of separators is one component. On POSIX a backslash escapes the next
   // character, so it is not a separator and an escaped brace is not a group.
   const bool posix = fs::path::preferred_separator != '\\';
-  size_t depth = 0, open = 0, braces = 0;
+  size_t depth = 0, open_braces = 0, braces = 0;
   bool prev_sep = false, escaped = false;
   for (char c : path) {
     bool sep = c == '/' || (!posix && c == '\\');
@@ -408,17 +412,21 @@ static void genGlobs(std::string path,
     } else if (posix && c == '\\') {
       escaped = true;
     } else {
-      open += c == '{';
-      if (c == '}' && open > 0) {
-        open--;
+      open_braces += c == '{';
+      if (c == '}' && open_braces > 0) {
+        open_braces--;
         braces++;
       }
     }
   }
-  if (depth > kMaxGlobPatternDepth || braces > kMaxGlobPatternBraces) {
-    LOG(WARNING) << "Glob pattern exceeds maximum depth of "
-                 << kMaxGlobPatternDepth << " or " << kMaxGlobPatternBraces
-                 << " brace groups: " << path.substr(0, 100) << "...";
+  if (depth > kMaxGlobPatternDepth || braces > kMaxGlobPatternBraces ||
+      (posix && path.size() > kMaxGlobPatternLength)) {
+    LOG(WARNING) << "Glob pattern too complex (" << depth << " components, max "
+                 << kMaxGlobPatternDepth << "; " << braces
+                 << " brace groups, max " << kMaxGlobPatternBraces << "; "
+                 << path.size() << " bytes, max " << kMaxGlobPatternLength
+                 << " on POSIX): " << path.substr(0, 100)
+                 << (path.size() > 100 ? "..." : "");
     return;
   }
 
