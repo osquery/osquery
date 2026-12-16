@@ -18,13 +18,21 @@ function(opensslMain)
     no-tls1-method
     no-tls1_1
     no-tls1_1-method
-    no-asm
     no-shared
     no-weak-ssl-ciphers
     no-comp
     no-docs
     enable-cms
   )
+
+  # On Linux we use OpenSSL's perlasm with runtime CPUID dispatch, which
+  # picks SHA-NI/AVX2/AES-NI when available and falls back to C otherwise.
+  # Keep no-asm on other platforms where the toolchain may not have NASM
+  # (Windows needs NASM on build machines) or where assembly has not been
+  # validated (Darwin aarch64/x86_64 - out of scope for now, keep no-asm).
+  if(NOT "${CMAKE_SYSTEM_NAME}" STREQUAL "Linux")
+    list(APPEND common_options no-asm)
+  endif()
 
   # The OpenSSL tests are not run by the osquery build, so they are not built
   # by default. OpenSSL disables its tests along with its apps (the openssl
