@@ -142,16 +142,21 @@ TEST_F(QuicklookCacheTests, refuses_what_is_not_a_database) {
   auto tiny = dir_ / "tiny.sqlite";
   std::ofstream(tiny.string()) << "SQLite";
 
+  // A missing file cannot be read, and a short file fails the size check.
   sqlite3* db = nullptr;
-  for (const auto& path : {text, tiny, dir_ / "missing.sqlite"}) {
+  for (const auto& path : {tiny, dir_ / "missing.sqlite"}) {
     auto status = openSQLiteFileCopy(path.string(), &db);
-    if (status.ok()) {
-      // SQLite only finds out when the copy is read.
-      EXPECT_EQ(readOneValue(db), "") << path;
-      sqlite3_close(db);
-    }
+    EXPECT_FALSE(status.ok()) << path;
+    EXPECT_EQ(db, nullptr) << path;
     db = nullptr;
   }
+
+  // A file large enough to be a database opens; SQLite only finds out it is
+  // not one when the copy is read.
+  auto status = openSQLiteFileCopy(text.string(), &db);
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+  EXPECT_EQ(readOneValue(db), "");
+  sqlite3_close(db);
 }
 
 } // namespace tables
