@@ -361,7 +361,7 @@ Comma-delimited list of table names to be disabled. This allows osquery to be la
 
 `--read_max=52428800` (50 MB)
 
-Maximum file read size. The daemon or shell will first 'stat' each file before reading. If the reported size is greater than `read_max` a "file too large" error will be returned.
+Maximum file read size. The daemon or shell will first 'stat' each file before reading. If the reported size is greater than `read_max` a "file too large" error will be returned. The same limit applies to `yara` scans: a file larger than `read_max` is skipped rather than scanned, since libyara maps the whole file into memory.
 
 ## Linux-only runtime control flags
 
@@ -551,6 +551,12 @@ The maximum number of bytes of buffered logs that a buffered logger plugin reads
 
 Setting this value to `0` means the batch is limited only by the plugin's maximum number of lines, such as `--logger_tls_max_lines`.
 
+`--buffered_log_max_age=0`
+
+The maximum age, in seconds, of logs buffered by a buffered logger plugin. Before each send, buffered logs older than this are discarded instead of sent. This keeps a node that was offline for a long time from sending stale logs when it reconnects. Age is measured from when the log was buffered, by the system clock.
+
+Setting this value to `0` means buffered logs are kept regardless of age.
+
 `--host_identifier=hostname`
 
 Field used to identify the host running osquery: `hostname`, `uuid`, `ephemeral`, `instance`, `specified`.
@@ -680,6 +686,16 @@ Colon-separated list of magic databases the `magic` table loads when a query doe
 `--docker_socket=/var/run/docker.sock`
 
 Docker information for containers, networks, volumes, images etc is available in different tables. osquery uses docker's UNIX domain socket to invoke docker API calls. Provide the path to Docker's domain socket file. User running `osqueryd` / `osqueryi` should have permission to read the socket file.
+
+## Containerd flags
+
+`--containerd_socket=/run/containerd/containerd.sock`
+
+Containerd information for containers, images, snapshots, namespaces etc is available in the `containerd_*` tables on Linux. osquery talks to containerd over its gRPC UNIX domain socket; provide the path if containerd is configured to use a non-default one. The user running `osqueryd` / `osqueryi` must have permission to read the socket.
+
+`--containerd_namespace=`
+
+Containerd isolates containers into namespaces (for example `default` for `ctr` and `k8s.io` for Kubernetes). By default every namespace is queried; set this flag to restrict the `containerd_*` tables to a single namespace.
 
 ## Shell-only flags
 

@@ -48,6 +48,7 @@ function(generateOsqueryFilesystem)
       linux/mem.cpp
       linux/proc.cpp
       linux/mounts.cpp
+      linux/fs_file_flags.cpp
     )
 
   elseif(DEFINED PLATFORM_WINDOWS)
@@ -89,6 +90,11 @@ function(generateOsqueryFilesystem)
   generateIncludeNamespace(osquery_filesystem "osquery/filesystem" "FULL_PATH" ${public_header_files})
 
   add_test(NAME osquery_filesystem_filesystemtests-test COMMAND osquery_filesystem_filesystemtests-test)
+  if(DEFINED PLATFORM_WINDOWS)
+    set_tests_properties(osquery_filesystem_filesystemtests-test PROPERTIES COST 80)
+  elseif(DEFINED PLATFORM_MACOS)
+    set_tests_properties(osquery_filesystem_filesystemtests-test PROPERTIES COST 8)
+  endif()
 
   set_tests_properties(
     osquery_filesystem_filesystemtests-test
@@ -139,6 +145,7 @@ function(generateOsqueryFilesystemTest)
     list(APPEND source_files
       tests/linux/proc_tests.cpp
       tests/linux/mounts_tests.cpp
+      tests/linux/fs_file_flags_tests.cpp
     )
   endif()
 

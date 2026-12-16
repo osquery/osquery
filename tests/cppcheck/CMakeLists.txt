@@ -84,6 +84,9 @@ function(cppcheckMain)
   add_custom_target(
     cppcheck
     COMMAND "${CMAKE_COMMAND}" -E echo "Suppression list: '${cppcheck_suppressions_list}'"
+    COMMAND "${OSQUERY_PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/filter_compile_commands.py"
+            "${CMAKE_BINARY_DIR}/compile_commands.json"
+            "${CMAKE_BINARY_DIR}/compile_commands.cppcheck.json"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${cppcheck_build_dir}"
     COMMAND cppcheck::cppcheck "--suppressions-list=${CMAKE_CURRENT_SOURCE_DIR}/suppressions_list.txt"
             "--library=${CMAKE_CURRENT_SOURCE_DIR}/libraries/googletest.cfg"
@@ -95,7 +98,7 @@ function(cppcheckMain)
             "--cppcheck-build-dir=${cppcheck_build_dir}"
             "--checkers-report=${CMAKE_BINARY_DIR}/cppcheck-checkers-report.txt"
             --std=c++17
-            "--project=${CMAKE_BINARY_DIR}/compile_commands.json"
+            "--project=${CMAKE_BINARY_DIR}/compile_commands.cppcheck.json"
             "--template={file}:{line}:{column}: {severity}: {message} [{id}]"
             ${ignored_folders}
             --quiet
