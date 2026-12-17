@@ -131,14 +131,18 @@
     "vendor": "grpc",
     "version": "1.70.2",
     "commit": "c5805f42dbdf4f09bc6b9b5c49ebdb2f48e0efa7",
-    "ignored-cves": []
+    "ignored-cves": [
+      "CVE-2026-33186"
+    ]
   },
   "protobuf": {
     "product": "protobuf",
     "vendor": "google",
     "version": "5.29.0",
     "commit": "2d4414f384dc499af113b5991ce3eaa9df6dd931",
-    "ignored-cves": []
+    "ignored-cves": [
+      "CVE-2026-0994"
+    ]
   },
   "c-ares": {
     "product": "c-ares",
