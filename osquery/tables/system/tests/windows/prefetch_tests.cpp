@@ -301,6 +301,50 @@ TEST(PrefetchTests, test_volumes_sharing_directory_strings) {
   EXPECT_LE(count, volume_size / (sizeof(USHORT) + 2 * sizeof(WCHAR)));
 }
 
+// Two volumes point at the same unterminated region, a third at a valid
+// string. The scan of an unterminated string must count against the budget:
+// otherwise every volume repeats it, and the work stays quadratic in the
+// file size. Charging it stops the parse before the third volume's string.
+TEST(PrefetchTests, test_unterminated_directory_string_charged_to_budget) {
+  const size_t volume_offset = kDataOffset;
+  const DWORD volume_count = 3;
+  const size_t valid_offset = volume_count * kVolumeHeaderSize;
+  const size_t region_offset =
+      valid_offset + sizeof(USHORT) + 4 * sizeof(WCHAR);
+  const size_t region_wchars = 400;
+  const size_t volume_size =
+      region_offset + sizeof(USHORT) + region_wchars * sizeof(WCHAR);
+
+  auto data = makePrefetchFile(volume_offset + volume_size + 16);
+  putDword(
+      data, kVolumeInformationOffsetField, static_cast<DWORD>(volume_offset));
+  putDword(data, kNumberOfVolumesField, volume_count);
+  putDword(data, kVolumesInformationSizeField, static_cast<DWORD>(volume_size));
+  // Volumes 0 and 1 share an unterminated region, volume 2 a valid string.
+  for (size_t i = 0; i < 2; ++i) {
+    const auto header = volume_offset + i * kVolumeHeaderSize;
+    putDword(data,
+             header + kDirectoryStringsOffsetField,
+             static_cast<DWORD>(region_offset));
+    putDword(data, header + kNumberOfDirectoryStringsField, 1);
+  }
+  const auto third = volume_offset + 2 * kVolumeHeaderSize;
+  putDword(data,
+           third + kDirectoryStringsOffsetField,
+           static_cast<DWORD>(valid_offset));
+  putDword(data, third + kNumberOfDirectoryStringsField, 1);
+  putWide(data, volume_offset + valid_offset + sizeof(USHORT), "\\A");
+  putWide(data,
+          volume_offset + region_offset + sizeof(USHORT),
+          std::string(region_wchars, 'D'),
+          false);
+
+  auto rows = parseRows(data);
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0].at("accessed_directories"), "");
+  EXPECT_EQ(rows[0].at("accessed_directories_count"), "0");
+}
+
 // The uncompressed size is read from the file; one out of range is refused
 // before anything is allocated.
 TEST(PrefetchTests, test_decompress_size_limits) {

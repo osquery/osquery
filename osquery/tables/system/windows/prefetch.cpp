@@ -313,16 +313,20 @@ PrefetchVolumeInfo parseVolumeInfo(
         break;
       }
 
-      auto length = wcsnlen_s(prefetch_directory->Directory,
-                              (volume_size - dir_offset) / sizeof(WCHAR));
-      if (length == 0 || length == (volume_size - dir_offset) / sizeof(WCHAR)) {
-        // A null wide character was not found.
-        break;
-      }
+      auto maxchars = (volume_size - dir_offset) / sizeof(WCHAR);
+      auto length = wcsnlen_s(prefetch_directory->Directory, maxchars);
 
+      // Charge the scan before checking for termination: an unterminated
+      // string scans the rest of the volume information, and every volume
+      // can point at the same region.
       used_bytes += sizeof(DIRECTORY_STRING) + length * sizeof(WCHAR);
       if (used_bytes > volume_size) {
         // More directory strings than the volume information can hold.
+        break;
+      }
+
+      if (length == 0 || length == maxchars) {
+        // A null wide character was not found.
         break;
       }
 
