@@ -638,4 +638,28 @@ TEST_F(TLSTransportsTests, test_tls_groups_flag_sets_options) {
   EXPECT_TRUE(transport.getInternalOptions() == default_options);
 }
 
+TEST_F(TLSTransportsTests, test_invalid_tls_groups_fail) {
+  startServer();
+
+  // TLSTransport only sets groups from --tls_groups, so drive http::Client
+  // directly: a groups list OpenSSL rejects must fail the request with a
+  // clear error instead of silently using the OpenSSL default groups.
+  http::Client::Options options;
+  options.remote_hostname("localhost");
+  options.remote_port(port_);
+  options.ssl_connection(true);
+  options.openssl_groups("NO-SUCH-GROUP");
+
+  http::Client client(options);
+  http::Request request("https://localhost:" + port_);
+  try {
+    client.get(request);
+    FAIL() << "Expected an invalid groups list to fail the request";
+  } catch (const std::exception& e) {
+    EXPECT_NE(std::string(e.what()).find("Invalid TLS groups list"),
+              std::string::npos)
+        << e.what();
+  }
+}
+
 } // namespace osquery
