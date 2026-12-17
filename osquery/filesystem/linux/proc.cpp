@@ -24,20 +24,15 @@ const std::vector<std::string> kUserNamespaceList = {
 constexpr std::uint64_t kStatmElementsCount = 7;
 constexpr std::uint64_t kMemoryPageSize = 4096;
 
-Status procGetNamespaceInode(ino_t& inode,
-                             const std::string& namespace_name,
-                             const std::string& process_namespace_root) {
+// Parse the inode out of a namespace symlink target, which must be in the
+// form "namespace:[inode]". Shared by the absolute-path and dirfd-relative
+// readers below.
+Status parseNamespaceLink(ino_t& inode,
+                          const std::string& namespace_name,
+                          const char* link_destination,
+                          const std::string& path) {
   inode = 0;
 
-  auto path = process_namespace_root + "/" + namespace_name;
-
-  char link_destination[PATH_MAX] = {};
-  auto link_dest_length = readlink(path.data(), link_destination, PATH_MAX - 1);
-  if (link_dest_length < 0) {
-    return Status(1, "Failed to retrieve the inode for namespace " + path);
-  }
-
-  // The link destination must be in the following form: namespace:[inode]
   if (std::strncmp(link_destination,
                    namespace_name.data(),
                    namespace_name.size()) != 0 ||
@@ -60,6 +55,22 @@ Status procGetNamespaceInode(ino_t& inode,
   return Status::success();
 }
 
+Status procGetNamespaceInode(ino_t& inode,
+                             const std::string& namespace_name,
+                             const std::string& process_namespace_root) {
+  inode = 0;
+
+  auto path = process_namespace_root + "/" + namespace_name;
+
+  char link_destination[PATH_MAX] = {};
+  auto link_dest_length = readlink(path.data(), link_destination, PATH_MAX - 1);
+  if (link_dest_length < 0) {
+    return Status(1, "Failed to retrieve the inode for namespace " + path);
+  }
+
+  return parseNamespaceLink(inode, namespace_name, link_destination, path);
+}
+
 Status procGetProcessNamespaces(const std::string& process_id,
                                 ProcessNamespaceList& namespace_list,
                                 std::vector<std::string> namespaces) {
@@ -71,8 +82,34 @@ Status procGetProcessNamespaces(const std::string& process_id,
 
   auto process_namespace_root = kLinuxProcPath + "/" + process_id + "/ns";
 
+  // Open the ns directory once and resolve each namespace relative to it,
+  // instead of a full path walk per namespace. A process that has already
+  // exited still fails every readlinkat below, as it did the per-path
+  // readlink, so the per-namespace skip behavior is unchanged.
+  auto ns_dir = ::open(process_namespace_root.c_str(),
+                       O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
   for (const auto& namespace_name : namespaces) {
     ino_t namespace_inode;
+
+    if (ns_dir >= 0) {
+      char link_destination[PATH_MAX] = {};
+      auto link_dest_length = readlinkat(
+          ns_dir, namespace_name.data(), link_destination, PATH_MAX - 1);
+      if (link_dest_length >= 0) {
+        auto status =
+            parseNamespaceLink(namespace_inode,
+                               namespace_name,
+                               link_destination,
+                               process_namespace_root + "/" + namespace_name);
+        if (status.ok()) {
+          namespace_list[namespace_name] = namespace_inode;
+        }
+        continue;
+      }
+      // Fall through to the per-path read on a failed readlinkat.
+    }
+
     auto status = procGetNamespaceInode(
         namespace_inode, namespace_name, process_namespace_root);
     if (!status.ok()) {
@@ -80,6 +117,10 @@ Status procGetProcessNamespaces(const std::string& process_id,
     }
 
     namespace_list[namespace_name] = namespace_inode;
+  }
+
+  if (ns_dir >= 0) {
+    ::close(ns_dir);
   }
 
   return Status::success();

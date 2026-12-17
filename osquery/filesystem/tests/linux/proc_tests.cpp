@@ -155,6 +155,29 @@ TEST_F(LinuxProc, test_user_namespace_parser) {
   EXPECT_EQ(namespace_inode, static_cast<ino_t>(112233));
 }
 
+TEST_F(LinuxProc, test_process_namespaces_batched_matches_single) {
+  // The batched reader must resolve the same inodes as the per-path helper.
+  ProcessNamespaceList namespaces;
+  ASSERT_TRUE(procGetProcessNamespaces("self", namespaces).ok());
+  ASSERT_FALSE(namespaces.empty());
+
+  for (const auto& pair : namespaces) {
+    ino_t single_inode;
+    auto status = procGetNamespaceInode(
+        single_inode, pair.first, kLinuxProcPath + "/self/ns");
+    ASSERT_TRUE(status.ok()) << pair.first;
+    EXPECT_EQ(pair.second, single_inode) << pair.first;
+  }
+}
+
+TEST_F(LinuxProc, test_process_namespaces_missing_process) {
+  // An exited process fails every lookup; the list stays empty and the call
+  // still reports success, matching the per-namespace skip behavior.
+  ProcessNamespaceList namespaces;
+  EXPECT_TRUE(procGetProcessNamespaces("999999999", namespaces).ok());
+  EXPECT_TRUE(namespaces.empty());
+}
+
 // Independent reference reader (raw read() to EOF), to compare against
 // readFile without sharing its buffer-growth logic.
 std::string rawReadAll(const std::string& path) {
