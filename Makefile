@@ -38,8 +38,7 @@ prerequisites:
 ifeq ($(UNAME_S),Linux)
 	tools/bootstrap-linux.sh
 else
-	@echo "Automatic prerequisites are not available on macOS yet; see" \
-	  "docs/wiki/development/building.md"
+	tools/bootstrap-macos.sh
 endif
 
 configure:

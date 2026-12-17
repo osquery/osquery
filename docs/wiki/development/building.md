@@ -66,41 +66,29 @@ The OpenSSL build runs the first `perl` on your `PATH`, which needs the full set
 ## macOS
 
 The current build of osquery supports deployment to the same set of macOS versions (macOS 10.15 and newer). _Building_
-osquery from source on macOS requires Xcode 16 or newer.
+osquery from source on macOS requires a _full copy_ of Xcode 16 or newer (not just the Xcode command-line tools, although you need to install those too — launch Xcode after installing or upgrading, and complete its installation of the "additional components" when prompted), and [Homebrew](https://brew.sh/). Neither can be installed by a script.
 
 The initial directory is assumed to be `/Users/<user>`
-
-### Step 1: Install macOS prerequisites
-
-Please ensure [Homebrew](https://brew.sh/) has been installed, and install a _full copy_ of Xcode 16 or newer (not just the Xcode command-line tools, although you need to install those too — launch Xcode after installing or upgrading, and complete its installation of the "additional components" when prompted).
-
-Then do the following.
-
-```bash
-# Install prerequisites
-xcode-select --install
-brew install ccache git git-lfs cmake python clang-format flex bison
-```
-
-### Step 2: Download and build source on macOS
 
 ```bash
 # Download source
 git clone https://github.com/osquery/osquery
 cd osquery
 
-# Optional: install Python test prerequisites
-# Homebrew Python uses an externally managed environment, so install these in a virtualenv
-python3 -m venv .venv
-source .venv/bin/activate
-pip3 install setuptools pexpect==3.3 psutil timeout_decorator six thrift==0.11.0 osquery
+# Install the prerequisites
+tools/bootstrap-macos.sh
 
-# Configure
-mkdir build; cd build
-cmake ..
+# Build osquery
+make build
+```
 
-# Build
-cmake --build . -j $(sysctl -n hw.ncpu)
+`tools/bootstrap-macos.sh` (also available as `make prerequisites` once `make` is installed) checks for a full Xcode 16 or newer, installs the Homebrew packages (ccache, Git, Git LFS, CMake, Python, clang-format, Flex, and Bison), and checks that the CMake version and the Perl modules needed by OpenSSL are present. It installs only what is missing, without upgrading what is already installed. Run `tools/bootstrap-macos.sh --help` for its options; for example, `--with-tests` also creates a Python virtualenv at `~/.venvs/osquery` (change it with `--venv-dir`) with the test prerequisites from `tools/tests/requirements.txt`.
+
+`make build` configures the `build` folder with the `macos` preset from `CMakePresets.json`, then builds it. Without `make`, the equivalent commands are:
+
+```bash
+cmake --preset macos
+cmake --build --preset macos -j $(sysctl -n hw.ncpu)
 ```
 
 ### Features Requiring Special Build Entitlements
