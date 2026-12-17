@@ -36,6 +36,42 @@ const std::vector<std::string> kSSHKeyTypes = {
     "sk-ssh-ed25519@openssh.com"};
 const std::string kWhitespace{"\t "};
 
+/**
+ * @brief Offsets of the fields on a key line that can name the key type.
+ *
+ * A line holds either "<key type> <key> [comment]" or "<options> <key type>
+ * <key> [comment]", so only its first field and the field after it can name
+ * the key type. An option value may be double quoted and contain whitespace,
+ * so the end of the options field is not simply the first space on the line.
+ * The scan follows sshd's own, in sshkey_advance_past_options(): a backslash
+ * escapes a double quote and nothing else, so "\\" is a literal backslash
+ * rather than an escape for the quote that may follow it.
+ */
+std::vector<size_t> KeyTypeOffsets(const std::string& line) {
+  std::vector<size_t> offsets{0};
+
+  bool quoted = false;
+  size_t offset = 0;
+  for (; offset < line.size(); ++offset) {
+    if (line[offset] == '\\' && offset + 1 < line.size() &&
+        line[offset + 1] == '"') {
+      // An escaped double quote does not open or close a quoted value.
+      ++offset;
+    } else if (line[offset] == '"') {
+      quoted = !quoted;
+    } else if (!quoted && kWhitespace.find(line[offset]) != std::string::npos) {
+      break;
+    }
+  }
+
+  auto key_type_offset = line.find_first_not_of(kWhitespace, offset);
+  if (key_type_offset != std::string::npos) {
+    offsets.push_back(key_type_offset);
+  }
+
+  return offsets;
+}
+
 bool KeyRingLabelOptExists(const std::string& line) {
   for (const auto& option : split(line, ",")) {
     if (option.compare(0,
@@ -117,28 +153,35 @@ void genSSHkeysForUser(const std::string& uid,
     for (const auto& line : split(keys_content, "\n")) {
       if (!line.empty() && line[0] != '#') {
         bool key_type_found = false;
-        // Iterate over known key types.
-        for (const auto& key_type : kSSHKeyTypes) {
-          auto key_type_start_pos = line.find(key_type);
-          if (key_type_start_pos == std::string::npos) {
-            continue;
+        for (const auto& key_type_start_pos : KeyTypeOffsets(line)) {
+          // Iterate over known key types.
+          for (const auto& key_type : kSSHKeyTypes) {
+            if (line.compare(key_type_start_pos, key_type.length(), key_type) !=
+                0) {
+              continue;
+            }
+
+            auto key_type_end_pos = key_type_start_pos + key_type.length();
+            // Make sure key type is fully matched.
+            if (line[key_type_end_pos] != ' ' &&
+                line[key_type_end_pos] != '\t') {
+              continue;
+            }
+
+            GenerateKeyRow(line,
+                           key_type,
+                           uid,
+                           keys_file.string(),
+                           key_type_start_pos,
+                           results);
+
+            key_type_found = true;
+            break;
           }
 
-          auto key_type_end_pos = key_type_start_pos + key_type.length();
-          // Make sure key type is fully matched.
-          if (line[key_type_end_pos] != ' ' && line[key_type_end_pos] != '\t') {
-            continue;
+          if (key_type_found) {
+            break;
           }
-
-          GenerateKeyRow(line,
-                         key_type,
-                         uid,
-                         keys_file.string(),
-                         key_type_start_pos,
-                         results);
-
-          key_type_found = true;
-          break;
         }
 
         // If key type can't be found and options are supplied,
