@@ -631,8 +631,7 @@ TEST_F(ConfigTests, test_config_refresh_interval_from_update) {
 TEST_F(ConfigTests, test_config_refresh_runner_uses_config_interval) {
   auto& rf = RegistryFactory::get();
   auto plugin = std::make_shared<RefreshIntervalConfigPlugin>(1);
-  EXPECT_TRUE(
-      rf.registry("config")->add("test_refresh_interval_load", plugin));
+  EXPECT_TRUE(rf.registry("config")->add("test_refresh_interval_load", plugin));
   EXPECT_TRUE(rf.setActive("config", "test_refresh_interval_load").ok());
 
   get().reset();
