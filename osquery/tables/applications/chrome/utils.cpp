@@ -590,6 +590,17 @@ std::string getBaseExtensionManifestPath(const fs::path& absolute_ext_path) {
   return relative_manifest_path.string();
 }
 
+/// A file inside a checked extension directory can itself be a symlink to
+/// another machine, so resolve it before it is read.
+std::optional<std::string> resolveLocalExtensionFile(const fs::path& path) {
+  auto local_path = resolveLocalPath(path.string());
+  if (!local_path) {
+    VLOG(1) << "Not reading " << path.string()
+            << ": the path is not on a local file system";
+  }
+  return local_path;
+}
+
 /// Returns true if this extension is built-in
 bool isBuiltInChromeExtension(const fs::path& absolute_ext_path) {
   auto base_ext_path = getBaseExtensionManifestPath(absolute_ext_path);
@@ -654,7 +665,11 @@ bool captureProfileSnapshotExtensionsFromPath(
     extension.path = extension_path;
 
     auto manifest_path = fs::path(extension_path) / kExtensionManifestName;
-    auto status = readFile(manifest_path.string(), extension.manifest, 0);
+    auto local_manifest = resolveLocalExtensionFile(manifest_path);
+    if (!local_manifest) {
+      continue;
+    }
+    auto status = readFile(*local_manifest, extension.manifest, 0);
 
     if (!status.ok()) {
       if (!isBuiltInChromeExtension(extension_path)) {
@@ -722,8 +737,12 @@ bool captureProfileSnapshotExtensionsFromPath(
 
       auto manifest_path =
           fs::path(referenced_ext_path) / kExtensionManifestName;
+      auto local_manifest = resolveLocalExtensionFile(manifest_path);
+      if (!local_manifest) {
+        continue;
+      }
 
-      auto status = readFile(manifest_path.string(), extension.manifest, 0);
+      auto status = readFile(*local_manifest, extension.manifest, 0);
 
       if (!status.ok()) {
         if (!isBuiltInChromeExtension(referenced_ext_path)) {
@@ -777,8 +796,15 @@ Status getLocalizationData(pt::iptree& parsed_localization,
   auto messages_file_path =
       fs::path(extension_path) / "_locales" / locale / "messages.json";
 
+  auto local_messages = resolveLocalExtensionFile(messages_file_path);
+  if (!local_messages) {
+    return Status::failure(
+        "Failed to read the localization data for the following locale: " +
+        locale);
+  }
+
   std::string messages_json;
-  auto status = readFile(messages_file_path.string(), messages_json, 0);
+  auto status = readFile(*local_messages, messages_json, 0);
 
   if (!status.ok()) {
     return Status::failure(

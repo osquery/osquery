@@ -155,9 +155,20 @@ MountTable getMountTable() {
 
 #if defined(__APPLE__)
   // MNT_NOWAIT returns the kernel's cached list without asking any file
-  // system, so a hung mount cannot block it.
-  struct statfs* mounts = nullptr;
-  auto count = ::getmntinfo(&mounts, MNT_NOWAIT);
+  // system, so a hung mount cannot block it. getfsstat reads into our own
+  // buffer: getmntinfo's static one can be overwritten by a concurrent
+  // caller (the mounts table has its own).
+  auto bytes = ::getfsstat(nullptr, 0, MNT_NOWAIT);
+  if (bytes <= 0) {
+    return table;
+  }
+  std::vector<struct statfs> mounts(static_cast<std::size_t>(bytes) /
+                                        sizeof(struct statfs) +
+                                    1);
+  auto count = ::getfsstat(
+      mounts.data(),
+      static_cast<int>(mounts.size() * sizeof(struct statfs)),
+      MNT_NOWAIT);
   for (int i = 0; i < count; ++i) {
     table.mount_points.insert(mounts[i].f_mntonname);
     if (std::string(mounts[i].f_fstypename) == "autofs") {
@@ -241,7 +252,8 @@ std::optional<std::string> resolvePathOutsideAutomounts(
     struct stat st;
     if (::lstat(next.c_str(), &st) != 0) {
       // Nothing to look up past a missing component, so the rest of the path
-      // is only text.
+      // is only text. A ".." can still climb back into an automount point,
+      // so keep the guard on what is appended.
       resolved = next;
       while (!pending.empty()) {
         component = std::move(pending.front());
@@ -249,7 +261,13 @@ std::optional<std::string> resolvePathOutsideAutomounts(
         if (component == "..") {
           removeLastComponent(resolved);
         } else if (component != ".") {
-          resolved += "/" + component;
+          auto appended = resolved + "/" + component;
+          auto parent = resolved.empty() ? "/" : resolved;
+          if (automount_points.count(mountKey(parent)) > 0 &&
+              mount_points.count(mountKey(appended)) == 0) {
+            return std::nullopt;
+          }
+          resolved = std::move(appended);
         }
       }
       break;
@@ -292,8 +310,9 @@ namespace {
 
 /// The mount table, read at most once a second. A table can resolve many
 /// paths, and on hosts with many containers it has thousands of entries. A
-/// table that is slightly out of date can only refuse a name that was just
-/// mounted.
+/// stale table can refuse a name that was just mounted, or allow one that
+/// has just expired; the check and the lookup that follows are never atomic,
+/// so a short window remains either way.
 std::shared_ptr<const MountTable> recentMountTable() {
   static std::mutex mutex;
   static std::shared_ptr<const MountTable> table;

@@ -127,6 +127,17 @@ TEST_F(LocalPathWalkTests, refuses_unmounted_names_in_automount_points) {
   EXPECT_FALSE(resolve(base_ / "auto" / "unmounted" / ".." / ".." / "local"));
 }
 
+TEST_F(LocalPathWalkTests, refuses_dotdot_escape_into_automount_points) {
+  // A missing component ends the walk, but a ".." after it can still climb
+  // back into an automount point.
+  EXPECT_FALSE(resolve(base_ / "missing" / ".." / "auto" / "unmounted"));
+  EXPECT_FALSE(resolve(base_ / "local" / "missing" / ".." / ".." / "auto" /
+                       "unmounted"));
+  // What is already mounted still resolves.
+  EXPECT_EQ(resolve(base_ / "missing" / ".." / "auto" / "mounted" / "ext"),
+            (base_ / "auto/mounted/ext").string());
+}
+
 TEST_F(LocalPathWalkTests, refuses_symlinks_into_automount_points) {
   fs::create_symlink(base_ / "auto" / "unmounted", base_ / "local" / "abs");
   fs::create_symlink("../auto/unmounted", base_ / "local" / "rel");
