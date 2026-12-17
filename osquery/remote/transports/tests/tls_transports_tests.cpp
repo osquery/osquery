@@ -262,6 +262,36 @@ TEST_F(TLSTransportsTests, test_call_verify_peer) {
   }
 }
 
+TEST_F(TLSTransportsTests, test_tls12_cipher_suites) {
+  SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
+  ASSERT_NE(ctx, nullptr);
+  ASSERT_EQ(SSL_CTX_set_cipher_list(ctx, kTLSCiphers.c_str()), 1);
+
+  std::vector<std::string> tls12_suites;
+  auto* ciphers = SSL_CTX_get_ciphers(ctx);
+  for (int i = 0; i < sk_SSL_CIPHER_num(ciphers); ++i) {
+    const auto* cipher = sk_SSL_CIPHER_value(ciphers, i);
+    // TLS 1.3 suites are configured separately and always present.
+    if (std::string(SSL_CIPHER_get_version(cipher)) != "TLSv1.3") {
+      tls12_suites.push_back(SSL_CIPHER_standard_name(cipher));
+    }
+  }
+  SSL_CTX_free(ctx);
+
+  // ECDHE key exchange with AES-GCM or AES-CCM only.
+  std::vector<std::string> expected_suites = {
+      "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_CCM",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_CCM_8",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_CCM",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_CCM_8",
+  };
+  EXPECT_EQ(tls12_suites, expected_suites);
+}
+
 TEST_F(TLSTransportsTests, test_call_server_cert_pinning) {
   startServer();
 
