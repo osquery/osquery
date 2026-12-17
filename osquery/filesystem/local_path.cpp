@@ -162,13 +162,12 @@ MountTable getMountTable() {
   if (bytes <= 0) {
     return table;
   }
-  std::vector<struct statfs> mounts(static_cast<std::size_t>(bytes) /
-                                        sizeof(struct statfs) +
-                                    1);
-  auto count = ::getfsstat(
-      mounts.data(),
-      static_cast<int>(mounts.size() * sizeof(struct statfs)),
-      MNT_NOWAIT);
+  std::vector<struct statfs> mounts(
+      static_cast<std::size_t>(bytes) / sizeof(struct statfs) + 1);
+  auto count =
+      ::getfsstat(mounts.data(),
+                  static_cast<int>(mounts.size() * sizeof(struct statfs)),
+                  MNT_NOWAIT);
   for (int i = 0; i < count; ++i) {
     table.mount_points.insert(mounts[i].f_mntonname);
     if (std::string(mounts[i].f_fstypename) == "autofs") {
