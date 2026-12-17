@@ -91,6 +91,8 @@ cmake --preset macos
 cmake --build --preset macos -j $(sysctl -n hw.ncpu)
 ```
 
+Other useful targets are `make test` (configure with tests enabled, build, then run the tests that don't require root), `make configure`, and `make clean`. For the Python tests, run `tools/bootstrap-macos.sh --with-tests` first and activate the virtualenv with `source ~/.venvs/osquery/bin/activate`. Set `JOBS` to limit the number of parallel build jobs, for example `make build JOBS=4` on machines with less memory.
+
 ### Features Requiring Special Build Entitlements
 
 Certain functionality on macOS requires an entitled and code-signed executable. By default, macOS builds from source will be _unsigned_ and these particular features will be disabled at runtime.
@@ -179,7 +181,25 @@ The use of an Administrator shell is recommended because the build process creat
 
 ## Testing
 
-To build with tests active, add `-DOSQUERY_BUILD_TESTS=ON` to the osquery configure phase, then build the project. CTest will be used to run the tests and give a report.
+```bash
+# One time: install the Python test prerequisites into a virtualenv
+tools/bootstrap-linux.sh --with-tests   # on macOS: tools/bootstrap-macos.sh --with-tests
+
+# Configure with tests enabled, build, and run the tests
+make test
+```
+
+`make test` reconfigures the build with `OSQUERY_BUILD_TESTS=ON` if needed, builds, and runs the tests with CTest. There is no CMake flag to remember: the presets and the Makefile pass it under the hood. The Python tests also need the virtualenv created by the bootstrap's `--with-tests`; activate it first with `source ~/.venvs/osquery/bin/activate`.
+
+Without `make`, the equivalent is:
+
+```bash
+cmake --preset linux -DOSQUERY_BUILD_TESTS=ON   # on macOS: --preset macos
+cmake --build --preset linux -j $(nproc)        # on macOS: -j $(sysctl -n hw.ncpu)
+ctest --preset linux
+```
+
+### How the tests run
 
 The CMake `test`/`RUN_TESTS` targets run tests in parallel using the processor count
 detected at configuration time on all platforms. To override this default, pass
