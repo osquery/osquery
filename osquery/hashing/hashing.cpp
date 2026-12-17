@@ -97,7 +97,10 @@ std::string Hash::digest() {
   hash.assign(length_, '\0');
 
   unsigned int digest_length = 0;
-  EVP_DigestFinal_ex(digestContext(ctx_), hash.data(), &digest_length);
+  if (EVP_DigestFinal_ex(digestContext(ctx_), hash.data(), &digest_length) !=
+      1) {
+    throw std::runtime_error("Failed to finalize hash");
+  }
 
   if (encoding_ == HASH_ENCODING_TYPE_HEX) {
     std::stringstream digest;
@@ -125,17 +128,19 @@ std::string hashFromBuffer(HashType hash_type,
 }
 
 MultiHashes hashMultiFromFile(int mask, const std::string& path) {
+  // Construct only the digests the caller asked for: an algorithm missing
+  // from the provider must not break the others.
   std::map<HashType, Hash> hashes;
-  hashes.emplace(HASH_TYPE_MD5, Hash{HASH_TYPE_MD5});
-  hashes.emplace(HASH_TYPE_SHA1, Hash{HASH_TYPE_SHA1});
-  hashes.emplace(HASH_TYPE_SHA256, Hash{HASH_TYPE_SHA256});
+  for (auto hash_type : {HASH_TYPE_MD5, HASH_TYPE_SHA1, HASH_TYPE_SHA256}) {
+    if (mask & hash_type) {
+      hashes.emplace(hash_type, Hash{hash_type});
+    }
+  }
 
   auto status = readFile(path,
-                         ([&hashes, &mask](std::string_view buffer) {
+                         ([&hashes](std::string_view buffer) {
                            for (auto& hash : hashes) {
-                             if (mask & hash.first) {
-                               hash.second.update(buffer.data(), buffer.size());
-                             }
+                             hash.second.update(buffer.data(), buffer.size());
                            }
                          }),
                          false);
