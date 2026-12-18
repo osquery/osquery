@@ -198,6 +198,8 @@ void KafkaProducerPlugin::init(const std::string& name,
            .empty()) {
     if (!setConf(conf, "security.protocol", "ssl") ||
         !setConf(conf, "ssl.cipher.suites", kTLSCiphers) ||
+        (!FLAGS_tls_groups.empty() &&
+         !setConf(conf, "ssl.curves.list", FLAGS_tls_groups)) ||
         !setConf(conf, "ssl.ca.location", FLAGS_tls_server_certs) ||
         !setConf(conf, "ssl.key.location", FLAGS_tls_client_key) ||
         !setConf(conf, "ssl.certificate.location", FLAGS_tls_client_cert)) {

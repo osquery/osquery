@@ -13,9 +13,16 @@
 #include "osquery/remote/transports/tls.h"
 // clang-format on
 
+#include <algorithm>
+#include <cstdint>
 #include <thread>
+#include <vector>
 
 #include <gtest/gtest.h>
+
+#include <openssl/bio.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 
 #include <osquery/core/system.h>
 #include <osquery/logger/logger.h>
@@ -537,6 +544,152 @@ TEST_F(TLSTransportsTests, test_redirect_not_followed_fails) {
       << status.getMessage();
 
   FLAGS_tls_follow_redirects = original_flag;
+}
+
+namespace {
+
+// TLS group identifiers from the IANA TLS Supported Groups registry.
+constexpr std::uint16_t kGroupSecp256r1 = 0x0017;
+constexpr std::uint16_t kGroupSecp384r1 = 0x0018;
+constexpr std::uint16_t kGroupSecp521r1 = 0x0019;
+constexpr std::uint16_t kGroupX25519 = 0x001d;
+constexpr std::uint16_t kGroupX448 = 0x001e;
+constexpr std::uint16_t kGroupX25519MLKEM768 = 0x11ec;
+
+struct OfferedGroups {
+  std::vector<std::uint16_t> supported_groups;
+  std::vector<std::uint16_t> key_shares;
+};
+
+std::uint16_t readUint16(const unsigned char* data) {
+  return static_cast<std::uint16_t>((data[0] << 8) | data[1]);
+}
+
+// Server-side ClientHello callback: records the supported_groups and
+// key_share extensions, then aborts the handshake.
+int captureOfferedGroups(SSL* ssl, int* alert, void* arg) {
+  auto* offered = static_cast<OfferedGroups*>(arg);
+  const unsigned char* data = nullptr;
+  size_t length = 0;
+
+  if (SSL_client_hello_get0_ext(
+          ssl, TLSEXT_TYPE_supported_groups, &data, &length) == 1 &&
+      length >= 2) {
+    size_t end = std::min(length, size_t{2} + readUint16(data));
+    for (size_t i = 2; i + 2 <= end; i += 2) {
+      offered->supported_groups.push_back(readUint16(data + i));
+    }
+  }
+
+  if (SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_key_share, &data, &length) ==
+          1 &&
+      length >= 2) {
+    size_t end = std::min(length, size_t{2} + readUint16(data));
+    for (size_t i = 2; i + 4 <= end; i += 4 + readUint16(data + i + 2)) {
+      offered->key_shares.push_back(readUint16(data + i));
+    }
+  }
+
+  *alert = SSL_AD_INTERNAL_ERROR;
+  return SSL_CLIENT_HELLO_ERROR;
+}
+
+// Sends a ClientHello configured with the given groups list to an in-memory
+// server and returns the groups it offered. No socket is used.
+OfferedGroups getOfferedGroups(const std::string& groups) {
+  OfferedGroups offered;
+
+  SSL_CTX* client_ctx = SSL_CTX_new(TLS_client_method());
+  SSL_CTX* server_ctx = SSL_CTX_new(TLS_server_method());
+  if (client_ctx == nullptr || server_ctx == nullptr ||
+      SSL_CTX_set1_groups_list(client_ctx, groups.c_str()) != 1) {
+    SSL_CTX_free(client_ctx);
+    SSL_CTX_free(server_ctx);
+    return offered;
+  }
+  SSL_CTX_set_client_hello_cb(server_ctx, captureOfferedGroups, &offered);
+
+  SSL* client = SSL_new(client_ctx);
+  SSL* server = SSL_new(server_ctx);
+  BIO* client_bio = nullptr;
+  BIO* server_bio = nullptr;
+  if (client != nullptr && server != nullptr &&
+      BIO_new_bio_pair(&client_bio, 0, &server_bio, 0) == 1) {
+    SSL_set_bio(client, client_bio, client_bio);
+    SSL_set_bio(server, server_bio, server_bio);
+
+    // The client writes its ClientHello and waits for a reply; the server
+    // reads it and runs the callback, which ends the handshake.
+    SSL_connect(client);
+    SSL_accept(server);
+  }
+
+  SSL_free(client);
+  SSL_free(server);
+  SSL_CTX_free(client_ctx);
+  SSL_CTX_free(server_ctx);
+  ERR_clear_error();
+  return offered;
+}
+
+} // namespace
+
+TEST_F(TLSTransportsTests, test_default_tls_groups_offered) {
+  auto offered = getOfferedGroups(kTLSGroups);
+
+  // Hybrid post-quantum first, no finite-field (FFDHE) groups.
+  std::vector<std::uint16_t> expected_groups = {kGroupX25519MLKEM768,
+                                                kGroupX25519,
+                                                kGroupSecp256r1,
+                                                kGroupX448,
+                                                kGroupSecp384r1,
+                                                kGroupSecp521r1};
+  EXPECT_EQ(offered.supported_groups, expected_groups);
+
+  // Key shares for the hybrid group and the classical X25519 fallback.
+  std::vector<std::uint16_t> expected_key_shares = {kGroupX25519MLKEM768,
+                                                    kGroupX25519};
+  EXPECT_EQ(offered.key_shares, expected_key_shares);
+}
+
+TEST_F(TLSTransportsTests, test_tls_groups_flag_sets_options) {
+  auto original_groups = FLAGS_tls_groups;
+  TLSTransport transport;
+  auto default_options = transport.getInternalOptions();
+
+  FLAGS_tls_groups = "X25519";
+  EXPECT_FALSE(transport.getInternalOptions() == default_options);
+
+  // An empty value leaves the groups unset (the OpenSSL default).
+  FLAGS_tls_groups = "";
+  EXPECT_FALSE(transport.getInternalOptions() == default_options);
+
+  FLAGS_tls_groups = original_groups;
+  EXPECT_TRUE(transport.getInternalOptions() == default_options);
+}
+
+TEST_F(TLSTransportsTests, test_invalid_tls_groups_fail) {
+  startServer();
+
+  // TLSTransport only sets groups from --tls_groups, so drive http::Client
+  // directly: a groups list OpenSSL rejects must fail the request with a
+  // clear error instead of silently using the OpenSSL default groups.
+  http::Client::Options options;
+  options.remote_hostname("localhost");
+  options.remote_port(port_);
+  options.ssl_connection(true);
+  options.openssl_groups("NO-SUCH-GROUP");
+
+  http::Client client(options);
+  http::Request request("https://localhost:" + port_);
+  try {
+    client.get(request);
+    FAIL() << "Expected an invalid groups list to fail the request";
+  } catch (const std::exception& e) {
+    EXPECT_NE(std::string(e.what()).find("Invalid TLS groups list"),
+              std::string::npos)
+        << e.what();
+  }
 }
 
 } // namespace osquery
