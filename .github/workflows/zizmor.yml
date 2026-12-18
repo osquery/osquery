@@ -1,0 +1,44 @@
+name: zizmor
+
+# Statically audit our GitHub Actions workflows with zizmor, completing
+# #9059. Runs when the workflows change and weekly as a periodic audit.
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - ".github/**"
+  schedule:
+    # Mondays at 04:17 UTC.
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: zizmor-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-22.04
+    permissions:
+      # Upload findings to the repository's security tab as SARIF.
+      security-events: write
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          # Audit only our own workflows and actions. Vendored source trees
+          # carry their upstreams' workflows, which are not ours to fix.
+          inputs: .github
+          # Only fail on medium or higher severity. The findings open today
+          # are informational or low (template expansion of trusted values,
+          # self-repository style, and similar, all reviewed in #9365).
+          min-severity: medium
