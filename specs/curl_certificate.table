@@ -35,7 +35,9 @@ schema([
     Column("pem", TEXT, "Certificate PEM format"),
     Column("tls_version", TEXT, "TLS protocol version negotiated for the connection; empty if the handshake did not complete"),
     Column("cipher_suite", TEXT, "IANA name of the cipher suite negotiated for the connection; empty if the handshake did not complete"),
-    Column("cipher_bits", INTEGER, "Number of secret/key bits used by the negotiated cipher suite; NULL if the handshake did not complete")
+    Column("cipher_bits", INTEGER, "Number of secret/key bits used by the negotiated cipher suite; NULL if the handshake did not complete"),
+    Column("key_exchange_group", TEXT, "Name of the key exchange group negotiated in the TLS handshake (e.g. X25519, secp256r1, X25519MLKEM768); empty if the handshake did not complete or no named group was used"),
+    Column("key_algorithm", TEXT, "Public key algorithm of the certificate (OpenSSL long name, or dotted OID if unknown)")
 ])
 implementation("curl_certificate@genTLSCertificate")
 examples([
