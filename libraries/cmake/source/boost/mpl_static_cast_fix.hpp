@@ -7,6 +7,11 @@
 
 #pragma once
 
+// This header is C++ only: the boost target is INTERFACE, so its compile
+// options also apply to the C sources of any target linking it (e.g.
+// iptc_proxy.c on Linux). Force-including it into C would break that build.
+#ifdef __cplusplus
+
 // Workaround for Clang 16+ constant expression issues with Boost MPL 1.77.
 // (Fixed in Boost 1.82.)
 //
@@ -86,3 +91,5 @@ constexpr T boost_mpl_static_cast_workaround(U x) {
 // so our definition below is not overridden.
 #define BOOST_MPL_AUX_STATIC_CAST_HPP_INCLUDED
 #define BOOST_MPL_AUX_STATIC_CAST(T, expr) (::boost_mpl_static_cast_workaround<T>(expr))
+
+#endif // __cplusplus
