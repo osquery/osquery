@@ -710,21 +710,30 @@ const std::string& osqueryHomeDirectory() {
     auto userdir = getHomeDirectory();
     if (userdir.is_initialized() && isWritable(*userdir).ok()) {
       auto osquery_dir = (fs::path(*userdir) / ".osquery");
-      // create_directories() returns whether it created the directory, which
-      // is all that is needed here.
+      // This directory holds the shell database and the shell's extensions
+      // socket, so create it without group or other access rather than
+      // whatever the umask happens to allow.
       if (isWritable(osquery_dir) ||
-          boost::filesystem::create_directories(osquery_dir, ec)) {
+          platformCreatePrivateDir(osquery_dir).ok()) {
         homedir = osquery_dir.make_preferred().string();
         return homedir;
       }
     }
 
-    // Fail over to a temporary directory (used for the shell).
-    auto temp =
-        fs::temp_directory_path(ec) /
-        (std::string("osquery-") + std::to_string((rand() % 10000) + 20000));
-    boost::filesystem::create_directories(temp, ec);
-    homedir = temp.make_preferred().string();
+    // Fail over to a temporary directory (used for the shell). The parent is
+    // writable by every local user, so the name must be unpredictable and the
+    // directory must be a new one: platformCreatePrivateDir fails instead of
+    // adopting a path, or a symlink to a path, that somebody else created.
+    auto temp_root = fs::temp_directory_path(ec);
+    if (!ec) {
+      auto temp = temp_root / fs::unique_path("osquery-%%%%-%%%%-%%%%", ec);
+      if (!ec && platformCreatePrivateDir(temp).ok()) {
+        homedir = temp.make_preferred().string();
+      }
+    }
+
+    // Leaving homedir empty when none of that worked lets initShell() report
+    // it and carry on with the database and extensions disabled.
   }
 
   return homedir;
