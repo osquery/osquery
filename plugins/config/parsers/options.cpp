@@ -109,6 +109,14 @@ Status OptionsConfigParserPlugin::update(const std::string& source,
       continue;
     }
 
+    if ((name == "config_refresh" || name == "config_tls_refresh") &&
+        value == "0") {
+      LOG(WARNING) << "Ignoring --" << name
+                   << " of 0 from the config: refreshing can only be "
+                      "disabled on the command line or in the flagfile";
+      continue;
+    }
+
     Flag::updateValue(name, value);
     // There is a special case for supported Gflags-reserved switches.
     if (kVerboseOptions.count(name)) {

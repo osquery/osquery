@@ -382,6 +382,10 @@ class Config : private boost::noncopyable {
   FRIEND_TEST(ConfigTests, test_config_backup_integrate);
   FRIEND_TEST(ConfigTests, test_config_refresh);
   FRIEND_TEST(ConfigTests, test_refresh_unchanged_config);
+  FRIEND_TEST(ConfigTests, test_config_refresh_interval_from_options);
+  FRIEND_TEST(ConfigTests, test_config_refresh_zero_from_options_ignored);
+  FRIEND_TEST(ConfigTests, test_config_refresh_interval_from_update);
+  FRIEND_TEST(ConfigTests, test_config_refresh_runner_uses_config_interval);
   FRIEND_TEST(ConfigTests, test_config_applied_notification);
   FRIEND_TEST(ConfigTests, test_get_scheduled_queries);
   FRIEND_TEST(ConfigTests, test_nondenylist_query);
