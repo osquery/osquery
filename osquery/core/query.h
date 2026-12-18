@@ -263,6 +263,13 @@ class Query {
   static std::vector<std::string> getStoredQueryNames();
 
  private:
+  /// getQueryStatus() that also returns the stored epoch value ("<epoch>
+  /// <hash>"), empty if it could not be read.
+  void getQueryStatus(uint64_t epoch,
+                      bool& new_query_epoch,
+                      bool& new_query_sql,
+                      std::string& stored_epoch) const;
+
   /// The scheduled query's query string.
   std::string query_;
 
