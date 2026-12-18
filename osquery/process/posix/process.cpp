@@ -122,14 +122,12 @@ int PlatformProcess::getCurrentPid() {
 std::shared_ptr<PlatformProcess> PlatformProcess::getLauncherProcess() {
   const auto launcher = getEnvVar("OSQUERY_WATCHER_PID");
   if (!launcher) {
-    // Older watcher processes do not pass their PID when launching a worker.
-    LOG(WARNING) << "Worker has no recorded launcher PID; using current parent";
-    return std::make_shared<PlatformProcess>(::getppid());
+    LOG(ERROR) << "Worker has no recorded watcher PID";
+    return std::make_shared<PlatformProcess>();
   }
 
   const auto pid = tryTo<pid_t>(*launcher);
-  if (pid.isError() || pid.get() <= 0 ||
-      launcher->find_first_not_of("0123456789") != std::string::npos) {
+  if (pid.isError() || pid.get() <= 0) {
     LOG(ERROR) << "Invalid worker launcher PID: " << *launcher;
     return std::make_shared<PlatformProcess>();
   }

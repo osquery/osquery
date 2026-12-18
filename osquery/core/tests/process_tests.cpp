@@ -206,8 +206,8 @@ TEST_F(ProcessTests, test_launcher_identity_survives_reparenting) {
 
   ASSERT_TRUE(unsetEnvVar("OSQUERY_WATCHER_PID"));
   launcher = PlatformProcess::getLauncherProcess();
-  ASSERT_TRUE(launcher->isValid());
-  EXPECT_EQ(launcher->pid(), getppid());
+  EXPECT_FALSE(launcher->isValid());
+  EXPECT_TRUE(isLauncherProcessDead(*launcher));
 }
 #endif
 
