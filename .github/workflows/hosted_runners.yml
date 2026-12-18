@@ -1496,6 +1496,13 @@ jobs:
         if not defined CTEST_PARALLEL_LEVEL set "CTEST_PARALLEL_LEVEL=%NUMBER_OF_PROCESSORS%"
         ctest --build-nocmake -C Release --output-on-failure
 
+    - name: Upload test logs on failure
+      if: failure()
+      uses: actions/upload-artifact@v4.4.0
+      with:
+        name: windows${{ matrix.bitness }}_test_logs
+        path: ${{ steps.build_paths.outputs.BINARY }}/Testing/Temporary/LastTest.log
+
     - name: Run the install target
       working-directory: ${{ steps.build_paths.outputs.BINARY }}
 
