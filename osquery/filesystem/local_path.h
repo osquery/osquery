@@ -1,0 +1,81 @@
+/**
+ * Copyright (c) 2014-present, The osquery authors
+ *
+ * This source code is licensed as defined by the LICENSE file found in the
+ * root directory of this source tree.
+ *
+ * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
+ */
+
+#pragma once
+
+#include <optional>
+#include <set>
+#include <string>
+
+namespace osquery {
+
+/*
+ * Checks for paths that a table read from a file another user can write, such
+ * as an extension path in a browser's Preferences. Opening such a path as root
+ * or SYSTEM must not reach another machine: on Windows a UNC or WebDAV path
+ * authenticates to the named server with the machine account, and on POSIX a
+ * path inside an automount point (such as autofs `-hosts` on /net) mounts the
+ * server it names.
+ */
+
+/**
+ * @brief Whether a Windows path names a file on a local drive, by its text.
+ *
+ * Accepts only drive-absolute paths ("X:\..." or "X:/..."). Refuses everything
+ * in the "\\" namespace (UNC, "\\?\", "\\.\", WebDAV "\\host@SSL@443\"),
+ * root- and drive-relative paths, and paths with a component that Win32 maps
+ * to a device (CON, PRN, AUX, NUL, COM1-9, LPT1-9, CONIN$, CONOUT$, with or
+ * without an extension). Does no I/O, so it can run on any platform.
+ */
+bool isLocalWindowsPath(const std::string& path);
+
+/// Mount points, as listed by the mount table.
+struct MountTable {
+  /// autofs mount points: looking up a name inside one can mount something.
+  std::set<std::string> automount_points;
+
+  /// Every mount point, including what an automount has already mounted.
+  std::set<std::string> mount_points;
+};
+
+/**
+ * @brief The current mount table, read without waiting on any file system.
+ *
+ * Empty on Windows.
+ */
+MountTable getMountTable();
+
+/**
+ * @brief Resolves the symlinks in an absolute POSIX path without making an
+ * automount mount anything.
+ *
+ * Works one component at a time with lstat and readlink. A name inside an
+ * automount point is only looked up if it is already mounted, so a path or
+ * symlink into /net/<host> is refused, while a home directory that autofs has
+ * already mounted is resolved as usual. A missing component ends the walk; the
+ * rest of the path is then appended as text. On macOS, where file systems
+ * usually ignore case, mount points are compared without case.
+ *
+ * @return the resolved path, or nothing if the path is relative, would trigger
+ * an automount, or has too many symlinks.
+ */
+std::optional<std::string> resolvePathOutsideAutomounts(
+    const std::string& path, const MountTable& mounts);
+
+/**
+ * @brief The local form of a path read from a file another user can write.
+ *
+ * On Windows, the path if isLocalWindowsPath accepts it. Elsewhere, the path
+ * with its symlinks resolved, if resolving it triggers no automount.
+ *
+ * @return the path to open, or nothing if it must not be opened.
+ */
+std::optional<std::string> resolveLocalPath(const std::string& path);
+
+} // namespace osquery

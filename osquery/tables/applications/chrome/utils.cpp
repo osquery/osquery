@@ -11,6 +11,7 @@
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/property_tree/json_parser.hpp>
 
+#include <osquery/filesystem/local_path.h>
 #include <osquery/hashing/hashing.h>
 #include <osquery/logger/logger.h>
 #include <osquery/tables/applications/chrome/utils.h>
@@ -525,20 +526,13 @@ bool getExtensionPathListFromPreferences(std::vector<std::string>& path_list,
       continue;
     }
 
-    auto absolute_path = fs::path(opt_path.get());
-    if (!absolute_path.is_absolute()) {
-      absolute_path =
-          fs::path(profile_path) / kExtensionsFolderName / opt_path.get();
+    auto extension_path =
+        getExtensionPathFromPreferences(profile_path, opt_path.get());
+    if (!extension_path) {
+      continue;
     }
 
-    boost::system::error_code error_code;
-    auto canonical_path = fs::canonical(absolute_path, error_code);
-    if (error_code) {
-      canonical_path = absolute_path;
-    }
-
-    canonical_path.make_preferred();
-    path_list.push_back(canonical_path.string());
+    path_list.push_back(std::move(*extension_path));
   }
 
   return true;
@@ -594,6 +588,17 @@ std::string getBaseExtensionManifestPath(const fs::path& absolute_ext_path) {
                                 extension_folder_name / kExtensionManifestName;
 
   return relative_manifest_path.string();
+}
+
+/// A file inside a checked extension directory can itself be a symlink to
+/// another machine, so resolve it before it is read.
+std::optional<std::string> resolveLocalExtensionFile(const fs::path& path) {
+  auto local_path = resolveLocalPath(path.string());
+  if (!local_path) {
+    VLOG(1) << "Not reading " << path.string()
+            << ": the path is not on a local file system";
+  }
+  return local_path;
 }
 
 /// Returns true if this extension is built-in
@@ -660,7 +665,11 @@ bool captureProfileSnapshotExtensionsFromPath(
     extension.path = extension_path;
 
     auto manifest_path = fs::path(extension_path) / kExtensionManifestName;
-    auto status = readFile(manifest_path.string(), extension.manifest, 0);
+    auto local_manifest = resolveLocalExtensionFile(manifest_path);
+    if (!local_manifest) {
+      continue;
+    }
+    auto status = readFile(*local_manifest, extension.manifest, 0);
 
     if (!status.ok()) {
       if (!isBuiltInChromeExtension(extension_path)) {
@@ -728,8 +737,12 @@ bool captureProfileSnapshotExtensionsFromPath(
 
       auto manifest_path =
           fs::path(referenced_ext_path) / kExtensionManifestName;
+      auto local_manifest = resolveLocalExtensionFile(manifest_path);
+      if (!local_manifest) {
+        continue;
+      }
 
-      auto status = readFile(manifest_path.string(), extension.manifest, 0);
+      auto status = readFile(*local_manifest, extension.manifest, 0);
 
       if (!status.ok()) {
         if (!isBuiltInChromeExtension(referenced_ext_path)) {
@@ -783,8 +796,15 @@ Status getLocalizationData(pt::iptree& parsed_localization,
   auto messages_file_path =
       fs::path(extension_path) / "_locales" / locale / "messages.json";
 
+  auto local_messages = resolveLocalExtensionFile(messages_file_path);
+  if (!local_messages) {
+    return Status::failure(
+        "Failed to read the localization data for the following locale: " +
+        locale);
+  }
+
   std::string messages_json;
-  auto status = readFile(messages_file_path.string(), messages_json, 0);
+  auto status = readFile(*local_messages, messages_json, 0);
 
   if (!status.ok()) {
     return Status::failure(
@@ -1060,6 +1080,40 @@ ChromeProfileList getChromeProfilesFromSnapshotList(
   return profile_list;
 }
 
+std::optional<std::string> getExtensionPathFromPreferences(
+    const std::string& profile_path, const std::string& path_value) {
+  auto path = fs::path(path_value);
+  if (!path.is_absolute()) {
+    path = fs::path(profile_path) / kExtensionsFolderName / path;
+  }
+
+  // Refuse what the profile's user could point at another machine (a UNC or
+  // WebDAV path on Windows, a name inside an automount point elsewhere)
+  // before anything looks the path up.
+  auto local_path = resolveLocalPath(path.string());
+  if (!local_path) {
+    VLOG(1) << "Not reading the extension at " << path_value
+            << ", referenced by the profile " << profile_path
+            << ": the path is not on a local file system";
+    return std::nullopt;
+  }
+
+  path = *local_path;
+
+#ifdef WIN32
+  // resolveLocalPath only checks the text on Windows, so canonicalize here,
+  // as before, to match the folders found in the Extensions folder.
+  boost::system::error_code error_code;
+  auto canonical_path = fs::canonical(path, error_code);
+  if (!error_code) {
+    path = canonical_path;
+  }
+#endif
+
+  path.make_preferred();
+  return path.string();
+}
+
 Status getExtensionProfileSettings(
     ChromeProfile::Extension::Properties& profile_settings,
     const pt::iptree& parsed_preferences,
@@ -1093,18 +1147,10 @@ Status getExtensionProfileSettings(
       continue;
     }
 
-    auto ext_path = fs::path(opt_ext_path.get());
-    if (!ext_path.is_absolute()) {
-      ext_path = fs::path(profile_path) / kExtensionsFolderName / ext_path;
-    }
-
-    boost::system::error_code error_code;
-    auto canonical_path = fs::canonical(ext_path, error_code);
-    if (error_code) {
-      canonical_path = ext_path;
-    }
-
-    if (extension_path == canonical_path) {
+    auto candidate_path =
+        getExtensionPathFromPreferences(profile_path, opt_ext_path.get());
+    if (candidate_path &&
+        fs::path(extension_path) == fs::path(*candidate_path)) {
       extension_id = key_name;
       extension_obj = obj;
 
