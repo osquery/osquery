@@ -45,7 +45,17 @@ bool isOpenSSHKey(const std::string& keys_content) {
   return boost::starts_with(keys_content, kOpenSshHeader);
 }
 
-// `true` if the openssh key is encrypted, `false` otherwise.
+// `true` if anything other than line endings follows the openssh header.
+// A file holding just the header carries no key material, so there's nothing
+// to classify.
+bool hasOpenSSHKeyBody(const std::string& keys_content) {
+  return keys_content.find_first_not_of("\r\n", kOpenSshHeader.size()) !=
+         std::string::npos;
+}
+
+// `true` if the openssh key is encrypted, `false` otherwise. Only call this
+// for content hasOpenSSHKeyBody accepted; without a body there are fewer bytes
+// than the prefix offset and substr throws.
 bool isOpenSSHKeyEncrypted(const std::string& keys_content) {
   const std::string prefix = keys_content.substr(
       kOpenSshHeader.size() + 1, kOpenSshUnencryptedPrefix.size());
@@ -95,6 +105,10 @@ bool parsePrivateKey(const std::string& keys_content,
     // A later version of OpenSSL may add support for openssh keys. If so,
     // we can delete this conditional.
     if (isOpenSSHKey(keys_content)) {
+      if (!hasOpenSSHKeyBody(keys_content)) {
+        // The header with nothing after it isn't a key, so don't report it.
+        return false;
+      }
       key_type = EVP_PKEY_NONE;
       is_encrypted = isOpenSSHKeyEncrypted(keys_content);
       return true;
