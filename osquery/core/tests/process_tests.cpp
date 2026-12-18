@@ -175,6 +175,42 @@ TEST_F(ProcessTests, test_envVar) {
   EXPECT_FALSE(val.is_initialized());
 }
 
+#ifndef WIN32
+TEST_F(ProcessTests, test_launcher_identity_survives_reparenting) {
+  const auto original_launcher = getEnvVar("OSQUERY_WATCHER_PID");
+  auto restore = scope_guard::create([&original_launcher] {
+    if (original_launcher) {
+      setEnvVar("OSQUERY_WATCHER_PID", *original_launcher);
+    } else {
+      unsetEnvVar("OSQUERY_WATCHER_PID");
+    }
+  });
+
+  // The recorded launcher differs from the current parent after reparenting.
+  ASSERT_TRUE(setEnvVar("OSQUERY_WATCHER_PID", std::to_string(getpid())));
+  auto launcher = PlatformProcess::getLauncherProcess();
+  ASSERT_TRUE(launcher->isValid());
+  EXPECT_EQ(launcher->pid(), getpid());
+  EXPECT_TRUE(isLauncherProcessDead(*launcher));
+
+  ASSERT_TRUE(setEnvVar("OSQUERY_WATCHER_PID", "not-a-pid"));
+  launcher = PlatformProcess::getLauncherProcess();
+  EXPECT_FALSE(launcher->isValid());
+  EXPECT_TRUE(isLauncherProcessDead(*launcher));
+
+  ASSERT_TRUE(setEnvVar("OSQUERY_WATCHER_PID", "0"));
+  EXPECT_FALSE(PlatformProcess::getLauncherProcess()->isValid());
+
+  ASSERT_TRUE(setEnvVar("OSQUERY_WATCHER_PID", "123not-a-pid"));
+  EXPECT_FALSE(PlatformProcess::getLauncherProcess()->isValid());
+
+  ASSERT_TRUE(unsetEnvVar("OSQUERY_WATCHER_PID"));
+  launcher = PlatformProcess::getLauncherProcess();
+  ASSERT_TRUE(launcher->isValid());
+  EXPECT_EQ(launcher->pid(), getppid());
+}
+#endif
+
 TEST_F(ProcessTests, test_launchPythonArgumentVector) {
   auto directory = boost::filesystem::temp_directory_path() /
                    boost::filesystem::unique_path("osquery python %%%%-%%%%");
@@ -297,6 +333,10 @@ int workerMain(int argc, char* argv[]) {
   }
 #else
   const auto parent_pid = getppid();
+  const auto launcher_pid = osquery::getEnvVar("OSQUERY_WATCHER_PID");
+  if (!launcher_pid || *launcher_pid != std::to_string(parent_pid)) {
+    return ERROR_LAUNCHER_MISMATCH;
+  }
   if (process->nativeHandle() != parent_pid) {
     return ERROR_LAUNCHER_MISMATCH;
   }

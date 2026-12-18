@@ -13,12 +13,14 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 
+#include <cstdlib>
 #include <iostream>
 #include <vector>
 
 #include <osquery/core/system.h>
 #include <osquery/logger/logger.h>
 #include <osquery/process/process.h>
+#include <osquery/utils/conversions/tryto.h>
 #include <osquery/utils/info/platform_type.h>
 
 #include <boost/algorithm/string.hpp>
@@ -118,17 +120,35 @@ int PlatformProcess::getCurrentPid() {
 }
 
 std::shared_ptr<PlatformProcess> PlatformProcess::getLauncherProcess() {
-  pid_t ppid = ::getppid();
-  return std::make_shared<PlatformProcess>(ppid);
+  const auto launcher = getEnvVar("OSQUERY_WATCHER_PID");
+  if (!launcher) {
+    // Older watcher processes do not pass their PID when launching a worker.
+    LOG(WARNING) << "Worker has no recorded launcher PID; using current parent";
+    return std::make_shared<PlatformProcess>(::getppid());
+  }
+
+  const auto pid = tryTo<pid_t>(*launcher);
+  if (pid.isError() || pid.get() <= 0 ||
+      launcher->find_first_not_of("0123456789") != std::string::npos) {
+    LOG(ERROR) << "Invalid worker launcher PID: " << *launcher;
+    return std::make_shared<PlatformProcess>();
+  }
+
+  return std::make_shared<PlatformProcess>(pid.get());
 }
 
 std::shared_ptr<PlatformProcess> PlatformProcess::launchWorker(
     const std::string& exec_path, int argc /* unused */, char** argv) {
+  const auto launcher_pid = ::getpid();
   auto worker_pid = ::fork();
   if (worker_pid < 0) {
     return std::shared_ptr<PlatformProcess>();
   } else if (worker_pid == 0) {
-    setEnvVar("OSQUERY_WORKER", std::to_string(::getpid()).c_str());
+    if (!setEnvVar("OSQUERY_WORKER", std::to_string(::getpid())) ||
+        !setEnvVar("OSQUERY_WATCHER_PID", std::to_string(launcher_pid))) {
+      LOG(ERROR) << "osqueryd could not set worker environment";
+      ::_exit(EXIT_CATASTROPHIC);
+    }
     ::execve(exec_path.c_str(), argv, ::environ);
 
     // Code should never reach this point
