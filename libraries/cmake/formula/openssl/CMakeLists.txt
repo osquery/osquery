@@ -181,6 +181,8 @@ function(opensslMain)
 
     set(configure_command
       "${CMAKE_COMMAND}" -E env
+      "CFLAGS=${openssl_windows_env_cflags}"
+      "CXXFLAGS=${openssl_windows_env_cflags}"
       "${PERL_EXECUTABLE}" Configure ${OPENSSL_ARCH}
       ${common_options}
     )

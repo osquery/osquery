@@ -1,3 +1,8 @@
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 
 if(DEFINED PLATFORM_POSIX)
   if(DEFINED PLATFORM_LINUX)
@@ -389,8 +394,8 @@ function(setupBuildFlags)
 
     set(windows_common_defines
       "$<$<NOT:$<CONFIG:Debug>>:NDEBUG>"
-      _WIN32_WINNT=_WIN32_WINNT_WIN7
-      NTDDI_VERSION=NTDDI_WIN7
+      _WIN32_WINNT=_WIN32_WINNT_WIN10
+      NTDDI_VERSION=NTDDI_WIN10_TH2
       # VS2022 warns about this; the AWS SDK uses this non standard extension.
       # Updating the SDK and switching to C++20 should fix this.
       _SILENCE_STDEXT_ARR_ITERS_DEPRECATION_WARNING

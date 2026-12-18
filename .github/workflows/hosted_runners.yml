@@ -46,7 +46,7 @@ permissions:
 env:
   PACKAGING_REPO: https://github.com/osquery/osquery-packaging
   PACKAGING_COMMIT: 528b57ae758f41f0aaafde25bf2d3844785dd848
-  OSQUERY_TOOLCHAIN_VERSION: 1.2.0
+  OSQUERY_TOOLCHAIN_VERSION: 1.3.0
 
 # If the initial code sanity checks are passing, then one job
 # per [`platform` * `build_type`] will start, building osquery
@@ -713,7 +713,7 @@ jobs:
             architecture: x86_64
 
     env:
-      MACOS_DEPLOYMENT_TARGET: 10.15
+      MACOS_DEPLOYMENT_TARGET: "13.3"
       COMPILER_CACHE_NAME: compiler-cache-v1-ccache_macOS_${{ matrix.architecture }}_${{ matrix.build_type }}${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
       COMPILER_CACHE_RUN_ID: ${{ fromJSON(needs.compiler_cache_lookup.outputs.caches)[format('compiler-cache-v1-ccache_macOS_{0}_{1}', matrix.architecture, matrix.build_type)].run_id }}
       COMPILER_CACHE_RESTORE_NAME: ${{ fromJSON(needs.compiler_cache_lookup.outputs.caches)[format('compiler-cache-v1-ccache_macOS_{0}_{1}', matrix.architecture, matrix.build_type)].name }}
@@ -852,7 +852,7 @@ jobs:
           -DOSQUERY_BUILD_TESTS=ON \
           -DOSQUERY_NO_DEBUG_SYMBOLS=${{ steps.debug_symbols_settings.outputs.VALUE }} \
           ${{ steps.build_paths.outputs.SOURCE }}
-    
+
     - name: Build the project
       working-directory: ${{ steps.build_paths.outputs.BINARY }}
 
@@ -1072,7 +1072,7 @@ jobs:
 
         # Add venv site-packages to PYTHONPATH so test dependencies are found
         venv_site_packages=$(find "${{ steps.build_paths.outputs.INSTALL }}/venv/lib" -name "site-packages" -type d | head -n1)
-        
+
         if [[ -z "$venv_site_packages" ]]; then
           echo "::error::Could not find venv site-packages directory in ${{ steps.build_paths.outputs.INSTALL }}/venv/lib"
           exit 1
@@ -1080,7 +1080,7 @@ jobs:
 
         # Escape path for use in sed regex replacement
         venv_escaped=$(printf '%s\n' "$venv_site_packages" | sed -e 's/[\/&]/\\&/g')
-        
+
         # Update all CTestTestfile.cmake files to prepend venv site-packages to PYTHONPATH
         find . -name "CTestTestfile.cmake" -type f -print0 | xargs -0 sed -i '' \
           "s|PYTHONPATH=\${{ steps.build_paths.outputs.BINARY }}/python_path|PYTHONPATH=$venv_escaped:\${{ steps.build_paths.outputs.BINARY }}/python_path|g"
@@ -1203,7 +1203,7 @@ jobs:
       matrix:
         build_type: [Release]
         bitness: [64, arm64]
-        os: [windows-2022]
+        os: [windows-2025]
 
     steps:
     - name: Select the build job count
@@ -1389,12 +1389,33 @@ jobs:
 
         echo "${{ steps.build_paths.outputs.INSTALL }}\ninja" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+    - name: Locate Visual C++ toolchain
+      id: vc_toolchain
+      shell: powershell
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        if (-not (Test-Path $vswhere)) {
+          throw "vswhere.exe was not found at: $vswhere"
+        }
+
+        $installation_path = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ([string]::IsNullOrWhiteSpace($installation_path)) {
+          throw "Failed to locate a Visual Studio installation with VC tools"
+        }
+
+        $vcvarsall_path = Join-Path $installation_path "VC\Auxiliary\Build\vcvarsall.bat"
+        if (-not (Test-Path $vcvarsall_path)) {
+          throw "vcvarsall.bat was not found at: $vcvarsall_path"
+        }
+
+        echo "VCVARSALL_BAT=$vcvarsall_path" >> $env:GITHUB_OUTPUT
+
     - name: Configure the project
       shell: cmd
       working-directory: ${{ steps.build_paths.outputs.BINARY }}
 
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ steps.vc_arch.outputs.VC_ARCH }}
+        call "${{ steps.vc_toolchain.outputs.VCVARSALL_BAT }}" ${{ steps.vc_arch.outputs.VC_ARCH }}
         @echo on
 
         set cross_compilation=
@@ -1439,7 +1460,7 @@ jobs:
       working-directory: ${{ steps.build_paths.outputs.BINARY }}
 
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ steps.vc_arch.outputs.VC_ARCH }}
+        call "${{ steps.vc_toolchain.outputs.VCVARSALL_BAT }}" ${{ steps.vc_arch.outputs.VC_ARCH }}
         @echo on
 
         sccache.exe --zero-stats
@@ -1491,7 +1512,7 @@ jobs:
       working-directory: ${{ steps.build_paths.outputs.BINARY }}
       shell: cmd
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ steps.vc_arch.outputs.VC_ARCH }}
+        call "${{ steps.vc_toolchain.outputs.VCVARSALL_BAT }}" ${{ steps.vc_arch.outputs.VC_ARCH }}
         @echo on
         if not defined CTEST_PARALLEL_LEVEL set "CTEST_PARALLEL_LEVEL=%NUMBER_OF_PROCESSORS%"
         ctest --build-nocmake -C Release --output-on-failure
@@ -1509,7 +1530,7 @@ jobs:
       shell: cmd
 
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ steps.vc_arch.outputs.VC_ARCH }}
+        call "${{ steps.vc_toolchain.outputs.VCVARSALL_BAT }}" ${{ steps.vc_arch.outputs.VC_ARCH }}
         @echo on
 
         7z ^

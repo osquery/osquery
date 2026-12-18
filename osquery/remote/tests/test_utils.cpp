@@ -9,6 +9,7 @@
 
 #include <chrono>
 
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem.hpp>
 
 #include <osquery/config/tests/test_utils.h>
@@ -24,7 +25,6 @@
 #include <osquery/utils/conversions/join.h>
 #include <osquery/utils/conversions/tryto.h>
 #include <osquery/utils/scope_guard.h>
-#include <osquery/utils/system/time.h>
 
 namespace osquery {
 
@@ -71,6 +71,14 @@ Status TLSServerRunner::startAndSetScript(const std::string& port_file,
   }
   return Status::success();
 }
+
+namespace {
+bool isTimeoutError(const Status& status) {
+  const std::string& error_message = status.getMessage();
+  return boost::icontains(error_message, "timed out") ||
+         boost::icontains(error_message, "timeout");
+}
+} // namespace
 
 bool TLSServerRunner::start(const std::string& server_cert,
                             bool verify_client_cert,
@@ -160,7 +168,7 @@ bool TLSServerRunner::start(const std::string& server_cert,
                         .make_preferred()
                         .string());
 
-  while (retry < max_retry) {
+  while (retry++ < max_retry) {
     std::string ping_server_uri =
         "https://localhost:" + std::string(self.port_);
 
@@ -172,11 +180,9 @@ bool TLSServerRunner::start(const std::string& server_cert,
        but we assume that if it's not a timeout,
        then the server is ready enough. */
     if (!status.ok()) {
-      if (status.getMessage().find("Operation timed out") !=
-          std::string::npos) {
+      if (isTimeoutError(status)) {
         LOG(WARNING) << "Python HTTP Server not ready yet";
         sleepFor(5000);
-        ++retry;
         continue;
       } else {
         /* We still log this failure to see what was the issue,
@@ -225,9 +231,13 @@ void TLSServerRunner::setClientConfig() {
                         .make_preferred()
                         .string());
 
+  self.tls_client_cert_ = Flag::getValue("tls_client_cert");
+
   Flag::updateValue(
       "tls_client_cert",
       (getTestConfigDirectory() / "test_client.pem").make_preferred().string());
+
+  self.tls_client_key_ = Flag::getValue("tls_client_key");
 
   Flag::updateValue(
       "tls_client_key",
@@ -240,6 +250,8 @@ void TLSServerRunner::unsetClientConfig() {
   Flag::updateValue("enroll_tls_endpoint", self.enroll_tls_endpoint_);
   Flag::updateValue("tls_server_certs", self.tls_server_certs_);
   Flag::updateValue("enroll_secret_path", self.enroll_secret_path_);
+  Flag::updateValue("tls_client_cert", self.tls_client_cert_);
+  Flag::updateValue("tls_client_key", self.tls_client_key_);
 }
 
 void TLSServerRunner::stop() {
