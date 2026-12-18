@@ -375,6 +375,10 @@ jobs:
       shell: bash
       run: echo "TIMESTAMP=$(date +%s)" >> "$GITHUB_OUTPUT"
 
+    # TODO this should probably be added to the toolchain
+    - name: Install linux-headers-generic
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends linux-headers-generic
+
     - name: Install osquery-toolchain
       run: |
         wget https://github.com/osquery/osquery-toolchain/releases/download/${{ env.OSQUERY_TOOLCHAIN_VERSION }}/osquery-toolchain-${{ env.OSQUERY_TOOLCHAIN_VERSION }}-$(uname -m).tar.xz 
