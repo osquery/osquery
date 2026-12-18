@@ -4,7 +4,7 @@ name: zizmor
 # #9059. Runs when the workflows change and weekly as a periodic audit.
 on:
   push:
-    branches: [master]
+    branches: [master, main]
     paths:
       - ".github/**"
   schedule:
