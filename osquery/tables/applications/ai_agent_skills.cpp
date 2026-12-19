@@ -56,6 +56,13 @@ const std::vector<SkillRoot> kUserSkillRoots = {
     {".agents/skills", "agents"},
 };
 
+// OpenAI Codex installs its bundled system skills into
+// ~/.codex/skills/.system/<name>/SKILL.md (one level deeper than
+// kUserSkillRoots' %/SKILL.md glob, under a dot-prefixed directory).
+const std::vector<SkillRoot> kCodexBundledSkillRoots = {
+    {".codex/skills/.system", "codex"},
+};
+
 const std::vector<SkillRoot> kProjectSkillRoots = {
     {".claude/skills", "claude"},
     {".cursor/skills", "cursor"},
@@ -98,13 +105,14 @@ const size_t kMaxYamlCollectionDepth = 32;
 const int kMaxResourceScanDepth = 8;
 const size_t kMaxResourceScanDirs = 5000;
 
-// Claude Code plugin installs put skills several directories deep under
-// ~/.claude/plugins/ (marketplace source checkouts under marketplaces/, an
-// active copy under cache/), and how deep depends on how each marketplace
-// repo organizes its own plugins -- there is no single fixed glob shape
-// across marketplaces the way there is for kUserSkillRoots, so this root is
-// walked (bounded, pruning .git/node_modules) instead of glob-matched.
-const std::string kClaudePluginsRootRelative = ".claude/plugins";
+// Claude Code plugin installs put active installed plugin copies under
+// ~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/, whereas
+// ~/.claude/plugins/marketplaces/ holds full marketplace clones (including
+// uninstalled plugins) and ~/.claude/plugins/.trash/ holds removed plugins.
+// Scanning cache/ avoids reporting uninstalled marketplace skills as installed
+// plugins while still walking bounded (pruning .git/node_modules) since
+// skill depth varies per plugin layout.
+const std::string kClaudePluginsRootRelative = ".claude/plugins/cache";
 const int kMaxPluginScanDepth = 12;
 const size_t kMaxPluginScanDirs = 20000;
 
@@ -769,6 +777,14 @@ QueryData genAIAgentSkills(QueryContext& context) {
     scanRoots(fs::path(directory->second),
               kUserSkillRoots,
               "user",
+              uid->second,
+              username->second,
+              "",
+              results);
+
+    scanRoots(fs::path(directory->second),
+              kCodexBundledSkillRoots,
+              "system",
               uid->second,
               username->second,
               "",
