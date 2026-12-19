@@ -9,6 +9,7 @@
 
 #include <errno.h>
 #include <signal.h>
+#include <spawn.h>
 
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -22,6 +23,7 @@
 #include <osquery/process/process.h>
 #include <osquery/utils/conversions/tryto.h>
 #include <osquery/utils/info/platform_type.h>
+#include <osquery/utils/system/errno.h>
 
 #include <boost/algorithm/string.hpp>
 
@@ -137,23 +139,31 @@ std::shared_ptr<PlatformProcess> PlatformProcess::getLauncherProcess() {
 
 std::shared_ptr<PlatformProcess> PlatformProcess::launchWorker(
     const std::string& exec_path, int argc /* unused */, char** argv) {
-  const auto launcher_pid = ::getpid();
-  auto worker_pid = ::fork();
-  if (worker_pid < 0) {
-    return std::shared_ptr<PlatformProcess>();
-  } else if (worker_pid == 0) {
-    if (!setEnvVar("OSQUERY_WORKER", std::to_string(::getpid())) ||
-        !setEnvVar("OSQUERY_WATCHER_PID", std::to_string(launcher_pid))) {
-      LOG(ERROR) << "osqueryd could not set worker environment";
-      ::_exit(EXIT_CATASTROPHIC);
+  std::vector<std::string> environment{
+      "OSQUERY_WORKER=1", "OSQUERY_WATCHER_PID=" + std::to_string(::getpid())};
+  for (auto entry = ::environ; *entry != nullptr; ++entry) {
+    if (!boost::starts_with(*entry, "OSQUERY_WORKER=") &&
+        !boost::starts_with(*entry, "OSQUERY_WATCHER_PID=")) {
+      environment.emplace_back(*entry);
     }
-    ::execve(exec_path.c_str(), argv, ::environ);
-
-    // Code should never reach this point
-    LOG(ERROR) << "osqueryd could not start worker process";
-    ::exit(EXIT_CATASTROPHIC);
-    return std::shared_ptr<PlatformProcess>();
   }
+
+  std::vector<char*> envp;
+  envp.reserve(environment.size() + 1);
+  for (auto& variable : environment) {
+    envp.push_back(variable.data());
+  }
+  envp.push_back(nullptr);
+
+  pid_t worker_pid;
+  const auto error = ::posix_spawn(
+      &worker_pid, exec_path.c_str(), nullptr, nullptr, argv, envp.data());
+  if (error != 0) {
+    LOG(ERROR) << "osqueryd could not start worker process " << exec_path
+               << ": " << platformStrerr(error) << " (" << error << ")";
+    return nullptr;
+  }
+
   return std::make_shared<PlatformProcess>(worker_pid);
 }
 
