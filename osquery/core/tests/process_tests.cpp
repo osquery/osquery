@@ -14,9 +14,12 @@
 #include <osquery/utils/system/system.h>
 #endif
 
+#include <algorithm>
+
 #include <boost/filesystem.hpp>
 #include <boost/format.hpp>
 #include <fstream>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -33,10 +36,7 @@ std::string kProcessTestExecPath;
 const char* kOsqueryTestModuleName = "osquery_core_tests_processtests-test";
 
 /// These are the expected arguments for our test worker process.
-const char* kExpectedWorkerArgs[] = {
-    nullptr, "--socket", "fake-socket", nullptr};
-const size_t kExpectedWorkerArgsCount =
-    (sizeof(osquery::kExpectedWorkerArgs) / sizeof(char*)) - 1;
+std::vector<std::string> kWorkerArguments = {"", "--socket", "fake-socket"};
 
 /// These are the expected arguments for our test extensions process.
 const char* kExpectedExtensionArgs[] = {nullptr,
@@ -175,6 +175,39 @@ TEST_F(ProcessTests, test_envVar) {
   EXPECT_FALSE(val.is_initialized());
 }
 
+#ifndef WIN32
+TEST_F(ProcessTests, test_launcher_identity_survives_reparenting) {
+  const auto original_launcher = getEnvVar("OSQUERY_WATCHER_PID");
+  auto restore = scope_guard::create([&original_launcher] {
+    if (original_launcher) {
+      setEnvVar("OSQUERY_WATCHER_PID", *original_launcher);
+    } else {
+      unsetEnvVar("OSQUERY_WATCHER_PID");
+    }
+  });
+
+  // The recorded launcher differs from the current parent after reparenting.
+  ASSERT_TRUE(setEnvVar("OSQUERY_WATCHER_PID", std::to_string(getpid())));
+  auto launcher = PlatformProcess::getLauncherProcess();
+  ASSERT_TRUE(launcher->isValid());
+  EXPECT_EQ(launcher->pid(), getpid());
+  EXPECT_TRUE(isLauncherProcessDead(*launcher));
+
+  ASSERT_TRUE(setEnvVar("OSQUERY_WATCHER_PID", "not-a-pid"));
+  launcher = PlatformProcess::getLauncherProcess();
+  EXPECT_FALSE(launcher->isValid());
+  EXPECT_TRUE(isLauncherProcessDead(*launcher));
+
+  ASSERT_TRUE(setEnvVar("OSQUERY_WATCHER_PID", "0"));
+  EXPECT_FALSE(PlatformProcess::getLauncherProcess()->isValid());
+
+  ASSERT_TRUE(unsetEnvVar("OSQUERY_WATCHER_PID"));
+  launcher = PlatformProcess::getLauncherProcess();
+  EXPECT_FALSE(launcher->isValid());
+  EXPECT_TRUE(isLauncherProcessDead(*launcher));
+}
+#endif
+
 TEST_F(ProcessTests, test_launchPythonArgumentVector) {
   auto directory = boost::filesystem::temp_directory_path() /
                    boost::filesystem::unique_path("osquery python %%%%-%%%%");
@@ -226,39 +259,73 @@ TEST_F(ProcessTests, test_launchExtension) {
 
 TEST_F(ProcessTests, test_launchWorker) {
   {
+#ifndef WIN32
+    const auto original_worker = getEnvVar("OSQUERY_WORKER");
+    const auto original_watcher = getEnvVar("OSQUERY_WATCHER_PID");
+    const auto original_inherited = getEnvVar("OSQUERY_TEST_INHERITED");
+    auto restore = scope_guard::create([&] {
+      for (const auto& entry :
+           {std::make_pair("OSQUERY_WORKER", original_worker),
+            std::make_pair("OSQUERY_WATCHER_PID", original_watcher),
+            std::make_pair("OSQUERY_TEST_INHERITED", original_inherited)}) {
+        if (entry.second) {
+          setEnvVar(entry.first, *entry.second);
+        } else {
+          unsetEnvVar(entry.first);
+        }
+      }
+    });
+    ASSERT_TRUE(setEnvVar("OSQUERY_WORKER", "stale-worker"));
+    ASSERT_TRUE(setEnvVar("OSQUERY_WATCHER_PID", "stale-watcher"));
+    ASSERT_TRUE(setEnvVar("OSQUERY_TEST_INHERITED", "inherited"));
+#endif
     std::vector<char*> argv;
-    for (size_t i = 0; i < kExpectedWorkerArgsCount; i++) {
-      char* entry = new char[strlen(kExpectedWorkerArgs[i]) + 1];
-      EXPECT_NE(entry, nullptr);
-      memset(entry, '\0', strlen(kExpectedWorkerArgs[i]) + 1);
-      memcpy(entry, kExpectedWorkerArgs[i], strlen(kExpectedWorkerArgs[i]));
-      argv.push_back(entry);
+    for (auto& argument : kWorkerArguments) {
+      argv.push_back(argument.data());
     }
     argv.push_back(nullptr);
 
-    auto process = PlatformProcess::launchWorker(
-        kProcessTestExecPath.c_str(),
-        static_cast<int>(kExpectedWorkerArgsCount),
-        &argv[0]);
-    for (size_t i = 0; i < argv.size(); i++) {
-      delete[] argv[i];
-    }
+    auto process =
+        PlatformProcess::launchWorker(kProcessTestExecPath.c_str(),
+                                      static_cast<int>(kWorkerArguments.size()),
+                                      argv.data());
 
-    EXPECT_NE(nullptr, process.get());
+    ASSERT_NE(nullptr, process.get());
 
     int code = 0;
     EXPECT_TRUE(getProcessExitCode(*process, code));
     EXPECT_EQ(code, WORKER_SUCCESS_CODE);
+#ifndef WIN32
+    EXPECT_EQ(getEnvVar("OSQUERY_WORKER").get_value_or(""), "stale-worker");
+    EXPECT_EQ(getEnvVar("OSQUERY_WATCHER_PID").get_value_or(""),
+              "stale-watcher");
+#endif
   }
 }
+
+#ifndef WIN32
+TEST_F(ProcessTests, test_launchWorker_missing_executable) {
+  const auto missing_path =
+      boost::filesystem::temp_directory_path() /
+      boost::filesystem::unique_path("osquery-missing-%%%%-%%%%-%%%%-%%%%");
+  char name[] = "missing-worker";
+  char* argv[] = {name, nullptr};
+  auto process = PlatformProcess::launchWorker(missing_path.string(), 1, argv);
+  if (process != nullptr) {
+    int code{0};
+    ASSERT_TRUE(getProcessExitCode(*process, code));
+    EXPECT_EQ(code, 127);
+  }
+}
+#endif
 
 } // namespace osquery
 
 int workerMain(int argc, char* argv[]) {
-  if (!osquery::compareArguments(argv,
-                                 argc,
-                                 osquery::kExpectedWorkerArgs,
-                                 osquery::kExpectedWorkerArgsCount)) {
+  if (argc != static_cast<int>(osquery::kWorkerArguments.size()) ||
+      !std::equal(osquery::kWorkerArguments.begin(),
+                  osquery::kWorkerArguments.end(),
+                  argv)) {
     return ERROR_COMPARE_ARGUMENT;
   }
 
@@ -297,6 +364,16 @@ int workerMain(int argc, char* argv[]) {
   }
 #else
   const auto parent_pid = getppid();
+  const auto worker_marker = osquery::getEnvVar("OSQUERY_WORKER");
+  const auto inherited = osquery::getEnvVar("OSQUERY_TEST_INHERITED");
+  if (worker_marker.get_value_or("") != "1" ||
+      inherited.get_value_or("") != "inherited") {
+    return ERROR_LAUNCHER_MISMATCH;
+  }
+  const auto launcher_pid = osquery::getEnvVar("OSQUERY_WATCHER_PID");
+  if (!launcher_pid || *launcher_pid != std::to_string(parent_pid)) {
+    return ERROR_LAUNCHER_MISMATCH;
+  }
   if (process->nativeHandle() != parent_pid) {
     return ERROR_LAUNCHER_MISMATCH;
   }
@@ -337,7 +414,7 @@ int extensionMain(int argc, char* argv[]) {
 int main(int argc, char* argv[]) {
   osquery::kProcessTestExecPath = argv[0];
   osquery::kExpectedExtensionArgs[0] = argv[0];
-  osquery::kExpectedWorkerArgs[0] = argv[0];
+  osquery::kWorkerArguments[0] = argv[0];
 
   if (auto val = osquery::getEnvVar("OSQUERY_WORKER")) {
     return workerMain(argc, argv);
