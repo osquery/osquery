@@ -26,7 +26,10 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #else
+#include <cerrno>
+#include <fcntl.h>
 #include <netdb.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #endif
@@ -35,6 +38,8 @@
 #include <osquery/logger/logger.h>
 
 #include <algorithm>
+#include <chrono>
+#include <limits>
 #include <iomanip>
 #include <string>
 
@@ -280,6 +285,101 @@ static void fillRow(Row& r, X509* cert, int dump_certificate, int timeout) {
   }
 }
 
+// SO_RCVTIMEO does not limit a blocking TCP connect on all platforms.
+#ifdef WIN32
+using CertificateSocket = SOCKET;
+#else
+using CertificateSocket = int;
+#endif
+
+static bool connectWithTimeout(CertificateSocket sock,
+                               const addrinfo& address,
+                               int timeout) {
+  if (timeout == 0) {
+    return connect(sock, address.ai_addr,
+                   static_cast<int>(address.ai_addrlen)) == 0;
+  }
+
+#ifdef WIN32
+  u_long nonblocking = 1;
+  if (ioctlsocket(sock, FIONBIO, &nonblocking) != 0) {
+    return false;
+  }
+#else
+  const auto flags = fcntl(sock, F_GETFL, 0);
+  if (flags == -1 || fcntl(sock, F_SETFL, flags | O_NONBLOCK) == -1) {
+    return false;
+  }
+#endif
+
+  if (connect(sock, address.ai_addr,
+              static_cast<int>(address.ai_addrlen)) != 0) {
+#ifdef WIN32
+    if (WSAGetLastError() != WSAEWOULDBLOCK) {
+      return false;
+    }
+
+    // Winsock reports failed connections through the exception set.
+    fd_set writable, failed;
+    FD_ZERO(&writable);
+    FD_ZERO(&failed);
+    FD_SET(sock, &writable);
+    FD_SET(sock, &failed);
+    timeval wait{timeout, 0};
+    if (select(0, nullptr, &writable, &failed, &wait) <= 0 ||
+        FD_ISSET(sock, &failed)) {
+      return false;
+    }
+
+    int error_length = sizeof(int);
+#else
+    if (errno != EINPROGRESS && errno != EINTR) {
+      return false;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(timeout);
+    pollfd descriptor{sock, POLLOUT, 0};
+    while (true) {
+      const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+          deadline - std::chrono::steady_clock::now());
+      if (remaining.count() <= 0) {
+        return false;
+      }
+      const auto max_wait = (std::numeric_limits<int>::max)();
+      const auto wait = remaining.count() > max_wait
+                            ? max_wait
+                            : static_cast<int>(remaining.count());
+      const auto ret = poll(&descriptor, 1, wait);
+      if (ret > 0) {
+        break;
+      }
+      if (ret < 0 && errno != EINTR) {
+        return false;
+      }
+    }
+
+    socklen_t error_length = sizeof(int);
+#endif
+
+    // Readiness alone does not establish that connect succeeded.
+    int error = 0;
+    if (getsockopt(sock, SOL_SOCKET, SO_ERROR,
+                   reinterpret_cast<char*>(&error), &error_length) != 0 ||
+        error != 0) {
+      return false;
+    }
+  }
+
+  // The OpenSSL handshake below still uses blocking I/O and SO_RCVTIMEO.
+#ifdef WIN32
+  nonblocking = 0;
+  return ioctlsocket(sock, FIONBIO, &nonblocking) == 0;
+#else
+  return fcntl(sock, F_SETFL, flags) == 0;
+#endif
+}
+
 Status getTLSCertificate(const std::string& hostname,
                          QueryData& results,
                          int dump_certificate,
@@ -351,21 +451,31 @@ Status getTLSCertificate(const std::string& hostname,
     current_addr = current_addr->ai_next;
   }
 
+  auto sock = socket(preferred_addr->ai_family,
+                     preferred_addr->ai_socktype,
+                     preferred_addr->ai_protocol);
 #ifdef WIN32
-  SOCKET sock = 0;
+  if (sock == INVALID_SOCKET) {
 #else
-  int sock = 0;
-#endif
-  sock = socket(preferred_addr->ai_family,
-                preferred_addr->ai_socktype,
-                preferred_addr->ai_protocol);
   if (sock < 0) {
+#endif
     return Status::failure("Unable to create socket");
   }
+  auto const sock_guard = scope_guard::create([sock]() {
+#ifdef WIN32
+    closesocket(sock);
+#else
+    close(sock);
+#endif
+  });
 
   if (timeout > 0) {
 #ifdef WIN32
-    DWORD tv = timeout * 1000;
+    const auto milliseconds = static_cast<unsigned long long>(timeout) * 1000;
+    const auto max_timeout = (std::numeric_limits<DWORD>::max)();
+    DWORD tv = milliseconds > max_timeout
+                   ? max_timeout
+                   : static_cast<DWORD>(milliseconds);
 #else
     struct timeval tv;
     tv.tv_sec = timeout;
@@ -377,17 +487,9 @@ Status getTLSCertificate(const std::string& hostname,
     }
   }
 
-  if (connect(sock, preferred_addr->ai_addr, (int)preferred_addr->ai_addrlen) <
-      0) {
+  if (!connectWithTimeout(sock, *preferred_addr, timeout)) {
     return Status::failure("Failed to establish TCP connection");
   }
-  auto const sock_guard = scope_guard::create([sock]() {
-#ifdef WIN32
-    closesocket(sock);
-#else
-    close(sock);
-#endif
-  });
 
   auto ssl = SSL_new(ctx.get());
   if (ssl == nullptr) {
