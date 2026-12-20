@@ -244,8 +244,12 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
 
   reg_handle_t hRegistryHandle(hkey, closeRegHandle);
 
-  const DWORD maxKeyLength = 255;
-  const DWORD maxValueName = 16383;
+  // A subkey name holds up to 255 characters and a value name up to 16383.
+  // RegEnumKeyExW and RegEnumValueW count the terminating null in the buffer
+  // size they are given, so a name of either maximum length needs one
+  // character more than the limit itself.
+  const DWORD maxKeyLength = 255 + 1;
+  const DWORD maxValueName = 16383 + 1;
   DWORD cSubKeys;
   DWORD cValues;
   DWORD cchMaxValueName;
@@ -369,8 +373,11 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
       /// REG_LINK is a Unicode string, which in Windows is wchar_t
       std::string regLinkStr;
       if (lpType == REG_LINK) {
-        regLinkStr =
-            wstringToString(reinterpret_cast<wchar_t*>(bpDataBuff.get()));
+        // RegGetValueW does not null terminate REG_LINK data
+        regLinkStr = wstringToString(
+            std::wstring(reinterpret_cast<wchar_t*>(bpDataBuff.get()),
+                         lpData / sizeof(wchar_t))
+                .c_str());
       }
 
       std::vector<char> regBinary;
@@ -390,10 +397,15 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
         r["data"] = data;
         break;
       case REG_DWORD:
-        r["data"] = std::to_string(*((int*)bpDataBuff.get()));
+        if (lpData >= sizeof(DWORD)) {
+          r["data"] = std::to_string(*((int*)bpDataBuff.get()));
+        }
         break;
       case REG_DWORD_BIG_ENDIAN:
-        r["data"] = std::to_string(_byteswap_ulong(*((int*)bpDataBuff.get())));
+        if (lpData >= sizeof(DWORD)) {
+          r["data"] =
+              std::to_string(_byteswap_ulong(*((int*)bpDataBuff.get())));
+        }
         break;
       case REG_EXPAND_SZ:
         r["data"] =
@@ -414,7 +426,9 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
         r["data"] = "(zero-length binary value)";
         break;
       case REG_QWORD:
-        r["data"] = std::to_string(*((unsigned long long*)bpDataBuff.get()));
+        if (lpData >= sizeof(ULONGLONG)) {
+          r["data"] = std::to_string(*((unsigned long long*)bpDataBuff.get()));
+        }
         break;
       case REG_SZ:
         r["data"] =

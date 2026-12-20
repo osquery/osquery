@@ -48,6 +48,7 @@ function(generateOsqueryUtils)
     base64.cpp
     chars.cpp
     only_movable.cpp
+    property_tree.cpp
     rot13.cpp
   )
 
@@ -85,8 +86,10 @@ function(generateOsqueryUtils)
     map_take.h
     mutex.h
     only_movable.h
+    property_tree.h
     rot13.h
     scope_guard.h
+    siphash.h
   )
 
   generateIncludeNamespace(osquery_utils "osquery/utils" "FILE_ONLY" ${public_header_files})
@@ -163,8 +166,10 @@ function(generateOsqueryUtilsUtilstestsTest)
     tests/base64.cpp
     tests/chars.cpp
     tests/map_take.cpp
+    tests/property_tree.cpp
     tests/rot13.cpp
     tests/scope_guard.cpp
+    tests/siphash.cpp
   )
 
   if(DEFINED PLATFORM_WINDOWS)

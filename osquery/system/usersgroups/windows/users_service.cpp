@@ -80,7 +80,9 @@ std::optional<std::vector<std::string>> getRoamingProfileSids() {
 
   reg_handle_t registry_handle(hkey, close_reg_handle);
 
-  const auto max_key_length = 255;
+  // RegEnumKeyW counts the terminating null in the buffer size it is given, so
+  // a subkey name of the maximum 255 characters needs one character more.
+  const auto max_key_length = 255 + 1;
   DWORD subkeys_count;
   DWORD max_name_length;
   DWORD ret_code;

@@ -14,6 +14,8 @@ libraries_without_commit = ["openssl"]
 
 # There are no CPE for these libraries
 libraries_without_cpe = [
+    "ebpfpub",
+    "linuxevents",
     "gflags",
     "glog",
     "librdkafka",
@@ -33,6 +35,8 @@ libraries_without_cpe = [
     "aws-crt-cpp",
     "aws-sdk-cpp",
     "s2n",
+    "re2",
+    "abseil-cpp",
 ]
 
 # These libraries will be ignored from the up to date version check

@@ -299,6 +299,7 @@ class Request {
 
  private:
   FRIEND_TEST(TLSTransportsTests, test_call);
+  FRIEND_TEST(TLSTransportsTests, test_connection_reuse);
   FRIEND_TEST(TLSTransportsTests, test_call_with_params);
   FRIEND_TEST(TLSTransportsTests, test_call_verify_peer);
   FRIEND_TEST(TLSTransportsTests, test_call_server_cert_pinning);
@@ -308,6 +309,7 @@ class Request {
   FRIEND_TEST(TLSTransportsTests, test_gzip_compression_disabled);
   FRIEND_TEST(TLSTransportsTests, test_gzip_with_params);
 
+  friend class TLSTransportsTests;
   friend class TestDistributedPlugin;
 };
 } // namespace osquery

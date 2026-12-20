@@ -27,6 +27,17 @@ function(generateOsqueryEvents)
       linux/socket_events.cpp
     )
 
+    if(OSQUERY_BUILD_BPF)
+      list(APPEND source_files
+        linux/bpf/bpferrorstate.cpp
+        linux/bpf/bpfeventpublisher.cpp
+        linux/bpf/filesystem.cpp
+        linux/bpf/processcontextfactory.cpp
+        linux/bpf/setrlimit.cpp
+        linux/bpf/systemstatetracker.cpp
+        linux/bpf/serializers.cpp
+      )
+    endif()
 
   elseif(DEFINED PLATFORM_MACOS)
     list(APPEND source_files
@@ -62,9 +73,10 @@ function(generateOsqueryEvents)
         windows/etw/etw_post_processing_pipeline.cpp
         windows/etw/etw_kernel_session.cpp
         windows/etw/etw_controller.cpp
+        windows/etw/etw_test_session_lock.cpp
         windows/etw/etw_publisher.cpp
       )
-    endif()	
+    endif()
   endif()
 
   add_osquery_library(osquery_events EXCLUDE_FROM_ALL
@@ -84,6 +96,7 @@ function(generateOsqueryEvents)
     osquery_utils_expected
     osquery_utils_system_time
     thirdparty_boost
+    thirdparty_googletest_headers
   )
 
   if(DEFINED PLATFORM_LINUX)
@@ -93,6 +106,11 @@ function(generateOsqueryEvents)
       thirdparty_util-linux
     )
 
+    if(OSQUERY_BUILD_BPF)
+      target_link_libraries(osquery_events PUBLIC
+        thirdparty_ebpfpub
+      )
+    endif()
 
   elseif(DEFINED PLATFORM_WINDOWS)
     target_link_libraries(osquery_events PUBLIC
@@ -127,6 +145,21 @@ function(generateOsqueryEvents)
       linux/udev.h
     )
 
+    if(OSQUERY_BUILD_BPF)
+      list(APPEND platform_public_header_files
+        linux/bpf/bpferrorstate.h
+        linux/bpf/bpfeventpublisher.h
+        linux/bpf/filesystem.h
+        linux/bpf/ifilesystem.h
+        linux/bpf/iprocesscontextfactory.h
+        linux/bpf/isystemstatetracker.h
+        linux/bpf/processcontextfactory.h
+        linux/bpf/setrlimit.h
+        linux/bpf/systemstatetracker.h
+        linux/bpf/serializers.h
+        linux/bpf/uniquedir.h
+      )
+    endif()
 
   elseif(DEFINED PLATFORM_MACOS)
     set(platform_public_header_files
@@ -162,30 +195,26 @@ function(generateOsqueryEvents)
         windows/etw/etw_kernel_session.h
         windows/etw/etw_data_event.h
         windows/etw/etw_controller.h
+        windows/etw/etw_test_session_lock.h
         windows/etw/etw_concurrent_queue.h
       )
-    endif()	
+    endif()
   endif()
 
   generateIncludeNamespace(osquery_events "osquery/events" "FULL_PATH" ${platform_public_header_files})
 
-
-  if(DEFINED PLATFORM_LINUX)
-    add_test(NAME osquery_events_tests_linuxtests-test COMMAND osquery_events_tests_linuxtests-test)
-  endif()
-
-  if(DEFINED PLATFORM_MACOS)
-    add_test(NAME osquery_events_tests_fseventstests-test COMMAND osquery_events_tests_fseventstests-test)
+  if(DEFINED PLATFORM_LINUX AND OSQUERY_BUILD_BPF)
+    add_test(NAME osquery_events_tests_bpftests-test COMMAND osquery_events_tests_bpftests-test)
   endif()
 
   if(DEFINED PLATFORM_WINDOWS)
-    add_test(NAME osquery_events_tests_usnjournalreadertests-test COMMAND osquery_events_tests_usnjournalreadertests-test)
     add_test(NAME osquery_tables_events_tests_powershelleventstests-test COMMAND osquery_tables_events_tests_powershelleventstests-test)
     add_test(NAME osquery_tables_events_tests_windowseventstests-test COMMAND osquery_tables_events_tests_windowseventstests-test)
 
     if(OSQUERY_BUILD_ETW)
-		add_test(NAME osquery_tables_events_tests_etwtests-test COMMAND osquery_tables_events_tests_etwtests-test)
-    endif()		
+      add_test(NAME osquery_tables_events_tests_etwtests-test COMMAND osquery_tables_events_tests_etwtests-test)
+      set_tests_properties(osquery_tables_events_tests_etwtests-test PROPERTIES COST 90)
+    endif()
   endif()
 endfunction()
 
@@ -224,7 +253,7 @@ function(generateOsqueryEventsEventsregistry)
 
   generateIncludeNamespace(osquery_events_eventsregistry "osquery/events" "FILE_ONLY" ${public_header_files})
 
-  add_test(NAME osquery_events_tests-test COMMAND osquery_events_tests-test)
+  add_test(NAME osquery_events_tests_mergedtests-test COMMAND osquery_events_tests_mergedtests-test)
 endfunction()
 
 osqueryEventsMain()
