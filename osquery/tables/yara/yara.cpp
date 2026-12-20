@@ -12,11 +12,14 @@
 
 #include <boost/algorithm/string.hpp>
 #include <boost/filesystem.hpp>
-#include <regex>
 #include <thread>
 
 #ifdef LINUX
 #include <malloc.h>
+#endif
+
+#ifdef WINDOWS
+#include <osquery/tables/system/windows/token_privileges.h>
 #endif
 
 #include <osquery/core/flags.h>
@@ -25,6 +28,7 @@
 #include <osquery/hashing/hashing.h>
 #include <osquery/logger/logger.h>
 #include <osquery/remote/uri.h>
+#include <osquery/remote/utility.h>
 #include <osquery/tables/yara/yara_utils.h>
 #include <osquery/utils/status/status.h>
 #include <osquery/worker/ipc/platform_table_container_ipc.h>
@@ -52,6 +56,12 @@ FLAG(uint32,
      "Time in ms to sleep after scan of each file (default 50) to reduce "
      "memory spikes");
 
+FLAG(bool,
+     yara_sigurl_authenticate,
+     false,
+     "Enable authentication in yara sigrule requests. Request will be "
+     "authenticated with the node key like other osquery TLS requests.");
+
 HIDDEN_FLAG(bool,
             enable_yara_string,
             false,
@@ -61,9 +71,7 @@ HIDDEN_FLAG(bool,
 namespace tables {
 
 using YaraRuleSet = std::set<std::string>;
-
 typedef enum { YC_NONE = 0, YC_GROUP, YC_FILE, YC_RULE, YC_URL } YaraRuleType;
-
 using YARAConfigParser = std::shared_ptr<YARAConfigParserPlugin>;
 
 using YaraScanContext = std::set<std::pair<YaraRuleType, std::string>>;
@@ -102,22 +110,39 @@ static YARAConfigParser getYaraParser(void) {
   return yaraParser;
 }
 
-bool isRuleUrlAllowed(std::set<std::string> signature_set, std::string url) {
-  Uri test_uri(url);
-  for (const auto& sig : signature_set) {
-    Uri sig_uri(sig);
+// Create an empty Row to be filled in by the YARA callback
+static Row makeYaraRow(YaraRuleType yr_type, const std::string& sigName) {
+  Row row;
 
-    // The uri scheme, host and path matches are case sensitive
-    if ((sig_uri.host() == test_uri.host()) &&
-        (sig_uri.scheme() == test_uri.scheme())) {
-      // Check the regex pattern for the allowed URL
-      const std::regex pat(sig_uri.path());
-      if (std::regex_match(test_uri.path(), pat)) {
-        return true;
-      }
-    }
+  row["count"] = INTEGER(0);
+  row["matches"] = SQL_TEXT("");
+  row["strings"] = SQL_TEXT("");
+  row["tags"] = SQL_TEXT("");
+  row["sig_group"] = SQL_TEXT("");
+  row["sigfile"] = SQL_TEXT("");
+  row["sigrule"] = SQL_TEXT("");
+
+#ifdef LINUX
+  row["pid_with_namespace"] = "0";
+#endif
+
+  switch (yr_type) {
+  case YC_GROUP:
+    row["sig_group"] = SQL_TEXT(sigName);
+    break;
+  case YC_FILE:
+    row["sigfile"] = SQL_TEXT(sigName);
+    break;
+  case YC_RULE:
+    row["sigrule"] = SQL_TEXT(sigName);
+    break;
+  case YC_URL:
+    row["sigurl"] = SQL_TEXT(sigName);
+    break;
+  case YC_NONE:
+    break;
   }
-  return false;
+  return row;
 }
 
 Status getRuleFromURL(const std::string& url, std::string& rule) {
@@ -133,18 +158,90 @@ Status getRuleFromURL(const std::string& url, std::string& rule) {
       return Status::failure("YARA signature url not allowed");
     }
 
-    http::Client client(TLSTransport().getInternalOptions());
-    http::Response response;
-    http::Request request(url);
+    // Do not let the HTTP client silently follow redirects here. With
+    // --tls_follow_redirects enabled (the default) a redirect could otherwise
+    // send the request to a host that is not on the signature URL allowlist,
+    // defeating isRuleUrlAllowed(). Instead we follow redirects manually below
+    // so every hop is re-validated against the allowlist.
+    auto options = TLSTransport().getInternalOptions();
+    options.follow_redirects(false);
+    http::Client client(options);
 
-    response = client.get(request);
-    // Check for the status code and update the rule string on success
-    // and result has been transmitted to the message body
-    if (response.status() == 200) {
-      rule = response.body();
-    } else {
-      VLOG(1) << "Can't fetch rules from url response code: "
-              << response.status();
+    std::string postBody;
+    if (FLAGS_yara_sigurl_authenticate) {
+      // If authentication is turned on, make a POST request with the node key
+      // in the JSON body.
+      JSON params;
+      params.addCopy("node_key", getNodeKey("tls"));
+      Status result = params.toString(postBody);
+      if (!result.ok()) {
+        return Status::failure("Failed to stringify JSON body: " +
+                               result.getMessage());
+      }
+    }
+
+    std::string current_url = url;
+    for (size_t redirects = 0;; ++redirects) {
+      http::Request request(current_url);
+      http::Response response;
+      if (FLAGS_yara_sigurl_authenticate) {
+        response = client.post(request, postBody, "application/json");
+      } else {
+        response = client.get(request);
+      }
+
+      auto status = response.status();
+      // On success the rule has been transmitted in the message body.
+      if (status == 200) {
+        rule = response.body();
+        break;
+      }
+
+      // Follow a redirect only after re-validating its target against the
+      // allowlist, so the allowlist cannot be bypassed via a redirect.
+      if (status == 301 || status == 302 || status == 303 || status == 307 ||
+          status == 308) {
+        if (redirects >= 10) {
+          return Status::failure("YARA signature url exceeded max redirects");
+        }
+        std::string location = response.headers()["Location"];
+        if (location.empty()) {
+          return Status::failure(
+              "YARA signature url redirect missing Location header");
+        }
+        // Resolve a relative redirect against the current request URL.
+        if (location[0] == '/') {
+          Uri base(current_url);
+          std::string resolved = base.scheme() + "://" + base.host();
+          if (base.port() != 0) {
+            resolved += ":" + std::to_string(base.port());
+          }
+          resolved += location;
+          location = resolved;
+        }
+        // Automatic redirects are disabled for this client, so the HTTP
+        // client's HTTPS-downgrade guard does not apply here. Never follow a
+        // redirect off of HTTPS, even to an allowlisted URL: the next request
+        // could carry the node key in cleartext.
+        if (Uri(current_url).scheme() == "https" &&
+            Uri(location).scheme() != "https") {
+          VLOG(1) << "YARA signature url redirect to " << location
+                  << " refused: it leaves HTTPS";
+          return Status::failure(
+              "YARA signature url redirect refused: refusing to leave HTTPS");
+        }
+        if (!isRuleUrlAllowed(signature_set, location)) {
+          VLOG(1) << "YARA signature url redirect to " << location
+                  << " not allowed";
+          return Status::failure(
+              "YARA signature url redirect target not allowed");
+        }
+        current_url = location;
+        continue;
+      }
+
+      VLOG(1) << "Can't fetch rules from url response code: " << status;
+      break;
     }
   } catch (const std::exception& e) {
     return Status::failure(e.what());
@@ -153,49 +250,40 @@ Status getRuleFromURL(const std::string& url, std::string& rule) {
   return Status::success();
 }
 
-void doYARAScan(YR_RULES* rules,
-                const std::string& path,
-                QueryData& results,
-                YaraRuleType yr_type,
-                const std::string& sigfile) {
-  Row row;
-
-  // These are default values, to be updated in YARACallback.
-  row["count"] = INTEGER(0);
-  row["matches"] = SQL_TEXT("");
-  row["strings"] = SQL_TEXT("");
-  row["tags"] = SQL_TEXT("");
-  row["sig_group"] = SQL_TEXT("");
-  row["sigfile"] = SQL_TEXT("");
-  row["sigrule"] = SQL_TEXT("");
-  // This is a default value to be set by namespace handler as appropriate
-  row["pid_with_namespace"] = "0";
+// Scan file by path
+void doYARAScanPath(YR_RULES* rules,
+                    const std::string& path,
+                    QueryData& results,
+                    YaraRuleType yr_type,
+                    const std::string& sigfile) {
+  Row row = makeYaraRow(yr_type, sigfile);
 
   // This could use target_path instead to be consistent with yara_events.
   row["path"] = path;
 
-  switch (yr_type) {
-  case YC_GROUP:
-    row["sig_group"] = SQL_TEXT(sigfile);
-    break;
-  case YC_FILE:
-    row["sigfile"] = SQL_TEXT(sigfile);
-    break;
-  case YC_RULE:
-    row["sigrule"] = SQL_TEXT(sigfile);
-    break;
-  case YC_URL:
-    row["sigurl"] = SQL_TEXT(sigfile);
-    break;
-  case YC_NONE:
-    break;
-  }
-
   // Perform the scan, using the static YARA subscriber callback.
-  int result = yr_rules_scan_file(
-      rules, path.c_str(), SCAN_FLAGS_FAST_MODE, YARACallback, (void*)&row, 0);
+  int result = yaraScanFile(rules, path, (void*)&row);
   if (result == ERROR_SUCCESS) {
     results.push_back(std::move(row));
+  }
+}
+
+// Scan process memory by pid
+void doYARAScanPid(YR_RULES* rules,
+                   int pid,
+                   QueryData& results,
+                   YaraRuleType yr_type,
+                   const std::string& sigfile) {
+  Row row = makeYaraRow(yr_type, sigfile);
+  row["pid"] = std::to_string(pid);
+
+  // Perform the scan, using the static YARA subscriber callback.
+  int result = yr_rules_scan_proc(
+      rules, pid, SCAN_FLAGS_FAST_MODE, YARACallback, (void*)&row, 0);
+  if (result == ERROR_SUCCESS) {
+    results.push_back(std::move(row));
+  } else {
+    VLOG(1) << "YARA process scan failed with error code: " << result;
   }
 }
 
@@ -282,67 +370,110 @@ Status getYaraRules(YARAConfigParser parser,
   return Status::success();
 }
 
-QueryData genYaraImpl(QueryContext& context, Logger& logger) {
-  QueryData results;
+class YaraState {
+ public:
   YaraScanContext scanContext;
+  YARAConfigParser yaraParser;
+  Status initStatus;
+  Logger& logger;
 
-  // Initialize yara library
-  auto init_status = yaraInitialize();
-  if (!init_status.ok()) {
-    logger.log(google::GLOG_WARNING, init_status.toString());
-    return results;
-  }
+  YaraState(QueryContext& context, Logger& logger) : logger(logger) {
+    initStatus = yaraInitialize();
+    if (!initStatus.ok()) {
+      return;
+    }
 
-  auto yaraParser = getYaraParser();
-  if (isNull(yaraParser)) {
-    return results;
-  }
+    yaraParser = getYaraParser();
+    if (isNull(yaraParser)) {
+      initStatus = Status::failure("YARA config parser plugin not found");
+      return;
+    }
+    // The query must specify one of sig_groups, sigfile, or sigrule
+    // for scan. The signature rules are compiled and added to the
+    // scan context.
+    if (context.hasConstraint("sig_group", EQUALS)) {
+      auto groups = context.constraints["sig_group"].getAll(EQUALS);
+      for (const auto& group : groups) {
+        scanContext.insert(std::make_pair(YC_GROUP, group));
+      }
+    }
 
-  // The query must specify one of sig_groups, sigfile, or sigrule
-  // for scan. The signature rules are compiled and added to the
-  // scan context.
-  if (context.hasConstraint("sig_group", EQUALS)) {
-    auto groups = context.constraints["sig_group"].getAll(EQUALS);
-    for (const auto& group : groups) {
-      scanContext.insert(std::make_pair(YC_GROUP, group));
+    // Compile signature file if query has sigfile constraint and
+    // add them to the scan context
+    if (context.hasConstraint("sigfile", EQUALS)) {
+      auto sigfiles = context.constraints["sigfile"].getAll(EQUALS);
+      auto status = getYaraRules(yaraParser, sigfiles, YC_FILE, scanContext);
+      if (!status.ok()) {
+        initStatus = Status::failure("YARA config parser plugin not found");
+        return;
+      }
+    }
+
+    // Compile signature string if query has sigrule constraint and
+    // add them to the scan context
+    if (context.hasConstraint("sigrule", EQUALS)) {
+      auto sigrules = context.constraints["sigrule"].getAll(EQUALS);
+      auto status = getYaraRules(yaraParser, sigrules, YC_RULE, scanContext);
+      if (!status.ok()) {
+        initStatus = Status::failure("YARA config parser plugin not found");
+        return;
+      }
+    }
+
+    if (context.hasConstraint("sigurl", EQUALS)) {
+      auto sigurls = context.constraints["sigurl"].getAll(EQUALS);
+      auto status = getYaraRules(yaraParser, sigurls, YC_URL, scanContext);
+      if (!status.ok()) {
+        initStatus = Status::failure("YARA config parser plugin not found");
+        return;
+      }
+    }
+
+    // scan context is empty. One of sig_group, sigfile, or sigrule
+    // must be specified with the query
+    if (scanContext.empty()) {
+      initStatus = Status::failure(
+          "Query must specify sig_group, sigfile, sigrule, or sigurl for scan");
+      return;
     }
   }
 
-  // Compile signature file if query has sigfile constraint and
-  // add them to the scan context
-  if (context.hasConstraint("sigfile", EQUALS)) {
-    auto sigfiles = context.constraints["sigfile"].getAll(EQUALS);
-    auto status = getYaraRules(yaraParser, sigfiles, YC_FILE, scanContext);
-    if (!status.ok()) {
-      logger.log(google::GLOG_WARNING, status.toString());
-      return results;
+  ~YaraState() {
+    // Rule string is hashed before adding to the cache. There are
+    // possibilities of collision when arbitrary queries are executed
+    // with distributed API. Clear the hash string from the cache
+    // Also cleanup the cache block if rules are downloaded from url
+    auto& rules = yaraParser->rules();
+    for (const auto& sign : scanContext) {
+      if (sign.first == YC_RULE || sign.first == YC_URL) {
+        auto hash = hashStr(sign.second, sign.first);
+        auto it = rules.find(hash);
+        if (it != rules.end()) {
+          rules.erase(hash);
+        }
+      }
     }
-  }
 
-  // Compile signature string if query has sigrule constraint and
-  // add them to the scan context
-  if (context.hasConstraint("sigrule", EQUALS)) {
-    auto sigrules = context.constraints["sigrule"].getAll(EQUALS);
-    auto status = getYaraRules(yaraParser, sigrules, YC_RULE, scanContext);
-    if (!status.ok()) {
-      logger.log(google::GLOG_WARNING, status.toString());
-      return results;
+    // Clean-up after finish scanning; If yr_initialize is called
+    // more than once it will decrease the reference counter and return
+    auto fini_status = yaraFinalize();
+    if (!fini_status.ok()) {
+      logger.log(google::GLOG_WARNING, fini_status.toString());
     }
-  }
 
-  if (context.hasConstraint("sigurl", EQUALS)) {
-    auto sigurls = context.constraints["sigurl"].getAll(EQUALS);
-    auto status = getYaraRules(yaraParser, sigurls, YC_URL, scanContext);
-    if (!status.ok()) {
-      logger.log(google::GLOG_WARNING, status.toString());
-      return results;
-    }
+#ifdef OSQUERY_LINUX
+    // Attempt to release some unused memory kept by malloc internal caching
+    releaseRetainedMemory();
+#endif
   }
+};
 
-  // scan context is empty. One of sig_group, sigfile, or sigrule
-  // must be specified with the query
-  if (scanContext.empty()) {
-    VLOG(1) << "Query must specify sig_group, sigfile, or sigrule for scan";
+QueryData genYaraFileScanImpl(QueryContext& context, Logger& logger) {
+  QueryData results;
+  YaraState state(context, logger);
+
+  if (!state.initStatus.ok()) {
+    state.logger.log(google::GLOG_ERROR, state.initStatus.toString());
     return results;
   }
 
@@ -374,17 +505,19 @@ QueryData genYaraImpl(QueryContext& context, Logger& logger) {
       }));
 
   // Scan every path pair with the yara rules
-  auto& rules = yaraParser->rules();
+  auto& rules = state.yaraParser->rules();
+
+  // Scan files
   for (const auto& path : paths) {
-    for (const auto& sign : scanContext) {
+    for (const auto& sign : state.scanContext) {
       auto hash = hashStr(sign.second, sign.first);
       auto rules_it = rules.find(hash);
       if (rules_it != rules.end()) {
-        doYARAScan(rules_it->second.get(),
-                   path.c_str(),
-                   results,
-                   sign.first,
-                   sign.second);
+        doYARAScanPath(rules_it->second.get(),
+                       path.c_str(),
+                       results,
+                       sign.first,
+                       sign.second);
 
         // sleep between each file to help smooth out malloc spikes
         std::this_thread::sleep_for(
@@ -393,41 +526,68 @@ QueryData genYaraImpl(QueryContext& context, Logger& logger) {
     }
   }
 
-  // Rule string is hashed before adding to the cache. There are
-  // possibilities of collision when arbitrary queries are executed
-  // with distributed API. Clear the hash string from the cache
-  // Also cleanup the cache block if rules are downloaded from url
-  for (const auto& sign : scanContext) {
-    if (sign.first == YC_RULE || sign.first == YC_URL) {
-      auto hash = hashStr(sign.second, sign.first);
-      auto it = rules.find(hash);
-      if (it != rules.end()) {
-        rules.erase(hash);
-      }
-    }
-  }
-
-  // Clean-up after finish scanning; If yr_initialize is called
-  // more than once it will decrease the reference counter and return
-  auto fini_status = yaraFinalize();
-  if (!fini_status.ok()) {
-    logger.log(google::GLOG_WARNING, fini_status.toString());
-  }
-
-#ifdef OSQUERY_LINUX
-  // Attempt to release some unused memory kept by malloc internal caching
-  releaseRetainedMemory();
-#endif
-
   return results;
 }
 
-QueryData genYara(QueryContext& context) {
+QueryData genYaraProcessScanImpl(QueryContext& context, Logger& logger) {
+  QueryData results;
+  YaraState state(context, logger);
+
+  if (!state.initStatus.ok()) {
+    logger.log(google::GLOG_ERROR, state.initStatus.toString());
+    return results;
+  }
+
+  // Get all pids specified
+  auto pids = context.constraints["pid"].getAll<int>(EQUALS);
+
+  // Scan process memory if pid or pids are specified
+  if (!pids.empty()) {
+#ifdef WINDOWS
+    // Enabling debug token privilege is required for scanning processes that
+    // are not owned by the current user.
+    // It looks like yara internally enables SeDebugPrivilege, but it does not
+    // reset it when the scan is done.  This guard and will ensure that the
+    // privilege is reset to its original state after the scan is done.
+    SeDebugPrivilegeGuard debug_priv_guard;
+#endif
+    // Scan every path pair with the yara rules
+    auto& rules = state.yaraParser->rules();
+
+    // Scan processes
+    for (const auto& pid : pids) {
+      for (const auto& sign : state.scanContext) {
+        auto hash = hashStr(sign.second, sign.first);
+        auto rules_it = rules.find(hash);
+        if (rules_it != rules.end()) {
+          doYARAScanPid(
+              rules_it->second.get(), pid, results, sign.first, sign.second);
+
+          // sleep between each file to help smooth out malloc spikes
+          std::this_thread::sleep_for(
+              std::chrono::milliseconds(FLAGS_yara_delay));
+        }
+      }
+    }
+  }
+  return results;
+}
+
+QueryData genYaraFileScan(QueryContext& context) {
   if (hasNamespaceConstraint(context)) {
-    return generateInNamespace(context, "yara", genYaraImpl);
+    return generateInNamespace(context, "yara", genYaraFileScanImpl);
   } else {
     GLOGLogger logger;
-    return genYaraImpl(context, logger);
+    return genYaraFileScanImpl(context, logger);
+  }
+}
+
+QueryData genYaraProcessScan(QueryContext& context) {
+  if (hasNamespaceConstraint(context)) {
+    return generateInNamespace(context, "yara", genYaraProcessScanImpl);
+  } else {
+    GLOGLogger logger;
+    return genYaraProcessScanImpl(context, logger);
   }
 }
 

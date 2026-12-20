@@ -7,6 +7,11 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <osquery/utils/system/system.h>
+
+#include <algorithm>
+
+#include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <gtest/gtest.h>
 
@@ -16,6 +21,7 @@
 #include <osquery/sql/sql.h>
 #include <osquery/tables/system/windows/registry.h>
 #include <osquery/tests/test_util.h>
+#include <osquery/utils/scope_guard.h>
 
 namespace osquery {
 namespace tables {
@@ -203,6 +209,8 @@ TEST_F(RegistryTablesTest, test_get_username_from_key) {
 
   status = getUsernameFromKey("HKEY_USERS\\S-1-5-19\\Some\\Key", username);
   EXPECT_TRUE(status.ok());
+  status = getUsernameFromKey("hkey_users\\S-1-5-19\\Some\\Key", username);
+  EXPECT_TRUE(status.ok());
   for (const auto& key : badKeys) {
     status = getUsernameFromKey(key, username);
     EXPECT_FALSE(status.ok());
@@ -260,6 +268,129 @@ TEST_F(RegistryTablesTest, test_populate_subkeys_invalid_middle_key) {
       std::any_of(keys.begin(), keys.end(), [&](const std::string& key) {
         return boost::starts_with(key, validKey2);
       }));
+}
+
+TEST_F(RegistryTablesTest, test_registry_name_and_path_are_case_insensitive) {
+  // Only the value name is lowercased; the hive is resolved separately.
+  const std::string kCurrentVersionKey =
+      "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion";
+
+  SQL baseline("select * from registry where key = \"" + kCurrentVersionKey +
+               "\"");
+  ASSERT_FALSE(baseline.rows().empty());
+
+  const auto entry = std::find_if(
+      baseline.rows().begin(), baseline.rows().end(), [](const auto& row) {
+        const auto& name = row.at("name");
+        return !name.empty() && boost::to_lower_copy(name) != name;
+      });
+  ASSERT_NE(entry, baseline.rows().end());
+  const auto loweredName = boost::to_lower_copy(entry->at("name"));
+  // A subkey and a value may share a name, and then also a path, so pin the
+  // row by type as well.
+  const auto typeClause = " and type = \"" + entry->at("type") + "\"";
+
+  SQL nameResults("select * from registry where key = \"" + kCurrentVersionKey +
+                  "\" and name = \"" + loweredName + "\"" + typeClause);
+  ASSERT_EQ(nameResults.rows().size(), std::size_t{1});
+  EXPECT_EQ(nameResults.rows()[0].at("name"), entry->at("name"));
+
+  SQL pathResults("select * from registry where path = \"" +
+                  kCurrentVersionKey + kRegSep + loweredName + "\"" +
+                  typeClause);
+  ASSERT_EQ(pathResults.rows().size(), std::size_t{1});
+  EXPECT_EQ(pathResults.rows()[0].at("path"), entry->at("path"));
+}
+
+TEST_F(RegistryTablesTest, test_registry_maximum_length_names) {
+  // The registry accepts a subkey name of 255 characters and a value name of
+  // 16383, so the enumeration has to report both rather than stop on them.
+  const std::wstring test_subkey = L"Software\\osquery_registry_name_length";
+  const std::string test_key =
+      "HKEY_CURRENT_USER\\Software\\osquery_registry_name_length";
+  const std::string max_subkey_name(255, 'a');
+  const std::string max_value_name(16383, 'b');
+
+  RegDeleteTreeW(HKEY_CURRENT_USER, test_subkey.c_str());
+
+  HKEY key_handle = nullptr;
+  ASSERT_EQ(RegCreateKeyExW(HKEY_CURRENT_USER,
+                            test_subkey.c_str(),
+                            0,
+                            nullptr,
+                            0,
+                            KEY_READ | KEY_WRITE,
+                            nullptr,
+                            &key_handle,
+                            nullptr),
+            ERROR_SUCCESS);
+  auto const key_manager = scope_guard::create([&key_handle, &test_subkey]() {
+    RegCloseKey(key_handle);
+    RegDeleteTreeW(HKEY_CURRENT_USER, test_subkey.c_str());
+  });
+
+  const std::wstring value_data = L"data";
+  const auto value_data_size =
+      static_cast<DWORD>((value_data.size() + 1) * sizeof(wchar_t));
+  const auto set_value = [&](const std::wstring& name) {
+    return RegSetValueExW(key_handle,
+                          name.c_str(),
+                          0,
+                          REG_SZ,
+                          reinterpret_cast<const BYTE*>(value_data.c_str()),
+                          value_data_size);
+  };
+
+  ASSERT_EQ(set_value(L"short_value"), ERROR_SUCCESS);
+  ASSERT_EQ(set_value(std::wstring(max_value_name.size(), L'b')),
+            ERROR_SUCCESS);
+
+  HKEY subkey_handle = nullptr;
+  ASSERT_EQ(RegCreateKeyExW(key_handle,
+                            std::wstring(max_subkey_name.size(), L'a').c_str(),
+                            0,
+                            nullptr,
+                            0,
+                            KEY_READ,
+                            nullptr,
+                            &subkey_handle,
+                            nullptr),
+            ERROR_SUCCESS);
+  RegCloseKey(subkey_handle);
+
+  QueryData results;
+  const auto status = queryKey(test_key, results);
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+
+  const auto count_rows = [&results](const std::string& name,
+                                     const std::string& type) {
+    return std::count_if(results.begin(), results.end(), [&](const Row& row) {
+      return row.at("name") == name && row.at("type") == type;
+    });
+  };
+
+  EXPECT_EQ(count_rows(max_subkey_name, "subkey"), 1);
+  EXPECT_EQ(count_rows(max_value_name, "REG_SZ"), 1);
+  // The subkey enumeration runs first, so a name it stops on takes the values
+  // with it.
+  EXPECT_EQ(count_rows("short_value", "REG_SZ"), 1);
+}
+
+TEST_F(RegistryTablesTest, test_registry_hive_is_case_insensitive) {
+  // The hive has its own lookup, so it needs its own coverage.
+  QueryData canonical;
+  auto ret = queryKey(kTestKey, canonical);
+  ASSERT_TRUE(ret.ok());
+  ASSERT_FALSE(canonical.empty());
+
+  QueryData lowercasedHive;
+  ret = queryKey("hkey_local_machine" + kRegSep + "SOFTWARE", lowercasedHive);
+  ASSERT_TRUE(ret.ok());
+  EXPECT_EQ(lowercasedHive.size(), canonical.size());
+
+  SQL results("select * from registry where key = \"hkey_local_machine" +
+              kRegSep + "SOFTWARE\"");
+  EXPECT_FALSE(results.rows().empty());
 }
 } // namespace tables
 } // namespace osquery

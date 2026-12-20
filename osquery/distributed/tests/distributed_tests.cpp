@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <algorithm>
 #include <iostream>
 
 #include <gmock/gmock.h>
@@ -30,6 +31,7 @@ namespace osquery {
 
 DECLARE_string(distributed_tls_read_endpoint);
 DECLARE_string(distributed_tls_write_endpoint);
+DECLARE_uint64(distributed_results_max_bytes);
 
 class DistributedTests : public testing::Test {
  protected:
@@ -158,9 +160,9 @@ TEST_F(DistributedTests, test_deserialize_distributed_query_result) {
   doc.addRef("foo", "bar", row_obj);
 
   auto results_arr = doc.getArray();
-  doc.push(row_obj, results_arr);
-  doc.add("request", request_obj);
-  doc.add("results", results_arr);
+  doc.pushCopy(row_obj, results_arr);
+  doc.addCopy("request", request_obj);
+  doc.addCopy("results", results_arr);
 
   DistributedQueryResult r;
   auto s = deserializeDistributedQueryResult(doc.doc(), r);
@@ -256,6 +258,102 @@ TEST_F(DistributedTests, test_check_and_set_as_running) {
       getDatabaseValue(kDistributedRunningQueries, denylistedQueryKey, ts3);
   ASSERT_FALSE(status.ok()); // NotFound
   ASSERT_TRUE(ts3.empty());
+}
+
+namespace {
+
+/// A distributed plugin whose writes always fail.
+class FailingWriteDistributedPlugin : public DistributedPlugin {
+ public:
+  Status getQueries(std::string& json) override {
+    json = "{}";
+    return Status::success();
+  }
+
+  Status writeResults(const std::string& json) override {
+    return Status::failure("write failed");
+  }
+};
+
+/// Make the distributed plugin whose writes always fail the active one.
+Status activateFailingWritePlugin() {
+  auto& rf = RegistryFactory::get();
+  if (!rf.exists("distributed", "failing_write")) {
+    rf.registry("distributed")
+        ->add("failing_write",
+              std::make_shared<FailingWriteDistributedPlugin>());
+  }
+  return rf.setActive("distributed", "failing_write");
+}
+
+DistributedQueryResult makeResult(const std::string& id,
+                                  const std::string& value = "") {
+  DistributedQueryRequest request;
+  request.id = id;
+  request.query = "SELECT 1";
+  return DistributedQueryResult(
+      request,
+      {{{"value", value.empty() ? std::string(100, 'x') : value}}},
+      {"value"},
+      Status(),
+      "");
+}
+
+} // namespace
+
+// Results that fail to write are kept for the next flush, unless they have
+// grown beyond distributed_results_max_bytes.
+TEST_F(DistributedTests, test_failed_results_kept_up_to_max_bytes) {
+  ASSERT_TRUE(activateFailingWritePlugin().ok());
+  const auto max_bytes = FLAGS_distributed_results_max_bytes;
+
+  auto dist = Distributed();
+  dist.addResult(makeResult("q1"));
+  dist.addResult(makeResult("q2"));
+
+  // Under the limit, the results are kept to retry.
+  FLAGS_distributed_results_max_bytes = 1024 * 1024;
+  EXPECT_FALSE(dist.flushCompleted().ok());
+  EXPECT_EQ(dist.results_.size(), 2U);
+
+  // A new result is retried along with the kept ones.
+  dist.addResult(makeResult("q3"));
+  EXPECT_FALSE(dist.flushCompleted().ok());
+  EXPECT_EQ(dist.results_.size(), 3U);
+
+  // Over the limit, they are dropped.
+  FLAGS_distributed_results_max_bytes = 100;
+  EXPECT_FALSE(dist.flushCompleted().ok());
+  EXPECT_EQ(dist.results_.size(), 0U);
+
+  // With no limit, they are always kept.
+  dist.addResult(makeResult("q4"));
+  FLAGS_distributed_results_max_bytes = 0;
+  EXPECT_FALSE(dist.flushCompleted().ok());
+  EXPECT_EQ(dist.results_.size(), 1U);
+
+  // The plugin is left active: re-activating the tls plugin would try to
+  // enroll. Tests that use a distributed plugin activate it themselves.
+  FLAGS_distributed_results_max_bytes = max_bytes;
+}
+
+// A server may reissue a query ID while writes keep failing. Only the latest
+// result for an ID is written, so it replaces the kept one; otherwise kept
+// results would grow without the serialized size ever reaching the limit.
+TEST_F(DistributedTests, test_failed_results_replaced_by_same_id) {
+  ASSERT_TRUE(activateFailingWritePlugin().ok());
+
+  auto dist = Distributed();
+  dist.addResult(makeResult("q1"));
+  for (size_t i = 0; i < 10; ++i) {
+    dist.addResult(makeResult("q2", "run " + std::to_string(i)));
+    EXPECT_FALSE(dist.flushCompleted().ok());
+  }
+
+  ASSERT_EQ(dist.results_.size(), 2U);
+  EXPECT_EQ(dist.results_[0].request.id, "q1");
+  EXPECT_EQ(dist.results_[1].request.id, "q2");
+  EXPECT_EQ(dist.results_[1].results[0].at("value"), "run 9");
 }
 
 class DistributedMock : public Distributed {
@@ -434,5 +532,61 @@ TEST_F(DistributedTests, test_accept_work_with_discovery_all_fail) {
   // thus they won't be executed.
   const auto queries = dist.getPendingQueries();
   ASSERT_EQ(queries.size(), 0);
+}
+
+// Tests https://github.com/osquery/osquery/issues/9432.
+TEST_F(DistributedTests, test_accept_work_with_discovery_error) {
+  auto dist = Distributed();
+
+  const std::string work = R"json(
+{
+  "queries": {
+    "plain": "SELECT * FROM osquery_info;",
+    "guarded": "SELECT 1;",
+    "passing": "SELECT * FROM time;"
+  },
+  "discovery": {
+    "guarded": "SELECT 1 FROM does_not_exist;",
+    "orphan": "SELECT 1 FROM does_not_exist;",
+    "passing": "SELECT 1;"
+  },
+  "accelerate": 60
+}
+)json";
+  deleteDatabaseValue(kPersistentSettings,
+                      "distributed_accelerate_checkins_expire");
+
+  // A failing discovery query does not fail the whole batch.
+  auto s = dist.acceptWork(work);
+  ASSERT_TRUE(s.ok()) << s.getMessage();
+
+  // Queries without a discovery query, or whose discovery query returned
+  // results, are still stored.
+  auto queries = dist.getPendingQueries();
+  std::sort(queries.begin(), queries.end());
+  ASSERT_EQ(queries, (std::vector<std::string>{"passing", "plain"}));
+
+  // The query guarded by the failing discovery query is reported as failed,
+  // with its error. A failing discovery query with no matching query
+  // reports nothing.
+  ASSERT_EQ(dist.results_.size(), 1U);
+  const auto& result = dist.results_[0];
+  EXPECT_EQ(result.request.id, "guarded");
+  EXPECT_EQ(result.request.query, "SELECT 1;");
+  EXPECT_FALSE(result.status.ok());
+  EXPECT_TRUE(result.results.empty());
+  EXPECT_NE(
+      result.message.find("distributed discovery query failed to execute: "),
+      std::string::npos)
+      << result.message;
+  EXPECT_NE(result.message.find("does_not_exist"), std::string::npos)
+      << result.message;
+
+  // The rest of the batch, accelerate included, is still processed.
+  std::string expire;
+  s = getDatabaseValue(
+      kPersistentSettings, "distributed_accelerate_checkins_expire", expire);
+  ASSERT_TRUE(s.ok()) << s.getMessage();
+  EXPECT_FALSE(expire.empty());
 }
 } // namespace osquery

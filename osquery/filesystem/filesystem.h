@@ -49,42 +49,45 @@ void initializeFilesystemAPILocale();
  * @brief Read a file from disk.
  *
  * @param path the path of the file that you would like to read.
- * @param size Number of bytes to read from file.
- * @param content a reference to a string which will be populated with the
- * contents of the path indicated by the path parameter.
- * @param dry_run do not actually read the file content.
- * @param preserve_time Attempt to preserve file mtime and atime.
- * @param blocking Request a blocking read.
- * @param log emit log messages using default logger for read size errors.
- *
+ * @param content the file contents.
+ * @param shouldLog emit log messages using default logger for read size errors.
  * @return an instance of Status, indicating success or failure.
+ *
+ * This function reads a regular file from disk in a non-blocking manner.
+ * Note that:
+ * 1. Only regular files are read: a FIFO, socket, device or directory at the
+ *    path, or reached through a symlink, is refused (PF_REGULAR_ONLY).
+ *    Tables read paths that other users can write, where such a file would
+ *    block the open, drain another process's pipe or run a device driver's
+ *    open as osquery's user
+ * 2. In every case the amount of bytes read are limited by the read_max flag
+ * 3. If the file has a size, it will read up to that size,
+ *    determined at the start, even if the file is then written to
+ * 4. If the file has no size (as /proc and /sys files report),
+ *    it will stop reading when encountering the EOF,
+ *    or if the data is not immediately available
  */
 Status readFile(const boost::filesystem::path& path,
                 std::string& content,
-                size_t size = 0,
-                bool dry_run = false,
-                bool blocking = false,
-                bool log = true);
+                bool shouldLog = true);
 
 /**
- * @brief Return the status of an attempted file read.
+ * @brief Read a file from disk in chunks, returning each of the to a user
+ * provided callback
  *
  * @param path the path of the file that you would like to read.
- * @param blocking Request a blocking read.
+ * @param predicate the callback to be called when a chunk is successfully read.
+ * @param shouldLog emit log messages using default logger for read size errors.
+ * @return an instance of Status, indicating success or failure.
  *
- * @return success iff the file would have been read. On success the status
- * message is the complete/absolute path.
+ * Functionally behaves the same as the readFile without callback,
+ * the only difference is that files are always read in chunks.
+ * The amount of data returned in the callback each time,
+ * is not guaranteed to be always the same.
  */
-Status readFile(const boost::filesystem::path& path, bool blocking = false);
-
-/// Internal representation for predicate-based chunk reading.
 Status readFile(const boost::filesystem::path& path,
-                size_t size,
-                size_t block_size,
-                bool dry_run,
-                std::function<void(std::string& buffer, size_t size)> predicate,
-                bool blocking = false,
-                bool log = true);
+                std::function<void(std::string_view)> predicate,
+                bool shouldLog = true);
 
 /**
  * @brief Write text to disk.
@@ -149,12 +152,13 @@ Status listFilesInDirectory(const boost::filesystem::path& path,
                             bool recursive = false);
 
 /**
- * @brief List all of the directories in a specific directory, non-recursively.
+ * @brief List all of the directories in a specific directory.
  *
  * @param path the path which you would like to list
  * @param results a non-const reference to a vector which will be populated
  * with the directory listing of the path param, assuming that all operations
- * completed successfully.
+ * completed successfully. Directories are returned without trailing directory
+ * separators.
  * @param recursive should the listing descend recursively into the directory.
  *
  * @return an instance of Status, indicating success or failure.
@@ -262,12 +266,15 @@ std::set<boost::filesystem::path> getHomeDirectories();
  * @param dir the directory to check `/tmp` mode.
  * @param path a path to a file to check.
  * @param executable true if the file must also be executable.
+ * @param failure_reason if not null and the check fails, receives a
+ * description of the specific check that failed, for user-facing messages.
  *
  * @return true if the file is 'safe' else false.
  */
 bool safePermissions(const boost::filesystem::path& dir,
                      const boost::filesystem::path& path,
-                     bool executable = false);
+                     bool executable = false,
+                     std::string* failure_reason = nullptr);
 
 /**
  * @brief osquery may use local storage in a user-protected "home".

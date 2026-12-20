@@ -18,6 +18,7 @@
 #include <osquery/database/database.h>
 #include <osquery/logger/logger.h>
 #include <osquery/registry/registry.h>
+#include <osquery/utils/conversions/tryto.h>
 #include <osquery/utils/info/version.h>
 #include <osquery/utils/json/json.h>
 #include <osquery/utils/system/time.h>
@@ -29,6 +30,18 @@ FLAG(uint64,
      buffered_log_max,
      1000000,
      "Maximum number of logs in buffered output plugins (0 = unlimited)");
+
+FLAG(uint64,
+     buffered_log_max_batch_bytes,
+     16 * 1024 * 1024,
+     "Maximum bytes of logs that buffered output plugins read and send at "
+     "once, per log type (0 = unlimited)");
+
+FLAG(uint64,
+     buffered_log_max_age,
+     0,
+     "Maximum age in seconds of logs in buffered output plugins. Older logs "
+     "are discarded instead of sent (0 = unlimited)");
 
 DECLARE_bool(decorations_top_level);
 
@@ -53,89 +66,110 @@ Status BufferedLogForwarder::setUp() {
 void BufferedLogForwarder::check(bool send_results, bool send_statuses) {
   // Get a list of all the buffered log items, with a max of 1024 lines.
   std::vector<std::string> indexes;
-  auto status = scanDatabaseKeys(kLogs, indexes, index_name_, max_log_lines_);
+  scanDatabaseKeys(kLogs, indexes, index_name_, max_log_lines_);
 
-  // For each index, accumulate the log line into the result or status set.
-  std::vector<std::string> results, statuses;
-  iterate(indexes, ([&results, &statuses, this](std::string& index) {
-            std::string value;
-            auto& target = isResultIndex(index) ? results : statuses;
-            if (getDatabaseValue(kLogs, index, value)) {
-              target.emplace_back(std::move(value));
-            }
-          }));
-
-  // If any results/statuses were found in the flushed buffer, send.
-  if (send_results && !results.empty()) {
-    status = send(results, "result");
-    if (!status.ok()) {
-      VLOG(1) << "Error sending results to logger: " << status.getMessage();
-
-      if (interrupted()) {
-        return;
-      }
-      if (max_backoff_period_ > std::chrono::seconds::zero()) {
-        results_backoff_++;
-        // Apply exponential backoff time.
-        results_backoff_period_ =
-            log_period_ * results_backoff_ * results_backoff_;
-        if (results_backoff_period_ > max_backoff_period_) {
-          results_backoff_period_ = max_backoff_period_;
-          results_backoff_--;
-        }
-        VLOG(1) << "Will attempt to send results again in "
-                << results_backoff_period_.count() << " seconds";
-      }
-    } else {
-      // Clear the results logs once they were sent.
-      iterate(indexes, ([this](std::string& index) {
-                if (!isResultIndex(index)) {
-                  return;
-                }
-                deleteValueWithCount(kLogs, index);
-              }));
-      results_backoff_ = 0;
-      results_backoff_period_ = std::chrono::seconds::zero();
-    }
+  // If any of them expired, purge every expired log and get the list again.
+  if (FLAGS_buffered_log_max_age > 0 && purgeExpired(indexes)) {
+    indexes.clear();
+    scanDatabaseKeys(kLogs, indexes, index_name_, max_log_lines_);
   }
 
-  if (send_statuses && !statuses.empty()) {
-    status = send(statuses, "status");
-    if (!status.ok()) {
-      VLOG(1) << "Error sending status to logger: " << status.getMessage();
-
-      if (interrupted()) {
-        return;
-      }
-      if (max_backoff_period_ > std::chrono::seconds::zero()) {
-        statuses_backoff_++;
-        // Apply exponential backoff time.
-        statuses_backoff_period_ =
-            log_period_ * statuses_backoff_ * statuses_backoff_;
-        if (statuses_backoff_period_ > max_backoff_period_) {
-          statuses_backoff_period_ = max_backoff_period_;
-          statuses_backoff_--;
-        }
-        VLOG(1) << "Will attempt to send status again in "
-                << statuses_backoff_period_.count() << " seconds";
-      }
-    } else {
-      // Clear the status logs once they were sent.
-      iterate(indexes, ([this](std::string& index) {
-                if (!isStatusIndex(index)) {
-                  return;
-                }
-                deleteValueWithCount(kLogs, index);
-              }));
-      statuses_backoff_ = 0;
-      statuses_backoff_period_ = std::chrono::seconds::zero();
-    }
+  // Each log type is read and sent separately, so only one type's lines are
+  // held in memory at a time, and a type that is backing off is not read.
+  if (send_results && !checkType(indexes, true)) {
+    return;
+  }
+  if (send_statuses && !checkType(indexes, false)) {
+    return;
   }
 
   // Purge any logs exceeding the max after our send attempt
   if (FLAGS_buffered_log_max > 0) {
     purge();
   }
+}
+
+bool BufferedLogForwarder::checkType(std::vector<std::string>& indexes,
+                                     bool results) {
+  const std::string log_type = results ? "result" : "status";
+  auto& backoff = results ? results_backoff_ : statuses_backoff_;
+  auto& backoff_period =
+      results ? results_backoff_period_ : statuses_backoff_period_;
+  auto& send_failing = results ? results_send_failing_ : statuses_send_failing_;
+
+  // Accumulate this type's log lines, up to the batch size limit. The first
+  // line is always taken, so a line larger than the limit is still sent.
+  std::vector<std::string> lines;
+  std::vector<std::string> batch_indexes;
+  size_t batch_bytes = 0;
+  bool batch_full = false;
+  iterate(
+      indexes, ([&](std::string& index) {
+        if (batch_full || !isIndex(index, results)) {
+          return;
+        }
+        std::string value;
+        if (getDatabaseValue(kLogs, index, value)) {
+          if (FLAGS_buffered_log_max_batch_bytes > 0 && !lines.empty() &&
+              batch_bytes + value.size() > FLAGS_buffered_log_max_batch_bytes) {
+            // Leave this line, and the rest, for the next check.
+            batch_full = true;
+            return;
+          }
+          batch_bytes += value.size();
+          lines.emplace_back(std::move(value));
+        }
+        batch_indexes.push_back(index);
+      }));
+
+  if (lines.empty()) {
+    return true;
+  }
+
+  auto status = send(lines, log_type);
+  if (!status.ok()) {
+    // Warn on the first failure only, since sending is retried every period.
+    if (!send_failing) {
+      LOG(WARNING) << "Error sending " << log_type
+                   << " logs to logger: " << status.getMessage();
+      send_failing = true;
+    } else {
+      VLOG(1) << "Error sending " << log_type
+              << " logs to logger: " << status.getMessage();
+    }
+
+    if (interrupted()) {
+      return false;
+    }
+    if (max_backoff_period_ > std::chrono::seconds::zero()) {
+      backoff++;
+      // Apply exponential backoff time.
+      backoff_period = log_period_ * backoff * backoff;
+      if (backoff_period > max_backoff_period_) {
+        backoff_period = max_backoff_period_;
+        backoff--;
+      }
+      // Wait a random 50-100% of the backoff, so nodes that failed at the same
+      // time don't retry, and resume, in lockstep.
+      backoff_period -= std::chrono::seconds(
+          std::uniform_int_distribution<std::chrono::seconds::rep>(
+              0, backoff_period.count() / 2)(backoff_rng_));
+      VLOG(1) << "Will attempt to send " << log_type << " logs again in "
+              << backoff_period.count() << " seconds";
+    }
+    return true;
+  }
+
+  // Clear the logs once they were sent.
+  iterate(batch_indexes,
+          ([this](std::string& index) { deleteValueWithCount(kLogs, index); }));
+  if (send_failing) {
+    LOG(INFO) << "Resumed sending " << log_type << " logs to logger";
+    send_failing = false;
+  }
+  backoff = 0;
+  backoff_period = std::chrono::seconds::zero();
+  return true;
 }
 
 void BufferedLogForwarder::purge() {
@@ -200,6 +234,45 @@ void BufferedLogForwarder::purge() {
   });
 }
 
+bool BufferedLogForwarder::purgeExpired(
+    const std::vector<std::string>& indexes) {
+  uint64_t now = getUnixTime();
+  if (now <= FLAGS_buffered_log_max_age) {
+    return false;
+  }
+  uint64_t cutoff = now - FLAGS_buffered_log_max_age;
+
+  // Result and status prefixes have the same length.
+  const auto prefix_size = genIndexPrefix(true).size();
+  auto expired = [&](const std::string& index) {
+    if (index.size() <= prefix_size) {
+      return false;
+    }
+    auto time = tryTo<uint64_t>(
+        index.substr(prefix_size, index.find('_', prefix_size) - prefix_size));
+    return time.isValue() && *time < cutoff;
+  };
+  if (std::none_of(indexes.begin(), indexes.end(), expired)) {
+    return false;
+  }
+
+  // Times are not zero padded, so the keys are not in time order.
+  std::vector<std::string> all;
+  if (!scanDatabaseKeys(kLogs, all, index_name_, 0).ok()) {
+    LOG(ERROR) << "Error scanning DB during buffered log purge";
+    return false;
+  }
+  size_t dropped = 0;
+  for (const auto& index : all) {
+    if (expired(index) && deleteValueWithCount(kLogs, index).ok()) {
+      dropped++;
+    }
+  }
+  LOG(WARNING) << "Purged " << dropped << " buffered logs older than "
+               << FLAGS_buffered_log_max_age << " seconds";
+  return true;
+}
+
 void BufferedLogForwarder::start() {
   while (!interrupted()) {
     bool send_results = results_backoff_period_ <= std::chrono::seconds::zero();
@@ -255,10 +328,10 @@ Status BufferedLogForwarder::logStatus(const std::vector<StatusLogLine>& log,
     JSON status_json;
     status_json.addRef("hostIdentifier", item.identifier);
     status_json.addRef("calendarTime", item.calendar_time);
-    status_json.add("unixTime", item.time);
-    status_json.add("severity", (google::LogSeverity)item.severity);
+    status_json.addCopy("unixTime", item.time);
+    status_json.addCopy("severity", (google::LogSeverity)item.severity);
     status_json.addRef("filename", item.filename);
-    status_json.add("line", item.line);
+    status_json.addCopy("line", item.line);
     status_json.addRef("message", item.message);
     status_json.addRef("version", kVersion);
 
@@ -266,13 +339,13 @@ Status BufferedLogForwarder::logStatus(const std::vector<StatusLogLine>& log,
       if (!FLAGS_decorations_top_level) {
         JSON decorations_json;
         for (const auto& decoration : decorations) {
-          decorations_json.add(decoration.first, decoration.second);
+          decorations_json.addCopy(decoration.first, decoration.second);
         }
 
-        status_json.add("decorations", decorations_json.doc());
+        status_json.addCopy("decorations", decorations_json.doc());
       } else {
         for (const auto& decoration : decorations) {
-          status_json.add(decoration.first, decoration.second);
+          status_json.addCopy(decoration.first, decoration.second);
         }
       }
     }

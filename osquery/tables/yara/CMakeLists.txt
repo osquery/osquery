@@ -32,6 +32,13 @@ function(generateOsqueryTablesYaraYaratable)
     )
   endif()
 
+
+  if(DEFINED PLATFORM_WINDOWS)
+    list(APPEND source_files
+      windows/yara_events.cpp
+    )
+  endif()
+
   add_osquery_library(osquery_tables_yara_yaratable EXCLUDE_FROM_ALL
     ${source_files}
   )
@@ -43,6 +50,7 @@ function(generateOsqueryTablesYaraYaratable)
     osquery_config
     osquery_dispatcher
     osquery_events
+    osquery_tables_events_eventstable
     osquery_logger
     osquery_registry
     osquery_remote_utility
@@ -60,6 +68,9 @@ function(generateOsqueryTablesYaraYaratable)
   generateIncludeNamespace(osquery_tables_yara_yaratable "osquery/tables/yara" "FILE_ONLY" ${public_header_files})
 
   add_test(NAME osquery_tables_yara_tests-test COMMAND osquery_tables_yara_tests-test)
+  if(DEFINED PLATFORM_MACOS)
+    set_tests_properties(osquery_tables_yara_tests-test PROPERTIES COST 50)
+  endif()
   
 endfunction()
 
