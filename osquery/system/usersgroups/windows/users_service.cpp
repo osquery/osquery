@@ -84,7 +84,6 @@ std::optional<std::vector<std::string>> getRoamingProfileSids() {
   // a subkey name of the maximum 255 characters needs one character more.
   const auto max_key_length = 255 + 1;
   DWORD subkeys_count;
-  DWORD max_name_length;
   DWORD ret_code;
 
   ret_code = RegQueryInfoKeyW(registry_handle.get(),
@@ -95,7 +94,7 @@ std::optional<std::vector<std::string>> getRoamingProfileSids() {
                               nullptr,
                               nullptr,
                               nullptr,
-                              &max_name_length,
+                              nullptr,
                               nullptr,
                               nullptr,
                               nullptr);
