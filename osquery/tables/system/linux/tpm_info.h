@@ -28,6 +28,10 @@ using Tpm2Properties = std::map<std::uint32_t, std::uint32_t>;
 constexpr std::uint32_t kTpm2PtFixed{0x100};
 constexpr std::uint32_t kTpm2PtVar{0x200};
 
+/// The fixed properties tpm_info reports: TPM_PT_FAMILY_INDICATOR (0x100)
+/// through TPM_PT_FIRMWARE_VERSION_2 (0x10C).
+constexpr std::uint32_t kTpm2PtFixedCount{13};
+
 /// Returns a TPM2_GetCapability command asking for `count` TPM properties,
 /// starting at the tag `first`.
 std::string tpm2GetPropertiesCommand(std::uint32_t first, std::uint32_t count);
@@ -37,7 +41,9 @@ std::string tpm2GetPropertiesCommand(std::uint32_t first, std::uint32_t count);
  *
  * Adds the properties it holds to `properties`, and sets `more_data` when the
  * TPM has more properties after the last one returned. Fails, adding nothing,
- * if the response is malformed or reports an error.
+ * if the response reports an error or is malformed: a tag other than
+ * TPM_ST_NO_SESSIONS, a moreData other than 0 or 1, another capability, or a
+ * size that doesn't match the property count.
  */
 Status tpm2ParsePropertiesResponse(const std::string& response,
                                    Tpm2Properties& properties,
@@ -51,7 +57,10 @@ using TpmTransmit =
  * @brief Reads the TPM 2.0 properties with tags in [first, first + count).
  *
  * Asks again after a response that has more data, starting after the last
- * property returned, and stops at the end of the range.
+ * property returned, and stops at the end of the range. Fails on a transport
+ * or parse error, on a response that claims more data but adds no property,
+ * and when the range is still incomplete after a bounded number of requests.
+ * `properties` keeps what earlier responses returned, even on failure.
  */
 Status tpm2ReadProperties(const TpmTransmit& transmit,
                           std::uint32_t first,

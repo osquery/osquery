@@ -27,16 +27,24 @@ TEST_F(TpmInfo, test_sanity) {
   auto const data = execute_query("select * from tpm_info");
 
   ValidationMap row_map{
-      {"activated", IntOrEmpty},
-      {"enabled", IntOrEmpty},
-      {"owned", IntOrEmpty},
       {"manufacturer_version", NormalType},
-      {"manufacturer_id", IntOrEmpty},
       {"manufacturer_name", NormalType},
       {"product_name", NormalType},
       {"physical_presence_version", NormalType},
       {"spec_version", NormalType},
   };
+
+  // Windows fills every integer column. On Linux they stay empty when the TPM
+  // can't be read, for example without access to /dev/tpmrmN.
+  auto const int_type =
+      isPlatform(PlatformType::TYPE_LINUX) ? IntOrEmpty : IntType;
+  for (const auto& column :
+       {"activated", "enabled", "owned", "manufacturer_id"}) {
+    row_map.emplace(column, int_type);
+  }
+  if (isPlatform(PlatformType::TYPE_LINUX)) {
+    row_map.emplace("device", NonEmptyString);
+  }
 
   validate_rows(data, row_map);
 }

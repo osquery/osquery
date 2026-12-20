@@ -11,6 +11,9 @@ schema([
   Column("physical_presence_version", TEXT, "Version of the Physical Presence Interface", collate="version"),
   Column("spec_version", TEXT, "Trusted Computing Group specification that the TPM supports", collate="version"),
 ])
+extended_schema(LINUX, [
+  Column("device", TEXT, "Kernel name of the TPM device, such as tpm0"),
+])
 implementation("tpm_info@genTpmInfo")
 examples([
   "select * from tpm_info",

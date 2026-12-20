@@ -56,9 +56,10 @@ constexpr std::uint32_t kPermanentOwnerAuthSet{1u << 0};
 constexpr std::uint32_t kStartupClearShEnable{1u << 1};
 constexpr std::uint32_t kStartupClearEhEnable{1u << 2};
 
-// A TPM answers at most this many GetCapability requests for one range; real
-// TPMs return the fixed properties in one or two.
-constexpr int kMaxCapabilityRequests{8};
+// The most GetCapability requests sent for one range of properties. Real TPMs
+// return the fixed properties in one or two; this covers a TPM that returns
+// one property per response for every property the table uses.
+constexpr int kMaxCapabilityRequests{16};
 
 void putUint16(std::string& out, std::uint16_t value) {
   out.push_back(static_cast<char>(value >> 8));
@@ -69,6 +70,12 @@ void putUint32(std::string& out, std::uint32_t value) {
   for (int shift = 24; shift >= 0; shift -= 8) {
     out.push_back(static_cast<char>(value >> shift));
   }
+}
+
+std::uint16_t getUint16(const std::string& in, std::size_t offset) {
+  return static_cast<std::uint16_t>(
+      (static_cast<unsigned char>(in[offset]) << 8) |
+      static_cast<unsigned char>(in[offset + 1]));
 }
 
 std::uint32_t getUint32(const std::string& in, std::size_t offset) {
@@ -161,14 +168,18 @@ void genTpm2Info(const std::string& name, Row& row) {
     return transmitToDevice(fd, command, response);
   };
   Tpm2Properties properties;
-  auto status = tpm2ReadProperties(send, kTpm2PtFixed, 0x80, properties);
+  auto status =
+      tpm2ReadProperties(send, kTpm2PtFixed, kTpm2PtFixedCount, properties);
   if (status.ok()) {
     status = tpm2ReadProperties(send, kTpm2PtVar, 2, properties);
   }
   ::close(fd);
 
+  // Properties from responses that parsed before a failure are still the
+  // TPM's own values, so they are reported; the columns they don't cover stay
+  // empty.
   if (!status.ok()) {
-    VLOG(1) << "tpm_info: cannot read the properties of " << device << ": "
+    VLOG(1) << "tpm_info: cannot read all the properties of " << device << ": "
             << status.getMessage();
   }
   tpm2PropertiesToRow(properties, row);
@@ -207,7 +218,7 @@ Status tpm2ReadProperties(const TpmTransmit& transmit,
                           Tpm2Properties& properties) {
   auto const end = first + count;
   auto next = first;
-  for (int i = 0; i < kMaxCapabilityRequests && next < end; ++i) {
+  for (int i = 0; i < kMaxCapabilityRequests; ++i) {
     std::string response;
     auto status =
         transmit(tpm2GetPropertiesCommand(next, end - next), response);
@@ -224,22 +235,31 @@ Status tpm2ReadProperties(const TpmTransmit& transmit,
 
     // A TPM can carry on past the requested range (into the next group of
     // properties); those are not needed, and mean the range is complete.
-    std::uint32_t last = next;
+    bool progressed = false;
     bool past_end = false;
+    std::uint32_t last = 0;
     for (const auto& property : batch) {
       if (property.first >= end) {
         past_end = true;
       } else if (property.first >= next) {
         properties.insert(property);
         last = property.first;
+        progressed = true;
       }
     }
-    if (!more_data || past_end || batch.empty()) {
-      break;
+    if (!more_data || past_end) {
+      return Status::success();
+    }
+    if (!progressed) {
+      return Status::failure("TPM claims more properties but returned none");
     }
     next = last + 1;
+    if (next >= end) {
+      return Status::success();
+    }
   }
-  return Status::success();
+  return Status::failure("TPM properties still incomplete after " +
+                         std::to_string(kMaxCapabilityRequests) + " requests");
 }
 
 Status tpm2ParsePropertiesResponse(const std::string& response,
@@ -258,25 +278,38 @@ Status tpm2ParsePropertiesResponse(const std::string& response,
     std::snprintf(hex, sizeof(hex), "0x%X", rc);
     return Status::failure(std::string("TPM returned ") + hex);
   }
+  // A successful response to a command sent without sessions has no sessions
+  // either.
+  if (getUint16(response, 0) != kTpmStNoSessions) {
+    return Status::failure("response has an unexpected tag");
+  }
 
   // moreData (1), capability (4), TPML_TAGGED_TPM_PROPERTY count (4)
   constexpr std::size_t kBodyHeader{kTpmHeaderSize + 1 + 4 + 4};
   if (response.size() < kBodyHeader) {
     return Status::failure("response body too short");
   }
+  // moreData is a TPMI_YES_NO.
+  auto const more = static_cast<unsigned char>(response[kTpmHeaderSize]);
+  if (more > 1) {
+    return Status::failure("response has an invalid moreData value");
+  }
   if (getUint32(response, kTpmHeaderSize + 1) != kTpmCapTpmProperties) {
     return Status::failure("response is not for TPM properties");
   }
+  // The property list is the last thing in the response, so its count has to
+  // account for every byte after it.
   auto const count = getUint32(response, kTpmHeaderSize + 5);
-  if (count > (response.size() - kBodyHeader) / 8) {
-    return Status::failure("response holds fewer properties than it claims");
+  if (response.size() - kBodyHeader != std::size_t{count} * 8) {
+    return Status::failure(
+        "response size does not match the properties it claims");
   }
 
   for (std::size_t i = 0; i < count; ++i) {
     auto const offset = kBodyHeader + i * 8;
     properties[getUint32(response, offset)] = getUint32(response, offset + 4);
   }
-  more_data = response[kTpmHeaderSize] != 0;
+  more_data = more == 1;
   return Status::success();
 }
 
@@ -403,6 +436,7 @@ QueryData genTpmInfo(QueryContext& context) {
     }
 
     Row row;
+    row["device"] = name;
     auto const dir = it->path();
     auto const caps = attributePath(dir, "caps");
     if (pathExists(caps).ok()) {
