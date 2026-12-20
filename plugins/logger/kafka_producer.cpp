@@ -246,6 +246,12 @@ void KafkaProducerPlugin::init(const std::string& name,
   // (http://docs.confluent.io/2.0.0/clients/producer.html#asynchronous-writes)
   running_.store(true);
 
+  // Publish the status logs buffered before this logger started, as the TLS
+  // logger does; later ones arrive through logStatus.
+  if (usesLogStatus()) {
+    logStatus(log);
+  }
+
   Dispatcher::addService(std::shared_ptr<KafkaProducerPlugin>(
       this, [](KafkaProducerPlugin* k) { k->stop(); }));
 }
