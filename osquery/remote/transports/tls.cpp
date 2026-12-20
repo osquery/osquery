@@ -22,7 +22,18 @@ namespace fs = boost::filesystem;
 
 namespace osquery {
 
-const std::string kTLSUserAgentBase = "osquery/";
+/// Compile-time default for the User-Agent prefix, set via the
+/// OSQUERY_USER_AGENT_PREFIX CMake option (default "osquery/").
+const std::string kTLSUserAgentBase = STR(OSQUERY_USER_AGENT_PREFIX);
+
+/// User-Agent prefix sent to the TLS server back-end. The osquery version is
+/// appended to this value, so a prefix of "osquery/" yields "osquery/5.0.0".
+/// Defaults to the compile-time OSQUERY_USER_AGENT_PREFIX but can be
+/// overridden at run time.
+CLI_FLAG(string,
+         tls_user_agent,
+         kTLSUserAgentBase,
+         "User-Agent prefix for TLS requests; the osquery version is appended");
 
 /// TLS server hostname.
 CLI_FLAG(string,
@@ -60,6 +71,30 @@ CLI_FLAG(uint32,
          3600,
          "TLS session keep alive timeout in seconds");
 
+/// Enable gzip compression for HTTP response bodies.
+CLI_FLAG(bool,
+         tls_accept_gzip,
+         false,
+         "Enable gzip compression for HTTP responses");
+
+/// Follow HTTP redirects for requests made through the TLS transport.
+CLI_FLAG(bool,
+         tls_follow_redirects,
+         true,
+         "Follow HTTP redirects for TLS/HTTPS requests. Enabled by default. "
+         "Only same-origin redirects are followed unless "
+         "--tls_allow_cross_origin_redirects is set, and a redirect off of "
+         "HTTPS is always refused. Set to false to disable following "
+         "redirects entirely");
+
+/// Allow the TLS transport to follow redirects to a different origin.
+CLI_FLAG(bool,
+         tls_allow_cross_origin_redirects,
+         false,
+         "Allow TLS/HTTPS requests to follow redirects to a different scheme, "
+         "host, or port. Redirected requests are re-sent with their headers "
+         "and body, including the node key. Disabled by default");
+
 #ifndef NDEBUG
 HIDDEN_FLAG(bool,
             tls_allow_unsafe,
@@ -91,13 +126,22 @@ TLSTransport::TLSTransport() {
 void TLSTransport::decorateRequest(http::Request& r) {
   r << http::Request::Header("Content-Type", serializer_->getContentType());
   r << http::Request::Header("Accept", serializer_->getContentType());
-  r << http::Request::Header("User-Agent", kTLSUserAgentBase + kVersion);
+  r << http::Request::Header("User-Agent", FLAGS_tls_user_agent + kVersion);
+
+  auto node_key = getOption("node_key");
+  if (!node_key.empty()) {
+    r << http::Request::Header(kAuthorizationHeader,
+                               kNodeKeyAuthScheme + " " + node_key);
+  }
 }
 
 http::Client::Options TLSTransport::getOptions() {
   http::Client::Options options;
 
-  options.follow_redirects(true).always_verify_peer(verify_peer_).timeout(16);
+  options.follow_redirects(FLAGS_tls_follow_redirects)
+      .allow_cross_origin_redirects(FLAGS_tls_allow_cross_origin_redirects)
+      .always_verify_peer(verify_peer_)
+      .timeout(16);
 
   if (server_certificate_file_.size() > 0) {
     if (!osquery::isReadable(server_certificate_file_).ok()) {
@@ -105,8 +149,9 @@ http::Client::Options TLSTransport::getOptions() {
                    << server_certificate_file_;
     } else {
       // There is a non-default server certificate set.
+      // If the status cannot be read, its type is not regular_file, which the
+      // Windows check below reports.
       boost::system::error_code ec;
-
       auto status = fs::status(server_certificate_file_, ec);
 
 #ifndef NDEBUG
@@ -150,6 +195,7 @@ http::Client::Options TLSTransport::getInternalOptions() {
   auto options = getOptions();
 
   options.keep_alive(FLAGS_tls_session_reuse);
+  options.accept_gzip(FLAGS_tls_accept_gzip);
 
   if (FLAGS_proxy_hostname.size() > 0) {
     options.proxy_hostname(FLAGS_proxy_hostname);
@@ -172,6 +218,24 @@ http::Client::Options TLSTransport::getInternalOptions() {
     }
   }
 
+  return options;
+}
+
+http::Client::Options TLSTransport::getInternalOptionsForRequest(
+    http::Request& request) {
+  auto options = getInternalOptions();
+
+  if (auto hostname = request.remoteHost()) {
+    options.remote_hostname(*hostname);
+  }
+
+  if (auto port = request.remotePort()) {
+    options.remote_port(*port);
+  } else {
+    options.remote_port("443");
+  }
+
+  options.ssl_connection(true);
   return options;
 }
 
@@ -210,6 +274,34 @@ void printRawStderr(const std::string& s) {
   fprintf(stderr, "%s\n", s.c_str());
 }
 
+/**
+ * Fail a response that is a redirect the HTTP client did not follow.
+ *
+ * With tls_follow_redirects disabled, the client returns the redirect itself.
+ * Its body, often empty, did not come from the destination, so treating it as
+ * a response would make callers, such as the TLS logger, discard data that was
+ * never delivered.
+ */
+static Status checkRedirectNotFollowed(http::Response& response) {
+  switch (response.status()) {
+  // The redirect statuses that the HTTP client follows when it is allowed to.
+  case 301:
+  case 302:
+  case 303:
+  case 304:
+  case 305:
+  case 307:
+  case 308:
+    return Status::failure(
+        "Request error: Redirect not followed because tls_follow_redirects is "
+        "disabled: " +
+        std::to_string(response.status()) + " to " +
+        response.headers()["Location"]);
+  default:
+    return Status::success();
+  }
+}
+
 Status TLSTransport::sendRequest() {
   if (destination_.find("https://") == std::string::npos) {
     return Status::failure(
@@ -223,8 +315,13 @@ Status TLSTransport::sendRequest() {
   try {
     std::shared_ptr<http::Client> client = getClient();
 
-    client->setOptions(getInternalOptions());
+    client->setOptions(getInternalOptionsForRequest(r));
     response_ = client->get(r);
+
+    auto status = checkRedirectNotFollowed(response_);
+    if (!status.ok()) {
+      return status;
+    }
 
     const auto& response_body = response_.body();
     if (FLAGS_verbose && FLAGS_tls_dump) {
@@ -269,12 +366,17 @@ Status TLSTransport::sendRequest(const std::string& params, bool compress) {
 
   try {
     std::shared_ptr<http::Client> client = getClient();
-    client->setOptions(getInternalOptions());
+    client->setOptions(getInternalOptionsForRequest(r));
 
     if (verb == HTTP_POST) {
       response_ = client->post(r, (compress) ? compressString(params) : params);
     } else {
       response_ = client->put(r, (compress) ? compressString(params) : params);
+    }
+
+    auto status = checkRedirectNotFollowed(response_);
+    if (!status.ok()) {
+      return status;
     }
 
     const auto& response_body = response_.body();

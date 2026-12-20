@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <queue>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,7 @@
 #include <osquery/hashing/hashing.h>
 #include <osquery/logger/logger.h>
 #include <osquery/registry/registry.h>
+#include <osquery/utils/affixes.h>
 #include <osquery/utils/conversions/split.h>
 #include <osquery/utils/conversions/trim.h>
 #include <osquery/utils/conversions/tryto.h>
@@ -47,7 +49,7 @@ const std::string kConfigPersistencePrefix{"config_persistence."};
 /// Max depth that the JSON document representing the configuration can have
 const int kMaxConfigDepth = 32;
 /// Max size that the configuration, stripped from its comments, can have
-const int kMaxConfigSize = 1024 * 1024;
+const int kMaxConfigSize = 1024 * 1024 * 4;
 
 using ConfigMap = std::map<std::string, std::string>;
 
@@ -129,6 +131,17 @@ RecursiveMutex config_schedule_mutex_;
 RecursiveMutex config_files_mutex_;
 RecursiveMutex config_performance_mutex_;
 
+/// Serializes whole config updates, including the parser changes applied in
+/// applyParserChanges() after the schedule lock is released. It is the
+/// outermost config lock: nothing may take it while holding another config
+/// lock. Deferred parser work can then only belong to the update that is
+/// running, so no per-update bookkeeping is needed for it.
+RecursiveMutex config_update_mutex_;
+
+/// Parsers updated by applyParsers whose afterUpdate() has not run yet. Only
+/// accessed during a config update, which config_update_mutex_ serializes.
+std::vector<std::shared_ptr<ConfigParserPlugin>> config_pending_parsers_;
+
 using PackRef = std::unique_ptr<Pack>;
 
 /**
@@ -208,6 +221,16 @@ class Schedule : private boost::noncopyable {
    */
   std::map<std::string, uint64_t> denylist_;
 
+  /**
+   * @brief Set of denylisted queries which have been debug logged.
+   *
+   * A set of denied queries which have been logged. When a query gets
+   * denied by watchdog, we would like for it to be logged before it expires.
+   * Since the schedule is hit frequently, we track which queries have been
+   * logged as not to spam the logs.
+   */
+  std::unordered_set<std::string> log_denied_queries_;
+
  private:
   friend class Config;
 };
@@ -230,7 +253,9 @@ void Schedule::remove(const std::string& pack, const std::string& source) {
       packs_.begin(), packs_.end(), [pack, source](const PackRef& p) {
         if (p->getName() == pack &&
             (p->getSource() == source || source == "")) {
-          Config::get().removeFiles(source + FLAGS_pack_delimiter +
+          // An empty source matches packs from every source, so remove the
+          // files stored under the pack's own source.
+          Config::get().removeFiles(p->getSource() + FLAGS_pack_delimiter +
                                     p->getName());
           return true;
         }
@@ -250,7 +275,7 @@ Schedule::getSqlQueriesForSource(const std::string& source) {
     if (it != packs_.end()) {
       auto& schedule = (*it)->getSchedule();
       for (auto& s : schedule) {
-        queries[(*it)->getName()][s.first] = s.second.query;
+        queries[(*it)->getName()][s.name] = s.query;
       }
       it++;
     } else {
@@ -351,9 +376,12 @@ Schedule::Schedule() {
   if (!failed_query_.empty()) {
     LOG(WARNING) << "Scheduled query may have failed: " << failed_query_;
     setDatabaseValue(kPersistentSettings, kExecutingQuery, "");
-    // Add this query name to the denylist and save the denylist.
-    denylist_[failed_query_] = getUnixTime() + 86400;
-    saveScheduleDenylist(denylist_);
+    // If watchdog is enabled, add this query name to the denylist and save the
+    // denylist.
+    if (Flag::getValue("disable_watchdog") == "false") {
+      denylist_[failed_query_] = getUnixTime() + 86400;
+      saveScheduleDenylist(denylist_);
+    }
   }
 }
 
@@ -371,6 +399,12 @@ void Config::addPack(const std::string& name,
                      const std::string& source,
                      const rj::Value& obj) {
   assert(obj.IsObject());
+
+  // Serialize with update(): this public entry point runs the same parser
+  // updates and deferred parser changes, and a concurrent call must not
+  // drain another update's callbacks. This is the outermost config lock,
+  // taken before the schedule lock below, matching update()'s order.
+  RecursiveLock lock(config_update_mutex_);
 
   auto addSinglePack = ([this, &source](const std::string pack_name,
                                         const rj::Value& pack_obj) {
@@ -401,13 +435,23 @@ void Config::addPack(const std::string& name,
         continue;
       }
       addSinglePack(pack.name.GetString(), pack.value);
+      // Apply each pack's changes before the next pack's discovery queries,
+      // which may use a table it defines.
+      applyParserChanges();
     }
   } else {
     addSinglePack(name, obj);
+    applyParserChanges();
   }
 }
 
 void Config::removePack(const std::string& pack) {
+  // Serialize with update() and addPack(): those run a pack's deferred parser
+  // changes, such as its file_paths_query, after releasing the schedule lock.
+  // Removing the pack in that window would let the deferred changes publish
+  // results for a pack that is no longer scheduled. This is the outermost
+  // config lock, taken before the schedule lock, matching their order.
+  RecursiveLock lock(config_update_mutex_);
   RecursiveLock wlock(config_schedule_mutex_);
   return schedule_->remove(pack);
 }
@@ -471,28 +515,39 @@ void Config::scheduledQueries(
     bool denylisted) const {
   RecursiveLock lock(config_schedule_mutex_);
   for (PackRef& pack : *schedule_) {
-    for (auto& it : pack->getSchedule()) {
-      std::string name = getQueryName(pack->getName(), it.first);
+    for (auto& query : pack->getSchedule()) {
+      std::string name = getQueryName(pack->getName(), query.name);
       // They query may have failed and been added to the schedule's denylist.
       auto denylisted_query = schedule_->denylist_.find(name);
       if (denylisted_query != schedule_->denylist_.end()) {
-        if (denylistExpired(denylisted_query->second, it.second)) {
+        if (denylistExpired(denylisted_query->second, query)) {
           // The denylisted query passed the expiration time (remove).
+          LOG(INFO) << "Scheduled denylisted query has expired: " << name;
+          schedule_->log_denied_queries_.erase(name);
           schedule_->denylist_.erase(denylisted_query);
           saveScheduleDenylist(schedule_->denylist_);
-          it.second.denylisted = false;
+          query.denylisted = false;
         } else {
           // The query is still denylisted.
-          it.second.denylisted = true;
+          query.denylisted = true;
           if (!denylisted) {
-            // The caller does not want denylisted queries.
+            // The caller does not want denylisted queries. Log the first time
+            // skipping this query per osquery init or schedule query expiry
+            // period.
+            if (schedule_->log_denied_queries_.find(name) ==
+                schedule_->log_denied_queries_.end()) {
+              LOG(WARNING) << "The caller does not want denied queries, "
+                              "skipping denied scheduled query: "
+                           << name;
+              schedule_->log_denied_queries_.insert(name);
+            }
             continue;
           }
         }
       }
 
       // Call the predicate.
-      predicate(std::move(name), it.second);
+      predicate(std::move(name), query);
 
       if (shutdownRequested()) {
         break;
@@ -513,6 +568,20 @@ Status Config::refresh() {
   auto status = Registry::call("config", {{"action", "genConfig"}}, response);
 
   WriteLock lock(config_refresh_mutex_);
+  if (status.getCode() == 2) {
+    // The plugin reports that the configuration is unchanged since it was
+    // last applied; there is nothing to reload. Plugins may only report
+    // this after a configuration was applied in this process lifetime.
+    if (getRefresh() != FLAGS_config_refresh) {
+      VLOG(1) << "Normal configuration delay restored";
+      setRefresh(FLAGS_config_refresh);
+    }
+    valid_ = true;
+    loaded_ = true;
+    is_first_time_refresh = false;
+    return Status::success();
+  }
+
   if (!status.ok()) {
     if (FLAGS_config_refresh > 0 && getRefresh() == FLAGS_config_refresh) {
       VLOG(1) << "Using accelerated configuration delay";
@@ -552,6 +621,13 @@ Status Config::refresh() {
       return Status::success();
     }
     status = update(response[0]);
+    if (status.ok()) {
+      // Let the plugin know the generated config was applied, e.g. so it
+      // can acknowledge a server-supplied validator. Plugins built against
+      // an older SDK reject the unknown action; that is not a failure.
+      PluginResponse applied_response;
+      Registry::call("config", {{"action", "configApplied"}}, applied_response);
+    }
   }
 
   is_first_time_refresh = false;
@@ -710,9 +786,12 @@ Status Config::updateSource(const std::string& source,
   }
 
   // Get the queries so that we can check which ones updated the SQL.
-  auto queries = schedule_->getSqlQueriesForSource(source);
+  std::map<std::string, std::map<std::string, std::string>> queries;
   {
+    // The schedule is read under its lock, since concurrent config updates
+    // modify it.
     RecursiveLock lock(config_schedule_mutex_);
+    queries = schedule_->getSqlQueriesForSource(source);
     // Remove all packs from this source.
     schedule_->removeAll(source);
     // Remove all files from this source.
@@ -752,7 +831,7 @@ Status Config::updateSource(const std::string& source,
       auto main_doc = JSON::newObject();
       auto queries_obj = main_doc.getObject();
       main_doc.copyFrom(schedule, queries_obj);
-      main_doc.add("queries", queries_obj);
+      main_doc.addCopy("queries", queries_obj);
       addPack("main", source, main_doc.doc());
     }
   }
@@ -776,7 +855,11 @@ Status Config::updateSource(const std::string& source,
   applyParsers(source, doc.doc(), false);
 
   // Get the updated queries so that we can compare them to old queries.
-  auto newQueries = schedule_->getSqlQueriesForSource(source);
+  std::map<std::string, std::map<std::string, std::string>> newQueries;
+  {
+    RecursiveLock lock(config_schedule_mutex_);
+    newQueries = schedule_->getSqlQueriesForSource(source);
+  }
   // Clear the performance stats on updated queries.
   for (const auto& oldPack : queries) {
     if (newQueries.find(oldPack.first) == newQueries.end()) {
@@ -867,6 +950,7 @@ void Config::applyParsers(const std::string& source,
     // each top-level-config key. The parser may choose to update the config's
     // internal state
     parser->update(source, parser_config);
+    config_pending_parsers_.push_back(parser);
   };
 
   auto getParser = [=](const PluginRef& plugin, const std::string& name) {
@@ -879,31 +963,60 @@ void Config::applyParsers(const std::string& source,
     return parser;
   };
 
-  RecursiveLock lock(config_schedule_mutex_);
-  auto plugins = RegistryFactory::get().plugins("config_parser");
+  {
+    RecursiveLock lock(config_schedule_mutex_);
+    auto plugins = RegistryFactory::get().plugins("config_parser");
 
-  // Always apply the options parser first, others may depend on flags/options.
-  auto options_plugin = plugins.find("options");
-  if (options_plugin != plugins.end()) {
-    auto parser = getParser(options_plugin->second, options_plugin->first);
-    if (parser != nullptr && parser.get() != nullptr) {
-      applyParser(parser, source, obj);
+    // Always apply the options parser first, others may depend on
+    // flags/options.
+    auto options_plugin = plugins.find("options");
+    if (options_plugin != plugins.end()) {
+      auto parser = getParser(options_plugin->second, options_plugin->first);
+      if (parser != nullptr && parser.get() != nullptr) {
+        applyParser(parser, source, obj);
+      }
+    }
+
+    // Iterate each parser.
+    for (const auto& plugin : plugins) {
+      if (plugin.first == "options") {
+        continue;
+      }
+      auto parser = getParser(plugin.second, plugin.first);
+      if (parser != nullptr && parser.get() != nullptr) {
+        applyParser(parser, source, obj);
+      }
     }
   }
 
-  // Iterate each parser.
-  for (const auto& plugin : plugins) {
-    if (plugin.first == "options") {
-      continue;
-    }
-    auto parser = getParser(plugin.second, plugin.first);
-    if (parser != nullptr && parser.get() != nullptr) {
-      applyParser(parser, source, obj);
+  // Pack content is parsed while addPack holds the schedule lock, so addPack
+  // applies the parser changes once it has released it.
+  if (!pack) {
+    applyParserChanges();
+  }
+}
+
+void Config::applyParserChanges() {
+  std::vector<std::shared_ptr<ConfigParserPlugin>> parsers;
+  parsers.swap(config_pending_parsers_);
+
+  // Run in the order the parsers were updated, so the auto_constructed_tables
+  // parser attaches its tables before the decorators parser runs load
+  // decorators that may query them.
+  std::set<ConfigParserPlugin*> applied;
+  for (const auto& parser : parsers) {
+    if (applied.insert(parser.get()).second) {
+      parser->afterUpdate();
     }
   }
 }
 
 Status Config::update(const ConfigMap& config) {
+  // Serialize whole updates: parser changes deferred past the schedule lock
+  // must not interleave with another update. Every path that updates parsers
+  // (the refresh runner, a config plugin's update action, tests) enters here.
+  RecursiveLock lock(config_update_mutex_);
+
   // A config plugin may call update from an extension. This will update
   // the config instance within the extension process and the update must be
   // reflected in the core.
@@ -993,9 +1106,10 @@ void Config::purge() {
   auto queryExists = [schedule = static_cast<const Schedule*>(schedule_.get())](
                          const std::string& query_name) {
     for (const auto& pack : schedule->packs_) {
-      const auto& pack_queries = pack->getSchedule();
-      if (pack_queries.count(query_name)) {
-        return true;
+      for (const auto& query : pack->getSchedule()) {
+        if (getQueryName(pack->getName(), query.name) == query_name) {
+          return true;
+        }
       }
     }
     return false;
@@ -1004,7 +1118,9 @@ void Config::purge() {
   RecursiveLock lock(config_schedule_mutex_);
   // Iterate over each result set in the database.
   for (const auto& saved_query : saved_queries) {
-    if (queryExists(saved_query)) {
+    if (hasAnyPrefix(saved_query, kReservedDbPrefixes) ||
+        hasAnySuffix(saved_query, kReservedDbSuffixes) ||
+        queryExists(saved_query)) {
       continue;
     }
 
@@ -1075,7 +1191,7 @@ void ConfigParserPlugin::reset() {
 
   for (auto& category : data_.doc().GetObject()) {
     auto obj = doc.getObject();
-    doc.add(category.name.GetString(), obj, doc.doc());
+    doc.addCopy(category.name.GetString(), obj, doc.doc());
   }
 
   data_ = std::move(doc);
@@ -1243,6 +1359,10 @@ Status ConfigPlugin::genPack(const std::string& name,
   return Status(1, "Not implemented");
 }
 
+Status ConfigPlugin::configApplied() {
+  return Status::success();
+}
+
 Status ConfigPlugin::call(const PluginRequest& request,
                           PluginResponse& response) {
   auto action = request.find("action");
@@ -1274,6 +1394,8 @@ Status ConfigPlugin::call(const PluginRequest& request,
     }
 
     return Config::get().update({{source->second, data->second}});
+  } else if (action->second == "configApplied") {
+    return configApplied();
   } else if (action->second == "option") {
     auto name = request.find("name");
     if (name == request.end()) {
@@ -1290,7 +1412,7 @@ Status ConfigPlugin::call(const PluginRequest& request,
 Status ConfigParserPlugin::setUp() {
   for (const auto& key : keys()) {
     auto obj = data_.getObject();
-    data_.add(key, obj);
+    data_.addCopy(key, obj);
   }
   return Status::success();
 }

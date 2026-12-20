@@ -68,21 +68,21 @@ void TablePlugin::setRequestFromContext(const QueryContext& context,
     auto child = doc.getObject();
     doc.addRef("name", constraint.first, child);
     constraint.second.serialize(doc, child);
-    doc.push(child, constraints);
+    doc.pushCopy(child, constraints);
   }
 
-  doc.add("constraints", constraints);
+  doc.addCopy("constraints", constraints);
 
   if (context.colsUsed) {
     auto colsUsed = doc.getArray();
     for (const auto& columnName : *context.colsUsed) {
       doc.pushCopy(columnName, colsUsed);
     }
-    doc.add("colsUsed", colsUsed);
+    doc.addCopy("colsUsed", colsUsed);
   }
 
   if (context.colsUsedBitset) {
-    doc.add("colsUsedBitset", context.colsUsedBitset->to_ullong());
+    doc.addCopy("colsUsedBitset", context.colsUsedBitset->to_ullong());
   }
 
   doc.toString(request["context"]);
@@ -380,12 +380,32 @@ ColumnType columnTypeName(const std::string& type) {
   return UNKNOWN_TYPE;
 }
 
+namespace {
+
+/// The operators that are single-bit flags, which exists() can combine.
+constexpr ConstraintOperatorFlag kFlagOperators =
+    EQUALS | GREATER_THAN | LESS_THAN_OR_EQUALS | LESS_THAN |
+    GREATER_THAN_OR_EQUALS;
+
+/// Whether a constraint's operator is one of the requested operators. Only
+/// the flag operators can be combined. Every other operator value (LIKE, GLOB,
+/// REGEXP, MATCH, and SQLite's LIMIT/OFFSET pseudo-constraints) shares bits
+/// with them, so it must match exactly: OFFSET (74) is not EQUALS (2).
+bool operatorMatches(unsigned char op, ConstraintOperatorFlag ops) {
+  if ((op & ~kFlagOperators) == 0) {
+    return (op & ops) != 0;
+  }
+  return op == ops;
+}
+
+} // namespace
+
 bool ConstraintList::exists(const ConstraintOperatorFlag ops) const {
   if (ops == ANY_OP) {
     return (constraints_.size() > 0);
   } else {
     for (const struct Constraint& c : constraints_) {
-      if (c.op & ops) {
+      if (operatorMatches(c.op, ops)) {
         return true;
       }
     }
@@ -460,9 +480,14 @@ std::set<std::string> ConstraintList::getAll(ConstraintOperator op) const {
 }
 
 template <typename T>
-std::set<T> ConstraintList::getAll(ConstraintOperator /* op */) const {
+std::set<T> ConstraintList::getAll(ConstraintOperator op) const {
   std::set<T> cs;
   for (const auto& item : constraints_) {
+    // Only constraints with the requested operator, like the string overload.
+    if (item.op != op) {
+      continue;
+    }
+
     auto exp = tryTo<T>(item.expr);
     if (exp) {
       cs.insert(exp.take());
@@ -492,11 +517,11 @@ void ConstraintList::serialize(JSON& doc, rapidjson::Value& obj) const {
   auto expressions = doc.getArray();
   for (const auto& constraint : constraints_) {
     auto child = doc.getObject();
-    doc.add("op", static_cast<size_t>(constraint.op), child);
+    doc.addCopy("op", static_cast<size_t>(constraint.op), child);
     doc.addRef("expr", constraint.expr, child);
-    doc.push(child, expressions);
+    doc.pushCopy(child, expressions);
   }
-  doc.add("list", expressions, obj);
+  doc.addCopy("list", expressions, obj);
   doc.addCopy("affinity", columnTypeName(affinity), obj);
 }
 
@@ -633,21 +658,21 @@ void serializeQueryContextJSON(const QueryContext& context, JSON& json_helper) {
     auto child = json_helper.getObject();
     json_helper.addRef("name", constraint.first, child);
     constraint.second.serialize(json_helper, child);
-    json_helper.push(child, constraints);
+    json_helper.pushCopy(child, constraints);
   }
 
-  json_helper.add("constraints", constraints);
+  json_helper.addCopy("constraints", constraints);
 
   if (context.colsUsed) {
     auto cols_used = json_helper.getArray();
     for (const auto& column_name : *context.colsUsed) {
       json_helper.pushCopy(column_name, cols_used);
     }
-    json_helper.add("colsUsed", cols_used);
+    json_helper.addCopy("colsUsed", cols_used);
   }
 
   if (context.colsUsedBitset) {
-    json_helper.add("colsUsedBitset", context.colsUsedBitset->to_ullong());
+    json_helper.addCopy("colsUsedBitset", context.colsUsedBitset->to_ullong());
   }
 }
 

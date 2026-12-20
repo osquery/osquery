@@ -80,18 +80,18 @@ std::optional<std::vector<std::string>> getRoamingProfileSids() {
 
   reg_handle_t registry_handle(hkey, close_reg_handle);
 
+  // RegEnumKeyExW counts the terminating null in the buffer size it is given,
+  // so a subkey name of the maximum 255 characters needs one character more.
+  const DWORD max_subkey_name_length = 255 + 1;
   DWORD subkeys_count;
-  DWORD max_subkey_length;
   DWORD ret_code;
 
-  // Note: max_subkey_length is at position 6 (lpcbMaxSubKeyLen).
-  // Position 9 would be lpcbMaxValueNameLen which has a different limit.
   ret_code = RegQueryInfoKeyW(registry_handle.get(),
                               nullptr,
                               nullptr,
                               nullptr,
                               &subkeys_count,
-                              &max_subkey_length,
+                              nullptr,
                               nullptr,
                               nullptr,
                               nullptr,
@@ -106,18 +106,18 @@ std::optional<std::vector<std::string>> getRoamingProfileSids() {
     return {};
   }
 
-  std::wstring key_name;
-  key_name.resize(max_subkey_length + 1);
+  std::wstring subkey_name;
+  subkey_name.resize(max_subkey_name_length);
 
   std::vector<std::string> subkeys_names;
 
   // Process registry subkeys
   for (DWORD i = 0; i < subkeys_count; i++) {
-    DWORD key_length = static_cast<DWORD>(key_name.size());
+    DWORD subkey_name_length = max_subkey_name_length;
     ret_code = RegEnumKeyExW(registry_handle.get(),
                              i,
-                             key_name.data(),
-                             &key_length,
+                             subkey_name.data(),
+                             &subkey_name_length,
                              nullptr,
                              nullptr,
                              nullptr,
@@ -126,7 +126,8 @@ std::optional<std::vector<std::string>> getRoamingProfileSids() {
       return std::nullopt;
     }
 
-    subkeys_names.emplace_back(wstringToString(key_name.c_str()));
+    // Convert only the name, not the rest of the fixed-size buffer.
+    subkeys_names.emplace_back(wstringToString(subkey_name.c_str()));
   }
 
   return subkeys_names;

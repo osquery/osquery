@@ -7,6 +7,8 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <cstring>
+
 #include <boost/property_tree/ptree.hpp>
 
 #include <osquery/core/tables.h>
@@ -33,6 +35,76 @@ const size_t kReferenceDateOffset = 978307200;
 const std::string kQuicklookPattern =
     "/private/var/folders/%/%/%/com.apple.QuickLook.thumbnailcache/"
     "index.sqlite";
+
+/// SQLite's file header, which a database is at least as large as.
+const size_t kSQLiteHeaderSize = 100;
+
+Status openSQLiteFileCopy(const std::string& path, sqlite3** db) {
+  *db = nullptr;
+
+  // The caches are in each user's own folder, so the user decides what is at
+  // the path. readFile only reads a regular file (a FIFO there would block
+  // SQLite's open for good), without following a symlink to anything else,
+  // and up to --read_max. SQLite then reads the copy, so it never opens the
+  // user's file, or creates journal or WAL files beside it, as root.
+  std::string content;
+  auto status = readFile(path, content);
+  if (!status.ok()) {
+    return status;
+  }
+  if (content.size() < kSQLiteHeaderSize) {
+    return Status::failure("Not a SQLite database");
+  }
+
+  // A database in WAL mode cannot be read from memory unless its header says
+  // rollback journal (bytes 18 and 19; see sqlite3_deserialize). Whatever is
+  // still only in its -wal file is not read.
+  if (content[18] == 2) {
+    content[18] = 1;
+  }
+  if (content[19] == 2) {
+    content[19] = 1;
+  }
+
+  auto rc = sqlite3_open_v2(":memory:",
+                            db,
+                            (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE |
+                             SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_NOMUTEX),
+                            nullptr);
+  if (rc != SQLITE_OK || *db == nullptr) {
+    if (*db != nullptr) {
+      sqlite3_close(*db);
+      *db = nullptr;
+    }
+    return Status::failure("Cannot open an in-memory database: " +
+                           getStringForSQLiteReturnCode(rc));
+  }
+
+  auto size = static_cast<sqlite3_int64>(content.size());
+  auto buffer = static_cast<unsigned char*>(sqlite3_malloc64(content.size()));
+  if (buffer == nullptr) {
+    sqlite3_close(*db);
+    *db = nullptr;
+    return Status::failure("Cannot allocate a copy of the database");
+  }
+  std::memcpy(buffer, content.data(), content.size());
+
+  // SQLite frees the buffer on close, or here if this fails.
+  rc = sqlite3_deserialize(
+      *db,
+      "main",
+      buffer,
+      size,
+      size,
+      SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_READONLY);
+  if (rc != SQLITE_OK) {
+    sqlite3_close(*db);
+    *db = nullptr;
+    return Status::failure("Cannot load the database: " +
+                           getStringForSQLiteReturnCode(rc));
+  }
+  return Status::success();
+}
 
 void genQuicklookRow(sqlite3_stmt* stmt, Row& r) {
   for (int i = 0; i < sqlite3_column_count(stmt); i++) {
@@ -99,16 +171,9 @@ QueryData genQuicklookCache(QueryContext& context) {
 
   for (const auto& index : databases) {
     sqlite3* db = nullptr;
-    auto rc = sqlite3_open_v2(
-        index.c_str(), &db,
-        (SQLITE_OPEN_READONLY | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_NOMUTEX),
-        nullptr);
-    if (rc != SQLITE_OK || db == nullptr) {
-      VLOG(1) << "Cannot open " << index << " read only: "
-              << rc << " " << getStringForSQLiteReturnCode(rc);
-      if (db != nullptr) {
-        sqlite3_close(db);
-      }
+    auto status = openSQLiteFileCopy(index, &db);
+    if (!status.ok()) {
+      VLOG(1) << "Cannot read " << index << ": " << status.getMessage();
       continue;
     }
 
@@ -118,7 +183,7 @@ QueryData genQuicklookCache(QueryContext& context) {
         "FROM files) f, (SELECT *, max(last_hit_date) AS last_hit_date FROM "
         "thumbnails GROUP BY file_id) t WHERE t.file_id = rowid;";
     sqlite3_stmt* stmt = nullptr;
-    rc = sqlite3_prepare_v2(db, query.c_str(), -1, &stmt, nullptr);
+    auto rc = sqlite3_prepare_v2(db, query.c_str(), -1, &stmt, nullptr);
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
       Row r;
       genQuicklookRow(stmt, r);

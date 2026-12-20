@@ -110,7 +110,11 @@ void genControlInfo(int* oid,
                     QueryData& results,
                     const std::map<std::string, std::string>& config) {
   Row r;
-  if (oid_size == 0) {
+  // request below holds CTL_MAXNAME components after the two it prefixes the
+  // MIB with, while genControlInfoFromOIDString() lets through an OID of up
+  // to CTL_DEBUG_MAXID components. sysctl() does not accept a name longer
+  // than CTL_MAXNAME either, so a longer MIB has nothing to report.
+  if (oid_size == 0 || oid_size > CTL_MAXNAME) {
     return;
   }
 

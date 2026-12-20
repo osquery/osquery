@@ -133,14 +133,20 @@ void getProcessProperties(const es_process_t* p,
                           const EndpointSecurityEventContextRef& ec) {
   auto audit_token = p->audit_token;
   ec->pid = audit_token_to_pid(audit_token);
+  ec->pidversion = audit_token_to_pidversion(p->audit_token);
   ec->parent = p->ppid;
+  ec->parent_pidversion = audit_token_to_pidversion(p->parent_audit_token);
   ec->original_parent = p->original_ppid;
+  ec->session_id = p->session_id;
+  ec->responsible_pid = audit_token_to_pid(p->responsible_audit_token);
+  ec->responsible_pidversion =
+      audit_token_to_pidversion(p->responsible_audit_token);
 
   ec->path = getPath(p);
   ec->cwd = getCwdPathFromPid(ec->pid);
 
   ec->uid = audit_token_to_ruid(audit_token);
-  ec->euid = audit_token_to_egid(audit_token);
+  ec->euid = audit_token_to_euid(audit_token);
   ec->gid = audit_token_to_rgid(audit_token);
   ec->egid = audit_token_to_egid(audit_token);
 
@@ -151,7 +157,9 @@ void getProcessProperties(const es_process_t* p,
   ec->codesigning_flags = getCodesigningFlags(p);
 
   auto user = getpwuid(ec->uid);
-  ec->username = user->pw_name != nullptr ? std::string(user->pw_name) : "";
+  ec->username = user != nullptr && user->pw_name != nullptr
+                     ? std::string(user->pw_name)
+                     : "";
 
   ec->cwd = getCwdPathFromPid(ec->pid);
 }

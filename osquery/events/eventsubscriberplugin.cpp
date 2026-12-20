@@ -554,26 +554,40 @@ void EventSubscriberPlugin::removeOverflowingEventBatches(
     string_last_query_time = buffer.data();
   }
 
+  // A batch counts as removed only if all of its events were deleted.
+  //
+  // The excess batches were already erased from event_index above, whether or
+  // not their deletes succeed here, so keys that fail to delete are not
+  // retried during this run. They remain in the database until
+  // generateEventDataIndex() rebuilds the index from it at the next startup.
   std::size_t batches_removed{};
+  std::size_t failed_delete_count{};
   for (const auto& p : excess_event_batch_list) {
     const auto& event_identifier_list = p.second;
 
+    bool all_deleted{true};
     for (auto event_id : event_identifier_list) {
       auto key = databaseKeyForEventId(context, event_id);
       auto status = db_interface.deleteDatabaseValue(kEvents, key);
-      if (status.ok()) {
-        ++batches_removed;
+      if (!status.ok()) {
+        ++failed_delete_count;
+        all_deleted = false;
       }
+    }
+
+    if (all_deleted) {
+      ++batches_removed;
     }
   }
 
-  auto failed_delete_count = (excess_event_batch_list.size() - batches_removed);
-
   std::stringstream message;
-  message << "Removed " << batches_removed << " event batches ";
+  message << "Removed " << batches_removed;
 
   if (failed_delete_count > 0U) {
-    message << "(with " << failed_delete_count << " delete errors)  ";
+    message << " of " << excess_event_batch_list.size() << " event batches ("
+            << failed_delete_count << " events failed to delete) ";
+  } else {
+    message << " event batches ";
   }
 
   message << "for subscriber: " << context.database_namespace
@@ -608,6 +622,15 @@ void EventSubscriberPlugin::expireEventBatches(Context& context,
 
     auto range_start = context.event_index.begin();
     auto range_end = context.event_index.upper_bound(oldest_valid_time);
+    // Ensure that we leave the set of events corresponding to the last valid
+    // timestamp. This is because the events are scanned at osquery startup to
+    // determine the next event ID to generate. If all events are expired, we
+    // restart event IDs at 1, potentially losing events that have been ingested
+    // but not yet returned by queries. See
+    // https://github.com/osquery/osquery/issues/8524
+    if (range_end != range_start && range_end == context.event_index.end()) {
+      --range_end;
+    }
 
     expired_event_batch_list.insert(std::make_move_iterator(range_start),
                                     std::make_move_iterator(range_end));
@@ -667,11 +690,29 @@ EventSubscriberPlugin::GenerateRowsResult EventSubscriberPlugin::generateRows(
                               ? context.event_index.end()
                               : context.event_index.upper_bound(end_time);
 
+    bool loggedWarning{false};
     for (auto it = lower_bound_it; it != upper_bound_it; ++it) {
       const auto& event_id_list = it->second;
 
       for (const auto& event_identifier : event_id_list) {
         if (last_eid >= event_identifier) {
+          // Events that are optimized away by this if statement should only be
+          // from the same time (in seconds) as the start_time. If we see events
+          // that are from later than that time, it indicates that there is some
+          // issue with either the optimization data or the event IDs that have
+          // been generated. See https://github.com/osquery/osquery/issues/8524
+          // for one possible case.
+          if (!loggedWarning && it->first > start_time + 1) {
+            LOG(WARNING)
+                << "May be an error in events optimization causing data loss. "
+                   "Please report in a GitHub issue. start_time: "
+                << start_time << " end_time: " << end_time
+                << " last_eid: " << last_eid
+                << " event_identifier: " << event_identifier
+                << " event_time: " << it->first;
+            loggedWarning = true;
+          }
+
           // A previous optimized query has already visited this event.
           continue;
         }

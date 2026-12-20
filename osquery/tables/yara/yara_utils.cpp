@@ -8,6 +8,8 @@
  */
 
 #include <map>
+#include <regex>
+#include <set>
 #include <string>
 
 #include <cerrno>
@@ -25,6 +27,7 @@
 namespace osquery {
 
 DECLARE_bool(enable_yara_string);
+DECLARE_uint64(read_max);
 
 namespace {
 Status verifyRuleFilePointer(FILE* rule_file, const std::string& file_path) {
@@ -72,6 +75,20 @@ YaraCompilerCreateResult createCompiler() {
   });
 }
 
+/// The port a URI connects to, using the scheme's default when it is omitted.
+uint16_t effectivePort(const Uri& uri) {
+  if (uri.port() != 0) {
+    return uri.port();
+  }
+  if (uri.scheme() == "https") {
+    return 443;
+  }
+  if (uri.scheme() == "http") {
+    return 80;
+  }
+  return 0;
+}
+
 } // namespace
 
 bool yaraShouldSkipFile(const std::string& path, mode_t st_mode) {
@@ -80,6 +97,28 @@ bool yaraShouldSkipFile(const std::string& path, mode_t st_mode) {
     return true;
   }
 
+  return false;
+}
+
+bool isRuleUrlAllowed(const std::set<std::string>& signature_set,
+                      const std::string& url) {
+  Uri test_uri(url);
+  for (const auto& sig : signature_set) {
+    Uri sig_uri(sig);
+
+    // The uri scheme, host and path matches are case sensitive. Ports are
+    // compared after filling in the scheme default, so an omitted port and
+    // its explicit default (e.g. :443 for https) are the same endpoint.
+    if ((sig_uri.host() == test_uri.host()) &&
+        (sig_uri.scheme() == test_uri.scheme()) &&
+        (effectivePort(sig_uri) == effectivePort(test_uri))) {
+      // Check the regex pattern for the allowed URL
+      const std::regex pat(sig_uri.path());
+      if (std::regex_match(test_uri.path(), pat)) {
+        return true;
+      }
+    }
+  }
   return false;
 }
 
@@ -334,6 +373,40 @@ Status handleRuleFiles(const std::string& category,
   return Status::success();
 }
 
+int yaraScanFile(YR_RULES* rules, const std::string& path, void* user_data) {
+  // libyara mmaps the whole file, so cap scans at --read_max, the same limit
+  // readFile enforces on osquery's other file readers. A huge (or sparse)
+  // file would inflate the worker's RSS until the watchdog stops it.
+  struct stat file_stat;
+  if (::stat(path.c_str(), &file_stat) == 0 &&
+      static_cast<std::uint64_t>(file_stat.st_size) > FLAGS_read_max) {
+    VLOG(1) << "Skipping YARA scan of " << path << ": size "
+            << file_stat.st_size << " exceeds --read_max (" << FLAGS_read_max
+            << ")";
+    return ERROR_COULD_NOT_OPEN_FILE;
+  }
+
+#ifdef WIN32
+  // Windows file systems hold no FIFOs, and libyara's own open of the path
+  // shares the file with its writers. PlatformFile's shares it with readers
+  // only, so it would fail on a file another process has open for writing.
+  return yr_rules_scan_file(
+      rules, path.c_str(), SCAN_FLAGS_FAST_MODE, YARACallback, user_data, 0);
+#else
+  PlatformFile file(path, PF_OPEN_EXISTING | PF_READ | PF_REGULAR_ONLY);
+  if (!file.isValid()) {
+    return ERROR_COULD_NOT_OPEN_FILE;
+  }
+
+  return yr_rules_scan_fd(rules,
+                          file.nativeHandle(),
+                          SCAN_FLAGS_FAST_MODE,
+                          YARACallback,
+                          user_data,
+                          0);
+#endif
+}
+
 /**
  * This is the YARA callback. Used to store matching rules in the row which is
  * passed in as user_data.
@@ -385,7 +458,7 @@ int YARACallback(YR_SCAN_CONTEXT* context,
 
 Status YARAConfigParserPlugin::setUp() {
   auto obj = data_.getObject();
-  data_.add("yara", obj);
+  data_.addCopy("yara", obj);
 
   int result = yr_initialize();
   if (result != ERROR_SUCCESS) {
@@ -416,7 +489,7 @@ Status YARAConfigParserPlugin::update(const std::string& source,
     } else {
       auto obj = data_.getObject();
       data_.copyFrom(signatures, obj);
-      data_.add("signatures", obj);
+      data_.addCopy("signatures", obj);
 
       for (const auto& element : data_.doc()["signatures"].GetObject()) {
         std::string category = element.name.GetString();
@@ -461,7 +534,7 @@ Status YARAConfigParserPlugin::update(const std::string& source,
     if (file_paths.IsObject()) {
       auto obj = data_.getObject();
       data_.copyFrom(file_paths, obj);
-      data_.add("file_paths", obj);
+      data_.addCopy("file_paths", obj);
     } else {
       VLOG(1) << "YARA file_paths key is invalid";
     }

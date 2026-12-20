@@ -204,6 +204,101 @@ TEST_F(VirtualTableTests, test_tableplugin_aliases) {
   EXPECT_EQ(expected_statement, columnDefinition(response, false, false));
 }
 
+class hiddenAliasTablePlugin : public TablePlugin {
+ private:
+  TableColumns columns() const override {
+    return {
+        std::make_tuple("path", TEXT_TYPE, ColumnOptions::DEFAULT),
+        std::make_tuple("rule",
+                        TEXT_TYPE,
+                        ColumnOptions::ADDITIONAL | ColumnOptions::HIDDEN),
+    };
+  }
+
+  std::vector<std::string> aliases() const override {
+    return {"hidden_alias"};
+  }
+
+ public:
+  TableRows generate(QueryContext& context) override {
+    // Only return rows for the rule constraints, like yara.
+    TableRows results;
+    for (const auto& rule : context.constraints["rule"].getAll(EQUALS)) {
+      auto r = make_table_row();
+      r["path"] = "p";
+      r["rule"] = rule;
+      results.push_back(std::move(r));
+    }
+    return results;
+  }
+};
+
+TEST_F(VirtualTableTests, test_table_alias_hidden_columns) {
+  auto tables = RegistryFactory::get().registry("table");
+  tables->add("hidden_table", std::make_shared<hiddenAliasTablePlugin>());
+  auto dbc = SQLiteDBManager::getUnique();
+
+  for (const std::string name : {"hidden_table", "hidden_alias"}) {
+    // SELECT * leaves out the hidden column, but it can still be constrained.
+    QueryData all;
+    auto status =
+        queryInternal("SELECT * FROM " + name + " WHERE rule = 'r'", all, dbc);
+    ASSERT_TRUE(status.ok()) << name << ": " << status.getMessage();
+    EXPECT_EQ(all, QueryData({{{"path", "p"}}})) << name;
+
+    QueryData rule;
+    status = queryInternal(
+        "SELECT rule FROM " + name + " WHERE rule = 'r'", rule, dbc);
+    ASSERT_TRUE(status.ok()) << name << ": " << status.getMessage();
+    EXPECT_EQ(rule, QueryData({{{"rule", "r"}}})) << name;
+  }
+
+  // Detaching the table removes its alias too, attaching adds it back.
+  ASSERT_TRUE(detachTableInternal("hidden_table", dbc).ok());
+  QueryData results;
+  EXPECT_FALSE(
+      queryInternal("SELECT * FROM hidden_alias WHERE rule = 'r'", results, dbc)
+          .ok());
+  ASSERT_TRUE(attachTableInternal("hidden_table", dbc, false).ok());
+  EXPECT_TRUE(
+      queryInternal("SELECT * FROM hidden_alias WHERE rule = 'r'", results, dbc)
+          .ok());
+}
+
+TEST_F(VirtualTableTests, test_table_alias_planner_tables) {
+  auto tables = RegistryFactory::get().registry("table");
+  tables->add("hidden_table", std::make_shared<hiddenAliasTablePlugin>());
+  auto dbc = SQLiteDBManager::getUnique();
+
+  // Event subscribers are looked up by the canonical table name.
+  QueryPlanner planner("SELECT path FROM hidden_alias", dbc);
+  EXPECT_EQ(planner.tables(), std::vector<std::string>{"hidden_table"});
+}
+
+TEST_F(VirtualTableTests, test_table_alias_affected_tables) {
+  auto tables = RegistryFactory::get().registry("table");
+  tables->add("hidden_table", std::make_shared<hiddenAliasTablePlugin>());
+  auto dbc = SQLiteDBManager::getUnique();
+
+  QueryData results;
+  ASSERT_TRUE(queryInternal("SELECT * FROM hidden_table WHERE rule = 'r' UNION "
+                            "ALL SELECT * FROM hidden_alias WHERE rule = 'r'",
+                            results,
+                            dbc)
+                  .ok());
+
+  // Both tables' planning state is cleared, not just one of them.
+  std::vector<std::shared_ptr<VirtualTableContent>> contents;
+  for (const auto& table : dbc->affected_tables_) {
+    contents.push_back(table.second);
+  }
+  ASSERT_EQ(contents.size(), 2U);
+  dbc->clearAffectedTables();
+  for (const auto& content : contents) {
+    EXPECT_TRUE(content->constraints.empty());
+  }
+}
+
 TEST_F(VirtualTableTests, test_sqlite3_attach_vtable) {
   auto table = std::make_shared<sampleTablePlugin>();
   table->setName("sample");
@@ -923,6 +1018,102 @@ TEST_F(VirtualTableTests, test_indexing_costs) {
   EXPECT_EQ(10U, j->scans);
 }
 
+// A table that generates only the rows named by getAll<int>(EQUALS), and
+// scans everything when there are none, must still answer range-only queries.
+// getAll<T> used to ignore the operator, so "i > 50" was read as "i = 50":
+// the table generated only row 50, which SQLite's recheck then filtered out
+// (#9351).
+TEST_F(VirtualTableTests, test_indexed_table_with_range_only_constraint) {
+  auto dbc = SQLiteDBManager::getUnique();
+  auto table_registry = RegistryFactory::get().registry("table");
+
+  auto i = std::make_shared<indexIOptimizedTablePlugin>();
+  table_registry->add("index_i_range", i);
+  attachTableInternal("index_i_range", dbc, false);
+
+  // Range only: a full scan, filtered by SQLite to i = 51..99.
+  QueryData results;
+  ASSERT_TRUE(
+      queryInternal("SELECT i FROM index_i_range WHERE i > 50", results, dbc)
+          .ok());
+  dbc->clearAffectedTables();
+  EXPECT_EQ(results.size(), 49U);
+
+  // Equality plus a range: only the equality value is looked up.
+  results.clear();
+  const std::string equality_and_range =
+      "SELECT i FROM index_i_range WHERE i = 7 AND i < 100";
+  ASSERT_TRUE(queryInternal(equality_and_range, results, dbc).ok());
+  dbc->clearAffectedTables();
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_EQ(results[0]["i"], "7");
+}
+
+// Follows the common table pattern: if exists(EQUALS), generate only the rows
+// with those values, otherwise generate every row (#9353).
+class existsEqualsTablePlugin : public TablePlugin {
+ private:
+  TableColumns columns() const override {
+    return {
+        std::make_tuple("id", INTEGER_TYPE, ColumnOptions::INDEX),
+        std::make_tuple("name", TEXT_TYPE, ColumnOptions::INDEX),
+    };
+  }
+
+ public:
+  TableRows generate(QueryContext& context) override {
+    auto by_id = context.constraints["id"].exists(EQUALS);
+    auto ids = context.constraints["id"].getAll(EQUALS);
+    auto by_name = context.constraints["name"].exists(EQUALS);
+    auto names = context.constraints["name"].getAll(EQUALS);
+
+    TableRows results;
+    for (size_t i = 0; i < 100; i++) {
+      auto id = std::to_string(i);
+      auto name = "name_" + id;
+      if ((by_id && ids.count(id) == 0) ||
+          (by_name && names.count(name) == 0)) {
+        continue;
+      }
+      results.push_back(make_table_row({{"id", id}, {"name", name}}));
+    }
+    return results;
+  }
+};
+
+TEST_F(VirtualTableTests, test_exists_equals_ignores_non_equality_operators) {
+  auto dbc = SQLiteDBManager::getUnique();
+  auto table_registry = RegistryFactory::get().registry("table");
+
+  auto table = std::make_shared<existsEqualsTablePlugin>();
+  table_registry->add("exists_equals", table);
+  attachTableInternal("exists_equals", dbc, false);
+
+  auto run = [&dbc](const std::string& sql) {
+    QueryData results;
+    EXPECT_TRUE(queryInternal(sql, results, dbc).ok()) << sql;
+    dbc->clearAffectedTables();
+    return results;
+  };
+
+  // SQLite passes OFFSET (74) to the table as a constraint on its first
+  // column. It shares the EQUALS bit, so exists(EQUALS) used to be true and
+  // the table generated no rows.
+  auto results = run("SELECT id FROM exists_equals LIMIT 5 OFFSET 10");
+  ASSERT_EQ(results.size(), 5U);
+  EXPECT_EQ(results[0]["id"], "10");
+  EXPECT_EQ(results[4]["id"], "14");
+
+  // GLOB (66) also shares the EQUALS bit.
+  results = run("SELECT id FROM exists_equals WHERE name GLOB 'name_1*'");
+  EXPECT_EQ(results.size(), 11U);
+
+  // Equality constraints still select only their rows.
+  results = run("SELECT id FROM exists_equals WHERE id = 7");
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_EQ(results[0]["id"], "7");
+}
+
 class colsUsedTablePlugin : public TablePlugin {
  private:
   TableColumns columns() const override {
@@ -1180,6 +1371,66 @@ TEST_F(VirtualTableTests, test_noindex_constraints) {
   ASSERT_EQ("0", results[1]["straints"]);
 }
 
+/*
+ * An OPTIMIZED column gets its whole IN list in one xFilter call. SQLite
+ * calls xFilter again for every outer row of a join, and for every value of
+ * an IN on another index column, and each call must still see the list.
+ * Like a required column, the table returns nothing without a name.
+ */
+struct OptimizedInTestTablePlugin : public TablePlugin {
+  TableColumns columns() const override {
+    return {
+        std::make_tuple(
+            "name", TEXT_TYPE, ColumnOptions::INDEX | ColumnOptions::OPTIMIZED),
+        std::make_tuple("id", INTEGER_TYPE, ColumnOptions::INDEX),
+    };
+  }
+
+  TableRows generate(QueryContext& context) override {
+    scans++;
+
+    TableRows tr;
+    auto ids = context.constraints["id"].getAll(EQUALS);
+    auto id = ids.empty() ? std::string("0") : *ids.begin();
+    for (const auto& name : context.constraints["name"].getAll(EQUALS)) {
+      tr.push_back(make_table_row({{"name", name}, {"id", id}}));
+    }
+    return tr;
+  }
+
+  size_t scans{0};
+};
+
+TEST_F(VirtualTableTests, test_optimized_in_constraint_reused) {
+  auto dbc = SQLiteDBManager::getUnique();
+  auto table_registry = RegistryFactory::get().registry("table");
+
+  auto tablePlugin = std::make_shared<OptimizedInTestTablePlugin>();
+  table_registry->add("optin", tablePlugin);
+  attachTableInternal("optin", dbc, false);
+
+  QueryData results;
+  queryInternal(
+      "SELECT t.n, o.name FROM (SELECT 1 AS n UNION ALL SELECT 2) t "
+      "CROSS JOIN optin o WHERE o.name IN ('alpha', 'beta')",
+      results,
+      dbc);
+  EXPECT_EQ(2U, tablePlugin->scans);
+  EXPECT_EQ(4U, results.size());
+
+  results.clear();
+  tablePlugin->scans = 0;
+  queryInternal(
+      "SELECT id, name FROM optin WHERE id IN (1, 2) AND name IN ('alpha', "
+      "'beta')",
+      results,
+      dbc);
+  dbc->clearAffectedTables();
+
+  EXPECT_EQ(2U, tablePlugin->scans);
+  EXPECT_EQ(4U, results.size());
+}
+
 class exceptionalTablePlugin : public TablePlugin {
  private:
   TableColumns columns() const override {
@@ -1224,6 +1475,46 @@ TEST_F(VirtualTableTests, test_table_exceptions) {
         std::runtime_error);
   }
   FLAGS_ignore_table_exceptions = backup_flag;
+}
+
+namespace tables {
+namespace sqlite {
+std::string getTableDocHint(const std::string& name);
+} // namespace sqlite
+} // namespace tables
+
+class docHintTablePlugin : public TablePlugin {
+ private:
+  TableColumns columns() const override {
+    return {
+        std::make_tuple("col1", TEXT_TYPE, ColumnOptions::DEFAULT),
+    };
+  }
+
+ public:
+  TableRows generate(QueryContext& context) override {
+    return TableRows();
+  }
+};
+
+TEST_F(VirtualTableTests, test_table_doc_hint) {
+  // A built-in table links to the osquery schema.
+  EXPECT_EQ(tables::sqlite::getTableDocHint("processes"),
+            "Please see the table documentation: "
+            "https://osquery.io/schema/#processes");
+
+  // A table provided by an extension is not in the osquery schema. Create the
+  // connection before registering the table, since getUnique() attaches every
+  // registered table as a non-extension table.
+  auto dbc = SQLiteDBManager::getUnique();
+  auto registry = RegistryFactory::get().registry("table");
+  registry->add("doc_hint_extension_table",
+                std::make_shared<docHintTablePlugin>());
+  attachTableInternal("doc_hint_extension_table", dbc, true);
+
+  auto hint = tables::sqlite::getTableDocHint("doc_hint_extension_table");
+  EXPECT_EQ(hint.find("osquery.io"), std::string::npos) << hint;
+  EXPECT_NE(hint.find("provided by an extension"), std::string::npos) << hint;
 }
 
 } // namespace osquery

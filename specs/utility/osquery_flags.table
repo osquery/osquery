@@ -5,7 +5,7 @@ schema([
     Column("type", TEXT, "Flag type"),
     Column("description", TEXT, "Flag description"),
     Column("default_value", TEXT, "Flag default value"),
-    Column("value", TEXT, "Flag value"),
+    Column("value", TEXT, "Flag value; flags that hold a credential show <redacted> when set and are empty when not"),
     Column("shell_only", INTEGER, "Is the flag shell only?"),
 ])
 attributes(utility=True)

@@ -27,7 +27,30 @@ const std::vector<std::string> kShellHistoryFiles = {
     ".zhistory",
     ".history",
     ".sh_history",
+    ".ash_history",
 };
+
+namespace {
+
+void unmetafyZshCommand(std::string& command) {
+  // Mirror unmetafy() in zsh's Src/utils.c: 0x83 escapes the next byte by
+  // XORing it with 32. A trailing 0x83 remains unchanged.
+  std::size_t write_index = 0;
+
+  for (std::size_t read_index = 0; read_index < command.size(); ++read_index) {
+    auto byte = static_cast<unsigned char>(command[read_index]);
+    if (byte == 0x83 && read_index + 1 < command.size()) {
+      byte = static_cast<unsigned char>(
+          static_cast<unsigned char>(command[++read_index]) ^ 0x20);
+    }
+
+    command[write_index++] = static_cast<char>(byte);
+  }
+
+  command.resize(write_index);
+}
+
+} // namespace
 
 struct HistoryState {
   std::string content;
@@ -40,73 +63,78 @@ void genShellHistoryFromFile(
     const std::string& uid,
     const boost::filesystem::path& history_file,
     std::function<void(DynamicTableRowHolder& row)> predicate) {
-  struct HistoryState hState;
+  struct HistoryState history_state;
+  const auto filename = history_file.filename().string();
+  const bool is_zsh_history =
+      filename == ".zsh_history" || filename == ".zhistory";
 
-  auto parseLine =
-      [&hState, &uid, &history_file, &predicate](std::string& line) {
-        std::smatch bash_timestamp_matches;
-        std::smatch zsh_timestamp_matches;
+  auto parseLine = [&history_state,
+                    &uid,
+                    &history_file,
+                    &predicate,
+                    is_zsh_history](std::string& line) {
+    std::smatch bash_timestamp_matches;
+    std::smatch zsh_timestamp_matches;
 
-        if (hState.prev_bash_timestamp.empty() &&
-            std::regex_search(
-                line, bash_timestamp_matches, hState.bash_timestamp_rx)) {
-          hState.prev_bash_timestamp = bash_timestamp_matches[1];
-          return;
-        }
-
-        auto r = make_table_row();
-
-        if (!hState.prev_bash_timestamp.empty()) {
-          r["time"] = INTEGER(hState.prev_bash_timestamp);
-          r["command"] = std::move(line);
-          hState.prev_bash_timestamp.clear();
-        } else if (std::regex_search(
-                       line, zsh_timestamp_matches, hState.zsh_timestamp_rx)) {
-          std::string timestamp = zsh_timestamp_matches[1];
-          r["time"] = INTEGER(timestamp);
-          r["command"] = zsh_timestamp_matches[2];
-        } else {
-          r["time"] = INTEGER(0);
-          r["command"] = std::move(line);
-        }
-
-        r["uid"] = uid;
-        r["history_file"] = history_file.string();
-        predicate(r);
-      };
-
-  auto parseChunk = [&hState, &parseLine](std::string& buffer, size_t size) {
-    // We may be appending this chunk to the end of the previous.
-    if (buffer.size() == size) {
-      hState.content += std::move(buffer);
-    } else {
-      hState.content += buffer.substr(0, size);
+    if (history_state.prev_bash_timestamp.empty() &&
+        std::regex_search(
+            line, bash_timestamp_matches, history_state.bash_timestamp_rx)) {
+      history_state.prev_bash_timestamp = bash_timestamp_matches[1];
+      return;
     }
+
+    auto r = make_table_row();
+
+    if (!history_state.prev_bash_timestamp.empty()) {
+      r["time"] = INTEGER(history_state.prev_bash_timestamp);
+      r["command"] = std::move(line);
+      history_state.prev_bash_timestamp.clear();
+    } else if (std::regex_search(line,
+                                 zsh_timestamp_matches,
+                                 history_state.zsh_timestamp_rx)) {
+      std::string timestamp = zsh_timestamp_matches[1];
+      r["time"] = INTEGER(timestamp);
+      r["command"] = zsh_timestamp_matches[2];
+    } else {
+      r["time"] = INTEGER(0);
+      r["command"] = std::move(line);
+    }
+
+    if (is_zsh_history) {
+      unmetafyZshCommand(r["command"]);
+    }
+
+    r["uid"] = uid;
+    r["history_file"] = history_file.string();
+    predicate(r);
+  };
+
+  auto parseChunk = [&history_state, &parseLine](std::string_view buffer) {
+    history_state.content += buffer;
 
     // Search for newlines and parse each.
     size_t last_newline = 0;
-    auto newline = hState.content.find('\n');
+    auto newline = history_state.content.find('\n');
     while (newline != std::string::npos) {
-      auto line = hState.content.substr(last_newline, newline - last_newline);
+      auto line =
+          history_state.content.substr(last_newline, newline - last_newline);
       parseLine(line);
 
       last_newline = newline + 1;
-      newline = hState.content.find('\n', last_newline);
+      newline = history_state.content.find('\n', last_newline);
     }
 
-    if (last_newline != hState.content.size() - 1) {
-      // We need to buffer the end of the string.
-      hState.content = hState.content.substr(last_newline);
-    }
+    // We need to buffer the end of the string.
+    history_state.content.erase(0, last_newline);
   };
 
-  if (!readFile(history_file, 0, 4096, false, parseChunk, false)) {
+  if (!readFile(history_file, parseChunk)) {
     return;
   }
 
   // Parse the final line.
-  if (!hState.content.empty()) {
-    parseLine(hState.content);
+  if (!history_state.content.empty()) {
+    parseLine(history_state.content);
   }
 }
 
