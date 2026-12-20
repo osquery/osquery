@@ -11,6 +11,8 @@
 ** This file is generated. Do not modify it manually!
 */
 
+#pragma once
+
 #include <cstdint>
 
 #include <osquery/core/tables.h>

@@ -17,6 +17,8 @@
 
 #include <ShlGuid.h>
 #include <shellapi.h>
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 #include <fstream>
@@ -295,7 +297,7 @@ TEST_F(FileTests, test_namespace_constraint) {
   const auto data = execute_query(
       "select path, pid_with_namespace from file where path = '" + path +
       "' and pid_with_namespace = " + std::to_string(::getpid()));
-  if (data.empty()) {
+  if (data.empty() && ::geteuid() != 0) {
     GTEST_SKIP() << "namespace IPC is unavailable for the test process";
   }
 
