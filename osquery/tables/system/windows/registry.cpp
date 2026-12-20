@@ -285,6 +285,10 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
                               nullptr,
                               nullptr,
                               &ftLastWriteTime);
+      // A concurrent deletion can make the original count stale.
+      if (retCode == ERROR_NO_MORE_ITEMS) {
+        break;
+      }
       if (retCode != ERROR_SUCCESS) {
         return Status(retCode, "Failed to enumerate registry key");
       }
@@ -320,6 +324,9 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
                             nullptr,
                             nullptr,
                             nullptr);
+    if (retCode == ERROR_NO_MORE_ITEMS) {
+      break;
+    }
     if (retCode != ERROR_SUCCESS) {
       return Status(retCode, "Failed to enumerate registry values");
     }
@@ -327,26 +334,28 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
     DWORD lpData = 0;
     DWORD lpType;
 
-    // Get the required size
-    retCode = RegGetValueW(hRegistryHandle.get(),
-                           nullptr,
-                           achValue.get(),
-                           RRF_RT_ANY,
-                           &lpType,
-                           nullptr,
-                           &lpData);
-
-    if (retCode != ERROR_SUCCESS) {
-      return Status(retCode, "Failed to query registry value size");
-    }
-
-    // Empty values still have a name and type to report.
     std::unique_ptr<BYTE[]> bpDataBuff;
-    if (lpData != 0) {
-      bpDataBuff = std::make_unique<BYTE[]>(lpData);
+    // A writer can grow the value between sizing and reading it. Query
+    // the size again once, without letting a busy writer stall the scan.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      retCode = RegGetValueW(hRegistryHandle.get(),
+                             nullptr,
+                             achValue.get(),
+                             RRF_RT_ANY,
+                             &lpType,
+                             nullptr,
+                             &lpData);
+      if (retCode == ERROR_FILE_NOT_FOUND) {
+        break;
+      }
+      if (retCode != ERROR_SUCCESS) {
+        return Status(retCode, "Failed to query registry value size");
+      }
+      if (lpData == 0) {
+        break;
+      }
 
-      // Read the registry value data ensuring correct handling of
-      // non-terminated strings
+      bpDataBuff = std::make_unique<BYTE[]>(lpData);
       retCode = RegGetValueW(hRegistryHandle.get(),
                              nullptr,
                              achValue.get(),
@@ -354,10 +363,18 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
                              &lpType,
                              bpDataBuff.get(),
                              &lpData);
-
-      if (retCode != ERROR_SUCCESS) {
-        return Status(retCode, "Failed to query registry value");
+      if (retCode != ERROR_MORE_DATA) {
+        break;
       }
+      bpDataBuff.reset();
+    }
+
+    // Skip a value that disappeared or kept growing.
+    if (retCode == ERROR_FILE_NOT_FOUND || retCode == ERROR_MORE_DATA) {
+      continue;
+    }
+    if (retCode != ERROR_SUCCESS) {
+      return Status(retCode, "Failed to query registry value");
     }
 
     Row r;
