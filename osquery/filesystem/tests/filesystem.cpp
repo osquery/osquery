@@ -40,6 +40,8 @@
 #include <osquery/logger/logger.h>
 #include <osquery/process/process.h>
 #include <osquery/utils/info/platform_type.h>
+#include <osquery/utils/scope_guard.h>
+#include <osquery/utils/system/env.h>
 
 #ifdef WIN32
 #include "winbase.h"
@@ -60,6 +62,7 @@ const std::vector<std::string> kFileNameList{
 }
 
 DECLARE_uint64(read_max);
+DECLARE_uint64(glob_max_files);
 
 Status listInAbsoluteDirectory(const fs::path& path,
                                std::vector<std::string>& results,
@@ -442,6 +445,43 @@ TEST_F(FilesystemTests, test_wildcard_double) {
                            .string()));
 }
 
+TEST_F(FilesystemTests, test_glob_max_files_limit) {
+  auto orig_max = FLAGS_glob_max_files;
+  FLAGS_glob_max_files = 5;
+
+  std::vector<std::string> results;
+  auto status = resolveFilePattern(fake_directory_ / "%%", results);
+  FLAGS_glob_max_files = orig_max;
+
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(results.size(), 5U);
+}
+
+TEST_F(FilesystemTests, test_glob_max_files_prepopulated_vector) {
+  auto orig_max = FLAGS_glob_max_files;
+  FLAGS_glob_max_files = 5;
+
+  std::vector<std::string> results = {"/dummy/1", "/dummy/2", "/dummy/3"};
+  auto status = resolveFilePattern(fake_directory_ / "%%", results);
+  FLAGS_glob_max_files = orig_max;
+
+  EXPECT_TRUE(status.ok());
+  // Pre-existing entries should not count toward current glob's cap
+  EXPECT_EQ(results.size(), 8U);
+}
+
+TEST_F(FilesystemTests, test_glob_max_files_one_below_total) {
+  auto orig_max = FLAGS_glob_max_files;
+  FLAGS_glob_max_files = 19;
+
+  std::vector<std::string> results;
+  auto status = resolveFilePattern(fake_directory_ / "%%", results);
+  FLAGS_glob_max_files = orig_max;
+
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(results.size(), 19U);
+}
+
 TEST_F(FilesystemTests, test_wildcard_double_folders) {
   std::vector<std::string> results;
   resolveFilePattern(fake_directory_ / "%%", results, GLOB_FOLDERS);
@@ -532,15 +572,60 @@ TEST_F(FilesystemTests, test_safe_permissions) {
   EXPECT_TRUE(safePermissions(system_root_, path_1));
 
   // A file with a directory.mode & 0x1000 fails.
-  EXPECT_FALSE(safePermissions(tmp_path_, path_1));
+  std::string reason;
+  EXPECT_FALSE(safePermissions(tmp_path_, path_1, false, &reason));
+  EXPECT_EQ(reason,
+            "parent directory " + tmp_path_ + " is a temporary directory");
 
-  // A directory for a file will fail.
-  EXPECT_FALSE(safePermissions(system_root_, path_2));
+  // A directory for a file will fail. On Windows, the first check only
+  // accepts regular files, so a directory fails as inaccessible.
+  EXPECT_FALSE(safePermissions(system_root_, path_2, false, &reason));
+  if (isPlatform(PlatformType::TYPE_WINDOWS)) {
+    EXPECT_EQ(reason, "file does not exist or is not accessible");
+  } else {
+    EXPECT_EQ(reason, "path is a directory, not a file");
+  }
 
   // A root-owned file is appropriate
   if (!isPlatform(PlatformType::TYPE_WINDOWS)) {
     EXPECT_TRUE(safePermissions("/", "/dev/zero"));
   }
+}
+
+TEST_F(FilesystemTests, test_safe_permissions_failure_reasons) {
+  // The owner-exec and world-writable checks follow POSIX semantics.
+  if (isPlatform(PlatformType::TYPE_WINDOWS)) {
+    GTEST_SKIP() << "POSIX permission semantics";
+  }
+
+  fs::path test_file(fake_directory_ / "reasons_test.sh");
+  {
+    std::ofstream output(test_file.string());
+    output << "#!/bin/sh\n";
+  }
+
+  std::string reason;
+
+  // A nonexistent file fails access.
+  EXPECT_FALSE(safePermissions(
+      system_root_, fake_directory_ / "does_not_exist.sh", true, &reason));
+  EXPECT_EQ(reason, "file does not exist or is not accessible");
+
+  // A file without the owner exec bit fails the executable check.
+  ::chmod(test_file.string().c_str(), 0644);
+  EXPECT_FALSE(safePermissions(system_root_, test_file, true, &reason));
+  EXPECT_EQ(reason, "file is not executable by its owner");
+
+  // An executable but world-writable file fails the permissions check.
+  ::chmod(test_file.string().c_str(), 0777);
+  EXPECT_FALSE(safePermissions(system_root_, test_file, true, &reason));
+  EXPECT_EQ(reason, "file is writable by other users");
+
+  // Executable and not world-writable passes.
+  ::chmod(test_file.string().c_str(), 0755);
+  EXPECT_TRUE(safePermissions(system_root_, test_file, true, &reason));
+
+  fs::remove(test_file);
 }
 
 TEST_F(FilesystemTests, test_read_proc) {
@@ -1068,5 +1153,34 @@ TEST_F(FilesystemTests, test_archive_preserves_metadata) {
 
   archive_read_free(a);
 }
+
+#ifndef WIN32
+TEST_F(FilesystemTests, test_osquery_home_directory_is_private) {
+  // The home directory holds the shell database and the shell's extensions
+  // socket, so no other local user may enter it. osqueryHomeDirectory() caches
+  // its answer in a function static, so this is the only test here that calls
+  // it, and HOME has to be pointed at a directory this test owns before the
+  // first call.
+  auto home = test_working_dir_ / "home";
+  ASSERT_TRUE(fs::create_directories(home));
+
+  auto saved_home = getEnvVar("HOME");
+  ASSERT_TRUE(setEnvVar("HOME", home.string()));
+  auto const restore_home = scope_guard::create([&saved_home]() {
+    if (saved_home.is_initialized()) {
+      setEnvVar("HOME", *saved_home);
+    } else {
+      unsetEnvVar("HOME");
+    }
+  });
+
+  auto osquery_home = osqueryHomeDirectory();
+  ASSERT_EQ(osquery_home, (home / ".osquery").string());
+
+  struct stat sb;
+  ASSERT_EQ(0, ::stat(osquery_home.c_str(), &sb));
+  EXPECT_EQ(static_cast<mode_t>(S_IRWXU), sb.st_mode & 0777);
+}
+#endif
 
 } // namespace osquery

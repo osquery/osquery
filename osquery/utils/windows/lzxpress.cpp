@@ -13,12 +13,23 @@
 
 #include <winternl.h>
 
+#include <string>
+
 namespace osquery {
 namespace {
 
 #ifndef STATUS_SUCCESS
 #define STATUS_SUCCESS 0
 #endif
+
+// The uncompressed size comes from the file, so a file of a few bytes could
+// ask for a 4 GiB allocation. Real prefetch files are far smaller than this
+// limit, which also keeps a hostile one well under the watchdog's default
+// memory limit.
+constexpr unsigned long kMaxUncompressedSize = 32ul * 1024 * 1024;
+
+// The compressed data follows an 8-byte header (signature and size).
+constexpr size_t kCompressedHeaderSize = 8;
 
 typedef NTSTATUS(WINAPI* RTLDECOMPRESSBUFFEREX)(_In_ USHORT format,
                                                 _Out_ PUCHAR uncompressedBuffer,
@@ -37,6 +48,16 @@ typedef NTSTATUS(WINAPI* RTLGETCOMPRESSIONWORKSPACESIZE)(
 
 ExpectedDecompressData decompressLZxpress(std::vector<UCHAR>& prefetch_data,
                                           unsigned long size) {
+  if (prefetch_data.size() < kCompressedHeaderSize) {
+    return ExpectedDecompressData::failure(ConversionError::InvalidArgument,
+                                           "Compressed data is truncated");
+  }
+  if (size == 0 || size > kMaxUncompressedSize) {
+    return ExpectedDecompressData::failure(
+        ConversionError::InvalidArgument,
+        "Uncompressed size is out of range: " + std::to_string(size));
+  }
+
   RTLGETCOMPRESSIONWORKSPACESIZE RtlGetCompressionWorkSpaceSize;
   RTLDECOMPRESSBUFFEREX RtlDecompressBufferEx;
 
@@ -72,18 +93,20 @@ ExpectedDecompressData decompressLZxpress(std::vector<UCHAR>& prefetch_data,
   std::vector<UCHAR> output_buffer;
   output_buffer.resize(size);
 
-  ULONG buffer_size = static_cast<ULONG>(prefetch_data.size() - 8);
+  ULONG buffer_size =
+      static_cast<ULONG>(prefetch_data.size() - kCompressedHeaderSize);
   ULONG final_size = 0ul;
   std::vector<PVOID> fragment_workspace;
   fragment_workspace.resize(fragmentWorkSpaceSize);
 
-  auto decom_results = RtlDecompressBufferEx(COMPRESSION_FORMAT_XPRESS_HUFF,
-                                             output_buffer.data(),
-                                             size,
-                                             &prefetch_data[8],
-                                             buffer_size,
-                                             &final_size,
-                                             fragment_workspace.data());
+  auto decom_results =
+      RtlDecompressBufferEx(COMPRESSION_FORMAT_XPRESS_HUFF,
+                            output_buffer.data(),
+                            size,
+                            &prefetch_data[kCompressedHeaderSize],
+                            buffer_size,
+                            &final_size,
+                            fragment_workspace.data());
   if (decom_results != STATUS_SUCCESS) {
     return ExpectedDecompressData::failure(ConversionError::InvalidArgument,
                                            "Failed to decompress data");
