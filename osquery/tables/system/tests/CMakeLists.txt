@@ -50,6 +50,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       linux/secureboot_certificates_tests.cpp
       linux/selinux_settings_tests.cpp
       linux/tpm_info_tests.cpp
+      linux/usb_devices_tests.cpp
       linux/yum_sources_tests.cpp
     )
   elseif(DEFINED PLATFORM_MACOS)
@@ -66,10 +67,13 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       darwin/mdfind_tests.cpp
       darwin/packages_tests.cpp
       darwin/processes_tests.cpp
+      darwin/quicklook_cache_tests.cpp
       darwin/smc_tests.cpp
+      darwin/sysctl_utils_tests.cpp
       darwin/startup_items_tests.mm
       darwin/system_extensions_test.cpp
       darwin/signature_tests.mm
+      darwin/unified_log_tests.mm
       darwin/keychain_test.cpp
     )
   elseif(DEFINED PLATFORM_WINDOWS)

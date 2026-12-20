@@ -330,6 +330,7 @@ function(generateOsqueryTablesSystemSystemtable)
 
   set(public_header_files
     efi_misc.h
+    hash.h
     intel_me.hpp
     secureboot.hpp
     smbios_utils.h
@@ -369,6 +370,7 @@ function(generateOsqueryTablesSystemSystemtable)
       linux/processes.h
       linux/smbios_utils.h
       linux/tpm_info.h
+      linux/usb_devices.h
     )
 
   elseif(DEFINED PLATFORM_MACOS)

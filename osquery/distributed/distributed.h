@@ -283,6 +283,10 @@ class Distributed {
    *    then its corresponding distributed query in "queries" is enqueued.
    *  - If a discovery query in "discovery" returns no results, then its
    *    corresponding distributed query in "queries" is not enqueued.
+   *  - If a discovery query in "discovery" fails, then its corresponding
+   *    distributed query in "queries" is not enqueued, and is reported as
+   *    failed with the discovery query's error. The rest of "work" is still
+   *    accepted.
    *
    * @param work is the string from DistributedPlugin::getQueries
    * @return a Status indicating the success or failure of the operation
@@ -379,5 +383,6 @@ class Distributed {
   FRIEND_TEST(DistributedTests, test_accept_work_basic);
   FRIEND_TEST(DistributedTests, test_accept_work_with_discovery);
   FRIEND_TEST(DistributedTests, test_accept_work_with_discovery_all_fail);
+  FRIEND_TEST(DistributedTests, test_accept_work_with_discovery_error);
 };
 } // namespace osquery

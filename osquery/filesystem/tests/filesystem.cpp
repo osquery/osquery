@@ -40,6 +40,8 @@
 #include <osquery/logger/logger.h>
 #include <osquery/process/process.h>
 #include <osquery/utils/info/platform_type.h>
+#include <osquery/utils/scope_guard.h>
+#include <osquery/utils/system/env.h>
 
 #ifdef WIN32
 #include "winbase.h"
@@ -60,6 +62,7 @@ const std::vector<std::string> kFileNameList{
 }
 
 DECLARE_uint64(read_max);
+DECLARE_uint64(glob_max_files);
 
 Status listInAbsoluteDirectory(const fs::path& path,
                                std::vector<std::string>& results,
@@ -440,6 +443,43 @@ TEST_F(FilesystemTests, test_wildcard_double) {
                        fs::path(fake_directory_ / "deep1/deep2/level2.txt")
                            .make_preferred()
                            .string()));
+}
+
+TEST_F(FilesystemTests, test_glob_max_files_limit) {
+  auto orig_max = FLAGS_glob_max_files;
+  FLAGS_glob_max_files = 5;
+
+  std::vector<std::string> results;
+  auto status = resolveFilePattern(fake_directory_ / "%%", results);
+  FLAGS_glob_max_files = orig_max;
+
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(results.size(), 5U);
+}
+
+TEST_F(FilesystemTests, test_glob_max_files_prepopulated_vector) {
+  auto orig_max = FLAGS_glob_max_files;
+  FLAGS_glob_max_files = 5;
+
+  std::vector<std::string> results = {"/dummy/1", "/dummy/2", "/dummy/3"};
+  auto status = resolveFilePattern(fake_directory_ / "%%", results);
+  FLAGS_glob_max_files = orig_max;
+
+  EXPECT_TRUE(status.ok());
+  // Pre-existing entries should not count toward current glob's cap
+  EXPECT_EQ(results.size(), 8U);
+}
+
+TEST_F(FilesystemTests, test_glob_max_files_one_below_total) {
+  auto orig_max = FLAGS_glob_max_files;
+  FLAGS_glob_max_files = 19;
+
+  std::vector<std::string> results;
+  auto status = resolveFilePattern(fake_directory_ / "%%", results);
+  FLAGS_glob_max_files = orig_max;
+
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(results.size(), 19U);
 }
 
 TEST_F(FilesystemTests, test_wildcard_double_folders) {
@@ -1113,5 +1153,34 @@ TEST_F(FilesystemTests, test_archive_preserves_metadata) {
 
   archive_read_free(a);
 }
+
+#ifndef WIN32
+TEST_F(FilesystemTests, test_osquery_home_directory_is_private) {
+  // The home directory holds the shell database and the shell's extensions
+  // socket, so no other local user may enter it. osqueryHomeDirectory() caches
+  // its answer in a function static, so this is the only test here that calls
+  // it, and HOME has to be pointed at a directory this test owns before the
+  // first call.
+  auto home = test_working_dir_ / "home";
+  ASSERT_TRUE(fs::create_directories(home));
+
+  auto saved_home = getEnvVar("HOME");
+  ASSERT_TRUE(setEnvVar("HOME", home.string()));
+  auto const restore_home = scope_guard::create([&saved_home]() {
+    if (saved_home.is_initialized()) {
+      setEnvVar("HOME", *saved_home);
+    } else {
+      unsetEnvVar("HOME");
+    }
+  });
+
+  auto osquery_home = osqueryHomeDirectory();
+  ASSERT_EQ(osquery_home, (home / ".osquery").string());
+
+  struct stat sb;
+  ASSERT_EQ(0, ::stat(osquery_home.c_str(), &sb));
+  EXPECT_EQ(static_cast<mode_t>(S_IRWXU), sb.st_mode & 0777);
+}
+#endif
 
 } // namespace osquery
