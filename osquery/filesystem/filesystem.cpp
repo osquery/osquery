@@ -8,6 +8,7 @@
  */
 
 #include <codecvt>
+#include <memory>
 #include <set>
 #include <sstream>
 
@@ -56,6 +57,12 @@ namespace {
 const size_t kMaxRecursiveGlobs = 64;
 
 constexpr std::size_t kBlockSize = 16384;
+
+/// The streaming readFile (used for hashing) reads in larger blocks, for
+/// 4x fewer read() calls on multi-GB file_events traffic. Kept separate
+/// from kBlockSize: the string readFile sizes its unknown-size reads with
+/// it, and those /proc reads gain nothing from a bigger block.
+constexpr std::size_t kStreamingBlockSize = 65536;
 
 Status checkFileReadLimit(std::size_t file_size,
                           const fs::path& path,
@@ -142,10 +149,11 @@ Status readFile(const fs::path& path,
 
   ssize_t res = 0;
   std::size_t total_bytes = 0;
-  char buffer[kBlockSize];
+  // Heap allocated, to keep the large block off the stack and unzeroed.
+  const std::unique_ptr<char[]> buffer(new char[kStreamingBlockSize]);
 
   do {
-    res = file_handle.read(buffer, kBlockSize);
+    res = file_handle.read(buffer.get(), kStreamingBlockSize);
 
     // EOF
     if (res == 0) {
@@ -160,7 +168,7 @@ Status readFile(const fs::path& path,
         return status;
       }
 
-      predicate({buffer, static_cast<std::size_t>(res)});
+      predicate({buffer.get(), static_cast<std::size_t>(res)});
     }
   } while (res > 0 || (!isSpecialFile && file_handle.hasPendingIo()));
 

@@ -93,6 +93,25 @@ TEST(SipHash24Tests, input_split_across_updates) {
   EXPECT_EQ(whole.digest(), split_digest);
 }
 
+TEST(SipHash24Tests, every_split_matches_reference_vectors) {
+  // Every split point, so the drain, the word loop and the tail all run
+  // in every combination.
+  unsigned char input[64];
+  for (size_t i = 0; i < sizeof(input); ++i) {
+    input[i] = static_cast<unsigned char>(i);
+  }
+
+  for (size_t length = 0; length < 64; ++length) {
+    for (size_t split = 0; split <= length; ++split) {
+      SipHash24 hash(kKey0, kKey1);
+      hash.update(input, split);
+      hash.update(input + split, length - split);
+      EXPECT_EQ(hash.digest(), kExpected[length])
+          << "length " << length << ", split at " << split;
+    }
+  }
+}
+
 TEST(SipHash24Tests, different_keys_differ) {
   const char* input = "some untrusted input";
   SipHash24 first(0, 0);
