@@ -336,24 +336,28 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
                            nullptr,
                            &lpData);
 
-    if ((retCode != ERROR_SUCCESS) || (lpData == 0)) {
+    if (retCode != ERROR_SUCCESS) {
       return Status(retCode, "Failed to query registry value size");
     }
 
-    std::unique_ptr<BYTE[]> bpDataBuff = std::make_unique<BYTE[]>(lpData);
+    // Empty values still have a name and type to report.
+    std::unique_ptr<BYTE[]> bpDataBuff;
+    if (lpData != 0) {
+      bpDataBuff = std::make_unique<BYTE[]>(lpData);
 
-    // Read the registry value data ensuring correct handling of non-terminated
-    // strings
-    retCode = RegGetValueW(hRegistryHandle.get(),
-                           nullptr,
-                           achValue.get(),
-                           RRF_RT_ANY,
-                           &lpType,
-                           bpDataBuff.get(),
-                           &lpData);
+      // Read the registry value data ensuring correct handling of
+      // non-terminated strings
+      retCode = RegGetValueW(hRegistryHandle.get(),
+                             nullptr,
+                             achValue.get(),
+                             RRF_RT_ANY,
+                             &lpType,
+                             bpDataBuff.get(),
+                             &lpData);
 
-    if (retCode != ERROR_SUCCESS) {
-      return Status(retCode, "Failed to query registry value");
+      if (retCode != ERROR_SUCCESS) {
+        return Status(retCode, "Failed to query registry value");
+      }
     }
 
     Row r;
@@ -369,7 +373,7 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
     r["mtime"] = std::to_string(osquery::filetimeToUnixtime(ftLastWriteTime));
     r["data"] = "";
 
-    if (bpDataBuff != nullptr) {
+    if (lpData != 0) {
       /// REG_LINK is a Unicode string, which in Windows is wchar_t
       std::string regLinkStr;
       if (lpType == REG_LINK) {

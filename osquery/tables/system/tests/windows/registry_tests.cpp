@@ -21,6 +21,7 @@
 #include <osquery/sql/sql.h>
 #include <osquery/tables/system/windows/registry.h>
 #include <osquery/tests/test_util.h>
+#include <osquery/utils/conversions/windows/strings.h>
 #include <osquery/utils/scope_guard.h>
 
 namespace osquery {
@@ -374,6 +375,54 @@ TEST_F(RegistryTablesTest, test_registry_maximum_length_names) {
   // The subkey enumeration runs first, so a name it stops on takes the values
   // with it.
   EXPECT_EQ(count_rows("short_value", "REG_SZ"), 1);
+}
+
+TEST_F(RegistryTablesTest, test_registry_zero_length_values) {
+  const auto subkey = L"Software\\osquery_registry_empty_values_" +
+                      std::to_wstring(GetCurrentProcessId());
+  HKEY key = nullptr;
+  DWORD disposition = 0;
+  ASSERT_EQ(RegCreateKeyExW(HKEY_CURRENT_USER,
+                            subkey.c_str(),
+                            0,
+                            nullptr,
+                            REG_OPTION_VOLATILE,
+                            KEY_READ | KEY_WRITE,
+                            nullptr,
+                            &key,
+                            &disposition),
+            ERROR_SUCCESS);
+  const auto cleanup = scope_guard::create([&]() {
+    RegCloseKey(key);
+    if (disposition == REG_CREATED_NEW_KEY) {
+      RegDeleteKeyW(HKEY_CURRENT_USER, subkey.c_str());
+    }
+  });
+  ASSERT_EQ(disposition, REG_CREATED_NEW_KEY);
+
+  // Two empty values exercise continuation regardless of enumeration order.
+  ASSERT_EQ(RegSetValueExW(key, L"first", 0, REG_BINARY, nullptr, 0),
+            ERROR_SUCCESS);
+  ASSERT_EQ(RegSetValueExW(key, L"second", 0, REG_BINARY, nullptr, 0),
+            ERROR_SUCCESS);
+  const BYTE data = 1;
+  ASSERT_EQ(RegSetValueExW(key, L"normal", 0, REG_BINARY, &data, sizeof(data)),
+            ERROR_SUCCESS);
+
+  QueryData results;
+  const auto status =
+      queryKey("HKEY_CURRENT_USER\\" + wstringToString(subkey), results);
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+  ASSERT_EQ(results.size(), 3U);
+  for (const auto& name : {"first", "second", "normal"}) {
+    const auto it =
+        std::find_if(results.begin(), results.end(), [&](const Row& row) {
+          return row.at("name") == name;
+        });
+    ASSERT_NE(it, results.end()) << name;
+    EXPECT_EQ(it->at("type"), "REG_BINARY");
+    EXPECT_EQ(it->at("data"), it->at("name") == "normal" ? "01" : "");
+  }
 }
 
 TEST_F(RegistryTablesTest, test_registry_hive_is_case_insensitive) {
