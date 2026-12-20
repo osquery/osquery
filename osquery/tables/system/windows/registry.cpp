@@ -304,12 +304,11 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
     return Status::success();
   }
 
-  DWORD cchValue = maxKeyLength;
   auto achValue = std::make_unique<WCHAR[]>(maxValueName);
 
   // Process registry values
   for (size_t i = 0; i < cValues; i++) {
-    cchValue = maxValueName;
+    DWORD cchValue = maxValueName;
     achValue[0] = L'\0';
 
     retCode = RegEnumValueW(hRegistryHandle.get(),
