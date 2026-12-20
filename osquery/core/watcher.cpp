@@ -294,6 +294,9 @@ void WatcherRunner::start() {
       // cannot load the binary. Retrying cannot fix either, so stop as a
       // failed exec in the forked child used to.
       if (status == 127) {
+        // initWatcher() exits with the stored worker status, so store the
+        // status a failed exec used to produce.
+        watcher_->worker_status_ = EXIT_CATASTROPHIC;
         requestShutdown(EXIT_CATASTROPHIC,
                         "osqueryd could not execute the worker process");
         break;

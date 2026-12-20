@@ -9,6 +9,7 @@
 
 #ifndef WIN32
 #include <poll.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #else
@@ -17,7 +18,9 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <thread>
 
 #include <boost/filesystem.hpp>
 #include <boost/format.hpp>
@@ -286,17 +289,31 @@ TEST_F(ProcessTests, test_launchWorker_watcher_exits_first) {
   ASSERT_NE(watcher, nullptr);
   const auto watcher_pid = watcher->pid();
 
-  // Keep only this test's ends, so the worker sees EOF on release if this
-  // test fails before releasing it, and this test sees EOF on result if the
-  // worker dies without answering.
-  ::close(release[0]);
-  release[0] = -1;
+  // Close this test's write end of the result pipe, so the poll below sees
+  // EOF if the worker dies without answering. The worker sees EOF on the
+  // release pipe if this test fails before releasing it, because the test's
+  // copy of the write end is then closed. The test keeps its read end of the
+  // release pipe, so writing to it cannot raise SIGPIPE if the worker is gone.
   ::close(result[1]);
   result[1] = -1;
 
-  int code = 0;
-  ASSERT_TRUE(getProcessExitCode(*watcher, code));
-  ASSERT_EQ(code, WORKER_SUCCESS_CODE);
+  // Wait for the watcher with a deadline, and kill and reap it if that
+  // expires, so a stuck launch fails the test instead of hanging the suite.
+  int status = 0;
+  pid_t reaped = 0;
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while ((reaped = ::waitpid(watcher_pid, &status, WNOHANG)) == 0 &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  if (reaped == 0) {
+    ::kill(watcher_pid, SIGKILL);
+    ::waitpid(watcher_pid, &status, 0);
+  }
+  ASSERT_EQ(reaped, watcher_pid) << "watcher did not exit";
+  ASSERT_TRUE(WIFEXITED(status));
+  ASSERT_EQ(WEXITSTATUS(status), WORKER_SUCCESS_CODE);
 
   ASSERT_EQ(::write(release[1], "x", 1), 1);
 

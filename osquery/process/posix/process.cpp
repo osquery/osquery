@@ -130,7 +130,17 @@ std::shared_ptr<PlatformProcess> PlatformProcess::getLauncherProcess() {
     // the new binary, so keep the old behavior of trusting the parent.
     const auto worker_marker = getEnvVar("OSQUERY_WORKER");
     if (worker_marker && *worker_marker == std::to_string(::getpid())) {
-      return std::make_shared<PlatformProcess>(::getppid());
+      const auto parent = ::getppid();
+#ifdef __APPLE__
+      // A parent of launchd means that watcher has already exited, and
+      // trusting it would hide that. On Linux a watcher can be PID 1 in a
+      // container.
+      if (parent == 1) {
+        LOG(ERROR) << "Worker was reparented before reading its watcher PID";
+        return std::make_shared<PlatformProcess>();
+      }
+#endif
+      return std::make_shared<PlatformProcess>(parent);
     }
 
     LOG(ERROR) << "Worker has no recorded watcher PID";
