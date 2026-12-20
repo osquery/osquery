@@ -152,13 +152,14 @@ void parseOSVersion(const std::string& path, Row& r) {
     // Oracle ships oracle-release alongside redhat-release, so check it first
     // and keep the platform from os-release (ID=ol) instead of overriding to
     // rhel. On minimal or legacy images that lack os-release, fall back to
-    // ol/rhel so Oracle is not reported as the generic posix default.
+    // ol so Oracle is not reported as the generic posix default.
     if (r["platform"].empty() || r["platform"] == "posix") {
       r["platform"] = "ol";
     }
-    if (r["platform_like"].empty()) {
-      r["platform_like"] = "rhel";
-    }
+    // Oracle Linux 7 and later ship ID_LIKE="fedora" and 6 ships no ID_LIKE,
+    // but Oracle Linux is RHEL-compatible, and RHEL-family consumers key on
+    // platform_like. Report rhel, as the redhat-release branch does.
+    r["platform_like"] = "rhel";
   } else if (readFile(redhatRelease, content).ok()) {
     r["platform"] = "rhel";
     r["platform_like"] = "rhel";

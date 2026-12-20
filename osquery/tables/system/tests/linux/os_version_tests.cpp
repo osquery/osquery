@@ -124,7 +124,7 @@ TEST_F(OSVersion, parseOSVersion) {
            {"name", "Oracle Linux Server"},
            {"patch", "3"},
            {"platform", "foo"},
-           {"platform_like", "bar"},
+           {"platform_like", "rhel"},
            {"version", "Oracle Linux Server release 1.2.3"},
        })},
       {"RedhatRelease",
@@ -257,7 +257,8 @@ TEST_F(OSVersion, parseOSVersionOracleWithoutOSRelease) {
   writeFile(directory_ / kOracleRelease, kOracleReleaseContent);
   writeFile(directory_ / kRedhatRelease, kRedhatReleaseContent);
 
-  Row got;
+  // genOSVersionImpl() starts from platform = posix, so start there too.
+  Row got({{"platform", "posix"}});
   parseOSVersion(directory_.string(), got);
 
   Row want({
@@ -272,6 +273,78 @@ TEST_F(OSVersion, parseOSVersionOracleWithoutOSRelease) {
       {"version", "Oracle Linux Server release 1.2.3"},
   });
   ASSERT_EQ(got, want);
+}
+
+// Release files as Oracle Linux 8.6 ships them. os-release says
+// ID_LIKE="fedora", but Oracle Linux is reported as RHEL-like, as before.
+TEST_F(OSVersion, parseOracleLinux8) {
+  writeFile(directory_ / kOSRelease,
+            "NAME=\"Oracle Linux Server\"\n"
+            "VERSION=\"8.6\"\n"
+            "ID=\"ol\"\n"
+            "ID_LIKE=\"fedora\"\n"
+            "VARIANT=\"Server\"\n"
+            "VARIANT_ID=\"server\"\n"
+            "VERSION_ID=\"8.6\"\n"
+            "PLATFORM_ID=\"platform:el8\"\n"
+            "PRETTY_NAME=\"Oracle Linux Server 8.6\"\n"
+            "ANSI_COLOR=\"0;31\"\n"
+            "CPE_NAME=\"cpe:/o:oracle:linux:8:6:server\"\n"
+            "HOME_URL=\"https://linux.oracle.com/\"\n"
+            "BUG_REPORT_URL=\"https://bugzilla.oracle.com/\"\n"
+            "\n"
+            "ORACLE_BUGZILLA_PRODUCT=\"Oracle Linux 8\"\n"
+            "ORACLE_BUGZILLA_PRODUCT_VERSION=8.6\n"
+            "ORACLE_SUPPORT_PRODUCT=\"Oracle Linux\"\n"
+            "ORACLE_SUPPORT_PRODUCT_VERSION=8.6\n");
+  writeFile(directory_ / kOracleRelease, "Oracle Linux Server release 8.6\n");
+  writeFile(directory_ / kRedhatRelease,
+            "Red Hat Enterprise Linux release 8.6 (Ootpa)\n");
+
+  Row got({{"platform", "posix"}});
+  parseOSVersion(directory_.string(), got);
+
+  EXPECT_EQ(got["name"], "Oracle Linux Server");
+  EXPECT_EQ(got["platform"], "ol");
+  EXPECT_EQ(got["platform_like"], "rhel");
+  EXPECT_EQ(got["major"], "8");
+  EXPECT_EQ(got["minor"], "6");
+  EXPECT_EQ(got["patch"], "0");
+  EXPECT_EQ(got["version"], "Oracle Linux Server release 8.6");
+  EXPECT_EQ(got["cpe_name"], "cpe:/o:oracle:linux:8:6:server");
+}
+
+// Release files as Oracle Linux 6.10 ships them: os-release has no ID_LIKE,
+// and most of its lines end in a space after the closing quote.
+TEST_F(OSVersion, parseOracleLinux6) {
+  writeFile(directory_ / kOSRelease,
+            "NAME=\"Oracle Linux Server\" \n"
+            "VERSION=\"6.10\" \n"
+            "ID=\"ol\" \n"
+            "VERSION_ID=\"6.10\" \n"
+            "PRETTY_NAME=\"Oracle Linux Server 6.10\"\n"
+            "ANSI_COLOR=\"0;31\" \n"
+            "CPE_NAME=\"cpe:/o:oracle:linux:6:10:server\"\n"
+            "HOME_URL=\"https://linux.oracle.com/\" \n"
+            "BUG_REPORT_URL=\"https://bugzilla.oracle.com/\" \n"
+            "\n"
+            "ORACLE_BUGZILLA_PRODUCT=\"Oracle Linux 6\" \n"
+            "ORACLE_BUGZILLA_PRODUCT_VERSION=6.10 \n"
+            "ORACLE_SUPPORT_PRODUCT=\"Oracle Linux\" \n"
+            "ORACLE_SUPPORT_PRODUCT_VERSION=6.10\n");
+  writeFile(directory_ / kOracleRelease, "Oracle Linux Server release 6.10\n");
+  writeFile(directory_ / kRedhatRelease,
+            "Red Hat Enterprise Linux Server release 6.10 (Santiago)\n");
+
+  Row got({{"platform", "posix"}});
+  parseOSVersion(directory_.string(), got);
+
+  EXPECT_EQ(got["platform"], "ol");
+  EXPECT_EQ(got["platform_like"], "rhel");
+  EXPECT_EQ(got["_id"], "6.10");
+  EXPECT_EQ(got["major"], "6");
+  EXPECT_EQ(got["minor"], "10");
+  EXPECT_EQ(got["version"], "Oracle Linux Server release 6.10");
 }
 
 } // namespace tables
