@@ -124,12 +124,24 @@ int PlatformProcess::getCurrentPid() {
 std::shared_ptr<PlatformProcess> PlatformProcess::getLauncherProcess() {
   const auto launcher = getEnvVar("OSQUERY_WATCHER_PID");
   if (!launcher) {
+    // A watcher from before OSQUERY_WATCHER_PID existed sets OSQUERY_WORKER to
+    // the worker's own PID after fork(). That happens when the binary is
+    // replaced under a running watcher, which then respawns its worker from
+    // the new binary, so keep the old behavior of trusting the parent.
+    const auto worker_marker = getEnvVar("OSQUERY_WORKER");
+    if (worker_marker && *worker_marker == std::to_string(::getpid())) {
+      return std::make_shared<PlatformProcess>(::getppid());
+    }
+
     LOG(ERROR) << "Worker has no recorded watcher PID";
     return std::make_shared<PlatformProcess>();
   }
 
+  // tryTo accepts a numeric prefix ("123abc" parses as 123), so also require
+  // the exact decimal form that launchWorker writes.
   const auto pid = tryTo<pid_t>(*launcher);
-  if (pid.isError() || pid.get() <= 0) {
+  if (pid.isError() || pid.get() <= 0 ||
+      std::to_string(pid.get()) != *launcher) {
     LOG(ERROR) << "Invalid worker launcher PID: " << *launcher;
     return std::make_shared<PlatformProcess>();
   }

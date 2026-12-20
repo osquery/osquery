@@ -8,13 +8,16 @@
  */
 
 #ifndef WIN32
+#include <poll.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #else
 #include <Shlwapi.h>
 #include <osquery/utils/system/system.h>
 #endif
 
 #include <algorithm>
+#include <cstdio>
 
 #include <boost/filesystem.hpp>
 #include <boost/format.hpp>
@@ -178,13 +181,20 @@ TEST_F(ProcessTests, test_envVar) {
 #ifndef WIN32
 TEST_F(ProcessTests, test_launcher_identity_survives_reparenting) {
   const auto original_launcher = getEnvVar("OSQUERY_WATCHER_PID");
-  auto restore = scope_guard::create([&original_launcher] {
+  const auto original_worker = getEnvVar("OSQUERY_WORKER");
+  auto restore = scope_guard::create([&original_launcher, &original_worker] {
     if (original_launcher) {
       setEnvVar("OSQUERY_WATCHER_PID", *original_launcher);
     } else {
       unsetEnvVar("OSQUERY_WATCHER_PID");
     }
+    if (original_worker) {
+      setEnvVar("OSQUERY_WORKER", *original_worker);
+    } else {
+      unsetEnvVar("OSQUERY_WORKER");
+    }
   });
+  ASSERT_TRUE(unsetEnvVar("OSQUERY_WORKER"));
 
   // The recorded launcher differs from the current parent after reparenting.
   ASSERT_TRUE(setEnvVar("OSQUERY_WATCHER_PID", std::to_string(getpid())));
@@ -198,6 +208,11 @@ TEST_F(ProcessTests, test_launcher_identity_survives_reparenting) {
   EXPECT_FALSE(launcher->isValid());
   EXPECT_TRUE(isLauncherProcessDead(*launcher));
 
+  // A numeric prefix is not a PID.
+  ASSERT_TRUE(
+      setEnvVar("OSQUERY_WATCHER_PID", std::to_string(getpid()) + "not-a-pid"));
+  EXPECT_FALSE(PlatformProcess::getLauncherProcess()->isValid());
+
   ASSERT_TRUE(setEnvVar("OSQUERY_WATCHER_PID", "0"));
   EXPECT_FALSE(PlatformProcess::getLauncherProcess()->isValid());
 
@@ -205,6 +220,92 @@ TEST_F(ProcessTests, test_launcher_identity_survives_reparenting) {
   launcher = PlatformProcess::getLauncherProcess();
   EXPECT_FALSE(launcher->isValid());
   EXPECT_TRUE(isLauncherProcessDead(*launcher));
+
+  // A worker that an older watcher started has OSQUERY_WORKER set to its own
+  // PID and no OSQUERY_WATCHER_PID, and falls back to its parent.
+  ASSERT_TRUE(setEnvVar("OSQUERY_WORKER", std::to_string(getpid())));
+  launcher = PlatformProcess::getLauncherProcess();
+  ASSERT_TRUE(launcher->isValid());
+  EXPECT_EQ(launcher->pid(), getppid());
+  EXPECT_FALSE(isLauncherProcessDead(*launcher));
+
+  // The marker this version writes does not trigger that fallback.
+  ASSERT_TRUE(setEnvVar("OSQUERY_WORKER", "1"));
+  EXPECT_FALSE(PlatformProcess::getLauncherProcess()->isValid());
+}
+
+TEST_F(ProcessTests, test_launchWorker_watcher_exits_first) {
+  // The worker must report the watcher that launched it even when that
+  // watcher has exited, been reaped and the worker has been reparented before
+  // the worker first asks for its launcher. An intermediate copy of this test
+  // binary plays the watcher: it launches the worker and exits at once. The
+  // worker blocks on the release pipe until this test has reaped the
+  // watcher, then writes its launcher PID and whether it sees that launcher
+  // as dead to the result pipe.
+  int release[2];
+  int result[2];
+  ASSERT_EQ(::pipe(release), 0);
+  ASSERT_EQ(::pipe(result), 0);
+  auto close_fds = scope_guard::create([&release, &result] {
+    for (auto fd : {release[0], release[1], result[0], result[1]}) {
+      if (fd >= 0) {
+        ::close(fd);
+      }
+    }
+  });
+
+  const auto original_worker = getEnvVar("OSQUERY_WORKER");
+  const auto original_watcher = getEnvVar("OSQUERY_WATCHER_PID");
+  auto restore = scope_guard::create([&] {
+    unsetEnvVar("OSQUERY_TEST_INTERMEDIATE_WATCHER");
+    for (const auto& entry :
+         {std::make_pair("OSQUERY_WORKER", original_worker),
+          std::make_pair("OSQUERY_WATCHER_PID", original_watcher)}) {
+      if (entry.second) {
+        setEnvVar(entry.first, *entry.second);
+      } else {
+        unsetEnvVar(entry.first);
+      }
+    }
+  });
+  std::string fds;
+  for (auto fd : {release[0], release[1], result[0], result[1]}) {
+    fds += (fds.empty() ? "" : ",") + std::to_string(fd);
+  }
+  ASSERT_TRUE(setEnvVar("OSQUERY_TEST_INTERMEDIATE_WATCHER", fds));
+
+  std::vector<char*> argv;
+  for (auto& argument : kWorkerArguments) {
+    argv.push_back(argument.data());
+  }
+  argv.push_back(nullptr);
+  auto watcher =
+      PlatformProcess::launchWorker(kProcessTestExecPath.c_str(),
+                                    static_cast<int>(kWorkerArguments.size()),
+                                    argv.data());
+  ASSERT_NE(watcher, nullptr);
+  const auto watcher_pid = watcher->pid();
+
+  // Keep only this test's ends, so the worker sees EOF on release if this
+  // test fails before releasing it, and this test sees EOF on result if the
+  // worker dies without answering.
+  ::close(release[0]);
+  release[0] = -1;
+  ::close(result[1]);
+  result[1] = -1;
+
+  int code = 0;
+  ASSERT_TRUE(getProcessExitCode(*watcher, code));
+  ASSERT_EQ(code, WORKER_SUCCESS_CODE);
+
+  ASSERT_EQ(::write(release[1], "x", 1), 1);
+
+  pollfd ready{result[0], POLLIN, 0};
+  ASSERT_EQ(::poll(&ready, 1, 30 * 1000), 1) << "worker did not answer";
+  char answer[64] = {0};
+  const auto length = ::read(result[0], answer, sizeof(answer) - 1);
+  ASSERT_GT(length, 0) << "worker exited without answering";
+  EXPECT_EQ(std::string(answer, length), std::to_string(watcher_pid) + ",dead");
 }
 #endif
 
@@ -411,10 +512,70 @@ int extensionMain(int argc, char* argv[]) {
   return EXTENSION_SUCCESS_CODE;
 }
 
+#ifndef WIN32
+/// The watcher in test_launchWorker_watcher_exits_first: launch the worker,
+/// handing it the pipes, and exit without waiting for it.
+int intermediateWatcherMain(int argc, char* argv[]) {
+  const auto fds = osquery::getEnvVar("OSQUERY_TEST_INTERMEDIATE_WATCHER");
+  osquery::unsetEnvVar("OSQUERY_TEST_INTERMEDIATE_WATCHER");
+  if (!fds || !osquery::setEnvVar("OSQUERY_TEST_REPARENTED_WORKER", *fds)) {
+    return ERROR_LAUNCHER_PROCESS;
+  }
+
+  auto worker = osquery::PlatformProcess::launchWorker(argv[0], argc, argv);
+  return worker == nullptr ? ERROR_LAUNCHER_PROCESS : WORKER_SUCCESS_CODE;
+}
+
+/// The worker in test_launchWorker_watcher_exits_first: once released, report
+/// which launcher it sees and whether that launcher is dead.
+int reparentedWorkerMain() {
+  const auto fds = osquery::getEnvVar("OSQUERY_TEST_REPARENTED_WORKER");
+  int release_read = -1;
+  int release_write = -1;
+  int result_read = -1;
+  int result_write = -1;
+  if (!fds || std::sscanf(fds->c_str(),
+                          "%d,%d,%d,%d",
+                          &release_read,
+                          &release_write,
+                          &result_read,
+                          &result_write) != 4) {
+    return ERROR_LAUNCHER_PROCESS;
+  }
+  ::close(release_write);
+  ::close(result_read);
+
+  // EOF here means the test gave up before releasing this worker.
+  char release = 0;
+  if (::read(release_read, &release, 1) != 1) {
+    return ERROR_LAUNCHER_PROCESS;
+  }
+
+  auto launcher = osquery::PlatformProcess::getLauncherProcess();
+  const auto answer =
+      std::to_string(launcher->pid()) +
+      (osquery::isLauncherProcessDead(*launcher) ? ",dead" : ",alive");
+  if (::write(result_write, answer.data(), answer.size()) !=
+      static_cast<ssize_t>(answer.size())) {
+    return ERROR_LAUNCHER_PROCESS;
+  }
+  return WORKER_SUCCESS_CODE;
+}
+#endif
+
 int main(int argc, char* argv[]) {
   osquery::kProcessTestExecPath = argv[0];
   osquery::kExpectedExtensionArgs[0] = argv[0];
   osquery::kWorkerArguments[0] = argv[0];
+
+#ifndef WIN32
+  // Both of these also have OSQUERY_WORKER set, so check them first.
+  if (osquery::getEnvVar("OSQUERY_TEST_INTERMEDIATE_WATCHER")) {
+    return intermediateWatcherMain(argc, argv);
+  } else if (osquery::getEnvVar("OSQUERY_TEST_REPARENTED_WORKER")) {
+    return reparentedWorkerMain();
+  }
+#endif
 
   if (auto val = osquery::getEnvVar("OSQUERY_WORKER")) {
     return workerMain(argc, argv);
