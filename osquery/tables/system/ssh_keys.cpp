@@ -31,6 +31,7 @@ namespace tables {
 extern const std::string kSSHUserKeysDir = ".ssh";
 
 const std::string kOpenSshHeader = "-----BEGIN OPENSSH PRIVATE KEY-----";
+const std::string kOpenSshFooter = "-----END OPENSSH PRIVATE KEY-----";
 
 // The first bytes of an OpenSSH key are |key type|length of cipher name|cipher
 // name| so all unencrypted ed25519 keys should start with the value below
@@ -45,12 +46,18 @@ bool isOpenSSHKey(const std::string& keys_content) {
   return boost::starts_with(keys_content, kOpenSshHeader);
 }
 
-// `true` if anything other than line endings follows the openssh header.
-// A file holding just the header carries no key material, so there's nothing
-// to classify.
+// `true` if key material sits between the openssh header and footer. A file
+// that stops at the header, or that holds only the two markers, carries
+// nothing to classify, and one with no footer isn't a whole key either.
 bool hasOpenSSHKeyBody(const std::string& keys_content) {
-  return keys_content.find_first_not_of("\r\n", kOpenSshHeader.size()) !=
-         std::string::npos;
+  const auto footer_start =
+      keys_content.find(kOpenSshFooter, kOpenSshHeader.size());
+  if (footer_start == std::string::npos) {
+    return false;
+  }
+  const auto body_start =
+      keys_content.find_first_not_of("\r\n", kOpenSshHeader.size());
+  return body_start != std::string::npos && body_start < footer_start;
 }
 
 // `true` if the openssh key is encrypted, `false` otherwise. Only call this
@@ -106,7 +113,8 @@ bool parsePrivateKey(const std::string& keys_content,
     // we can delete this conditional.
     if (isOpenSSHKey(keys_content)) {
       if (!hasOpenSSHKeyBody(keys_content)) {
-        // The header with nothing after it isn't a key, so don't report it.
+        // Markers with no key material between them aren't a key, so don't
+        // report it.
         return false;
       }
       key_type = EVP_PKEY_NONE;
