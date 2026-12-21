@@ -23,7 +23,8 @@ class processOpenHandles : public testing::Test {
 };
 
 TEST_F(processOpenHandles, test_sanity) {
-  auto const data = execute_query("select count(*) as c from process_open_handles");
+  auto const data =
+      execute_query("select count(*) as c from process_open_handles");
   ASSERT_EQ(data.size(), 1ul);
 
   // Every Windows process holds at least one handle, so the table must
