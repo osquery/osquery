@@ -168,6 +168,25 @@ boost::optional<std::string> getCertificateSubjectAltNames(X509* cert) {
       X509_get_ext_d2i(cert, NID_subject_alt_name, nullptr, nullptr));
 
   if (general_names == nullptr) {
+    // Certificates predating RFC 3280 carry the alternate names under the
+    // obsolete OID 2.5.29.7, as GeneralNames. OpenSSL has no NID for it, so
+    // look it up by OID. The Windows table reads it too.
+    std::unique_ptr<ASN1_OBJECT, void (*)(ASN1_OBJECT*)> legacy_oid(
+        OBJ_txt2obj("2.5.29.7", 1), ASN1_OBJECT_free);
+    auto index = legacy_oid != nullptr
+                     ? X509_get_ext_by_OBJ(cert, legacy_oid.get(), -1)
+                     : -1;
+    auto extension = index >= 0 ? X509_get_ext(cert, index) : nullptr;
+    auto data =
+        extension != nullptr ? X509_EXTENSION_get_data(extension) : nullptr;
+    if (data != nullptr) {
+      const unsigned char* bytes = ASN1_STRING_get0_data(data);
+      general_names =
+          d2i_GENERAL_NAMES(nullptr, &bytes, ASN1_STRING_length(data));
+    }
+  }
+
+  if (general_names == nullptr) {
     return boost::none;
   }
 

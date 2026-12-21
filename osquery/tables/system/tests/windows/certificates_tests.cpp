@@ -31,19 +31,20 @@ namespace {
 /// each type the table formats. CryptoAPI must give the same string that
 /// OpenSSL's GENERAL_NAME_print does there.
 const char kSubjectAltNamesCertificate[] = R"(-----BEGIN CERTIFICATE-----
-MIICQzCCAeigAwIBAgIUNSj76YTPwRZCnqlsphGIyycEZbcwCgYIKoZIzj0EAwIw
-GzEZMBcGA1UEAwwQb3NxdWVyeSBTQU4gdGVzdDAgFw0yNjEyMjEwMDQ1MjBaGA8y
-MTI2MTEyNzAwNDUyMFowGzEZMBcGA1UEAwwQb3NxdWVyeSBTQU4gdGVzdDBZMBMG
-ByqGSM49AgEGCCqGSM49AwEHA0IABO2+qSBHqe/UPuOZXbRu/mI8qFbR1D/4L5ER
-ERMHcET+0zMDJpjhtuOLnpDLYJ4Jw4dwsFj8BG+AmILW43xmRaOjggEGMIIBAjCB
-4AYDVR0RBIHYMIHVggtleGFtcGxlLmNvbYINKi5leGFtcGxlLm9yZ4ERYWRtaW5A
-ZXhhbXBsZS5jb22GGGh0dHBzOi8vZXhhbXBsZS5jb20vcGF0aIcECgAAB4cQIAEN
-uAAAAAAAAAAAAAAAAaQ5MDcxCzAJBgNVBAYTAlVTMRYwFAYDVQQKDA1FeGFtcGxl
-LCBJbmMuMRAwDgYDVQQDDAdvc3F1ZXJ5iAMqAwSgIAYKKwYBBAGCNxQCA6ASDBB1
-c2VyQGV4YW1wbGUuY29toBAGAyoDBaAJDAd1bmtub3duMB0GA1UdDgQWBBQYcr4y
-2NeiRmszVfaqgZAL6uAKPjAKBggqhkjOPQQDAgNJADBGAiEA4vRrh+93OjFHZSzH
-NKxT7ff05ND1ZU+s3CMFBvr8ZJMCIQD3TkVaeLxk3SNwTFZqxkLapiAQSM/owlcV
-bFjfyl4Glw==
+MIICbTCCAhOgAwIBAgIUbL/KpwUde4V2EYXhLeiR9Wj3afowCgYIKoZIzj0EAwIw
+GzEZMBcGA1UEAwwQb3NxdWVyeSBTQU4gdGVzdDAgFw0yNjEyMjEwMTI3MDNaGA8y
+MTI2MTEyNzAxMjcwM1owGzEZMBcGA1UEAwwQb3NxdWVyeSBTQU4gdGVzdDBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABM8Y1IAROrlJE3PyzlrDrfVpcuY/eFoWPHeQ
+0CsaJLBBsESjVD/fgAITbpBbZcqoi6X2kkbdgK+/HQ6Sev2PpdejggExMIIBLTCC
+AQoGA1UdEQSCAQEwgf6CC2V4YW1wbGUuY29tgg0qLmV4YW1wbGUub3JngRFhZG1p
+bkBleGFtcGxlLmNvbYYYaHR0cHM6Ly9leGFtcGxlLmNvbS9wYXRohwQKAAAHhxAg
+AQ24AAAAAAAAAAAAAAABpGIwYDELMAkGA1UEBhMCVVMxFjAUBgNVBAoMDUV4YW1w
+bGUsIEluYy4xEDAOBgNVBAMMB29zcXVlcnkxETAPBgNVBA0MCFNBTiB0ZXN0MRQw
+EgYDVQQUDAsrMSA1NTUgMDEwMIgDKgMEoCAGCisGAQQBgjcUAgOgEgwQdXNlckBl
+eGFtcGxlLmNvbaAQBgMqAwWgCQwHdW5rbm93bjAdBgNVHQ4EFgQUE34dvOexFyli
+Oe5LVzjXJeCytC4wCgYIKoZIzj0EAwIDSAAwRQIhAKpgR4WFh9riv0cE+YVBvpWe
+KpUTNsuiML/L+80nUBTxAiBoocmgdT/76j1w5QJ86JPywiM74CVbozS6SnrGX67F
+ew==
 -----END CERTIFICATE-----
 )";
 
@@ -58,9 +59,26 @@ const std::string kSubjectAltNamesCertificateNames =
     "O = \"Example, "
     "Inc.\", "
     "CN = osquery, "
+    "description = SAN test, "
+    "telephoneNumber = \"+1 555 0100\", "
     "Registered ID:1.2.3.4, "
     "othername:UPN:user@example.com, "
     "othername:<unsupported>";
+
+/// A certificate whose only subject alternative name, DNS:legacy.example.com,
+/// is under the obsolete OID 2.5.29.7 rather than 2.5.29.17.
+const char kLegacySubjectAltNamesCertificate[] = R"(-----BEGIN CERTIFICATE-----
+MIIBiDCCAS6gAwIBAgIUXl26vYIlWaktGMtycoQ2eKRJS/YwCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXb3NxdWVyeSBsZWdhY3kgU0FOIHRlc3QwIBcNMjYxMjIxMDEy
+NzAzWhgPMjEyNjExMjcwMTI3MDNaMCIxIDAeBgNVBAMMF29zcXVlcnkgbGVnYWN5
+IFNBTiB0ZXN0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEu2ZJq5Br3978hGE8
+I/tLdauBf3Ujx5t+nsxaoYFzoiAQPGPajchGt02qc4JAimMdAKAtJTeUV5lkRh52
+eN3K86NAMD4wHQYDVR0HBBYwFIISbGVnYWN5LmV4YW1wbGUuY29tMB0GA1UdDgQW
+BBQKarsKV3Tt5/sRuQYNNLPFuJ5j7zAKBggqhkjOPQQDAgNIADBFAiAlIxQoccFI
+xxQ4T7fa1YDQEOVOQT6VDEfcecJdb+W/iAIhAL/SxMOj99wimtBha+6wapxRdoK8
+vJvNYc5oxYFHgYj8
+-----END CERTIFICATE-----
+)";
 
 } // namespace
 
@@ -145,32 +163,47 @@ TEST_F(CertificatesTablesTest, test_user_classes) {
   EXPECT_EQ(storeName, "Trusted Root Certification Authorities");
 }
 
-TEST_F(CertificatesTablesTest, test_subject_alt_names) {
+/// The subject alternative names of a PEM certificate, through CryptoAPI.
+static std::string subjectAltNamesOf(const char* pem) {
   DWORD size = 0;
-  ASSERT_TRUE(CryptStringToBinaryA(kSubjectAltNamesCertificate,
-                                   0,
-                                   CRYPT_STRING_BASE64HEADER,
-                                   nullptr,
-                                   &size,
-                                   nullptr,
-                                   nullptr));
+  if (!CryptStringToBinaryA(pem,
+                            0,
+                            CRYPT_STRING_BASE64HEADER,
+                            nullptr,
+                            &size,
+                            nullptr,
+                            nullptr)) {
+    return "<cannot decode PEM>";
+  }
   std::vector<BYTE> der(size);
-  ASSERT_TRUE(CryptStringToBinaryA(kSubjectAltNamesCertificate,
-                                   0,
-                                   CRYPT_STRING_BASE64HEADER,
-                                   der.data(),
-                                   &size,
-                                   nullptr,
-                                   nullptr));
+  if (!CryptStringToBinaryA(pem,
+                            0,
+                            CRYPT_STRING_BASE64HEADER,
+                            der.data(),
+                            &size,
+                            nullptr,
+                            nullptr)) {
+    return "<cannot decode PEM>";
+  }
 
   auto context =
       CertCreateCertificateContext(X509_ASN_ENCODING, der.data(), size);
-  ASSERT_NE(context, nullptr);
+  if (context == nullptr) {
+    return "<cannot parse certificate>";
+  }
   auto const free_context =
       scope_guard::create([context]() { CertFreeCertificateContext(context); });
+  return getSubjectAltNames(context->pCertInfo);
+}
 
-  EXPECT_EQ(getSubjectAltNames(context->pCertInfo),
+TEST_F(CertificatesTablesTest, test_subject_alt_names) {
+  EXPECT_EQ(subjectAltNamesOf(kSubjectAltNamesCertificate),
             kSubjectAltNamesCertificateNames);
+}
+
+TEST_F(CertificatesTablesTest, test_legacy_subject_alt_names) {
+  EXPECT_EQ(subjectAltNamesOf(kLegacySubjectAltNamesCertificate),
+            "DNS:legacy.example.com");
 }
 
 } // namespace tables
