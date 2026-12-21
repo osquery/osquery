@@ -1,5 +1,5 @@
 table_name("user_ssh_keys")
-description("Returns the private keys in the users ~/.ssh directory and whether or not they are encrypted. With a path constraint, reads those key files instead, wherever they are.")
+description("Returns the private keys in the users ~/.ssh directory and whether or not they are encrypted. Subdirectories of ~/.ssh are scanned, following symlinked directories. With a path constraint, reads those key files instead, wherever they are.")
 schema([
     Column("uid", BIGINT, "The local user that owns the key file", additional=True, optimized=True),
     Column("path", TEXT, "Path to key file. Constrain it (= or LIKE) to read key files outside users' ~/.ssh; uid is then the file's owner", index=True),
