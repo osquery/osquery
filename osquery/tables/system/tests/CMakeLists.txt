@@ -22,23 +22,27 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       posix/ssh_keys_tests.cpp
       posix/sshd_config_tests.cpp
       posix/sudoers_tests.cpp
+      posix/drop_privileges_tests.cpp
       posix/last_tests.cpp
       posix/authorized_keys_tests.cpp
       posix/augeas_tests.cpp
       posix/magic_tests.cpp
       posix/crontab_tests.cpp
+      posix/openssl_utils_tests.cpp
     )
   endif()
 
   if(DEFINED PLATFORM_LINUX)
     list(APPEND source_files
       linux/apt_sources_tests.cpp
+      linux/block_devices_tests.cpp
       linux/extended_attributes_tests.cpp
       linux/flatpak_packages_tests.cpp
       linux/md_tables_tests.cpp
       linux/pacman_packages_tests.cpp
       linux/snap_packages_tests.cpp
       linux/startup_items_tests.cpp
+      linux/sysctl_utils_tests.cpp
       linux/pci_devices_tests.cpp
       linux/pcidb_tests.cpp
       linux/portage_tests.cpp
@@ -46,6 +50,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       linux/rpm_packages_tests.cpp
       linux/secureboot_certificates_tests.cpp
       linux/selinux_settings_tests.cpp
+      linux/usb_devices_tests.cpp
       linux/yum_sources_tests.cpp
     )
   elseif(DEFINED PLATFORM_MACOS)
@@ -62,15 +67,19 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       darwin/mdfind_tests.cpp
       darwin/packages_tests.cpp
       darwin/processes_tests.cpp
+      darwin/quicklook_cache_tests.cpp
       darwin/smc_tests.cpp
+      darwin/sysctl_utils_tests.cpp
       darwin/startup_items_tests.mm
       darwin/system_extensions_test.cpp
       darwin/signature_tests.mm
+      darwin/unified_log_tests.mm
       darwin/keychain_test.cpp
     )
   elseif(DEFINED PLATFORM_WINDOWS)
     list(APPEND source_files
       windows/certificates_tests.cpp
+      windows/prefetch_tests.cpp
       windows/processes_tests.cpp
       windows/programs_tests.cpp
       windows/recent_files_tests.cpp

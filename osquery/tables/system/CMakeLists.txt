@@ -99,6 +99,7 @@ function(generateOsqueryTablesSystemSystemtable)
       linux/apparmor_profiles.cpp
       linux/systemd_units.cpp
       linux/cpu_info.cpp
+      linux/cpu_features.cpp
       linux/gpu_info.cpp
       linux/yum_sources.cpp
     )
@@ -328,6 +329,7 @@ function(generateOsqueryTablesSystemSystemtable)
 
   set(public_header_files
     efi_misc.h
+    hash.h
     intel_me.hpp
     secureboot.hpp
     smbios_utils.h
@@ -366,6 +368,7 @@ function(generateOsqueryTablesSystemSystemtable)
       linux/pci_devices.h
       linux/processes.h
       linux/smbios_utils.h
+      linux/usb_devices.h
     )
 
   elseif(DEFINED PLATFORM_MACOS)
@@ -404,6 +407,9 @@ function(generateOsqueryTablesSystemSystemtable)
     add_test(NAME osquery_tables_system_tests_mergedtests-test COMMAND osquery_tables_system_tests_mergedtests-test --gtest_filter=-${root_only_tests})
   else()
     add_test(NAME osquery_tables_system_tests_mergedtests-test COMMAND osquery_tables_system_tests_mergedtests-test)
+  endif()
+  if(DEFINED PLATFORM_MACOS)
+    set_tests_properties(osquery_tables_system_tests_mergedtests-test PROPERTIES COST 11)
   endif()
 
   if(DEFINED PLATFORM_POSIX)

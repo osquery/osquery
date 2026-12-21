@@ -23,6 +23,100 @@ namespace ba = boost::algorithm;
 namespace osquery {
 namespace tables {
 
+namespace {
+
+/// A key such as `process` or `messageType`, or a bare value such as `error`.
+bool isLogPredicateName(NSString* name) {
+  if (name.length == 0) {
+    return false;
+  }
+  static NSCharacterSet* not_name = [[NSCharacterSet
+      characterSetWithCharactersInString:
+          @"abcdefghijklmnopqrstuvwxyz"
+          @"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"] invertedSet];
+  return [name rangeOfCharacterFromSet:not_name].location == NSNotFound;
+}
+
+bool isLogPredicateExpression(NSExpression* expression) {
+  switch (expression.expressionType) {
+  case NSConstantValueExpressionType:
+    return true;
+  case NSKeyPathExpressionType:
+    // A key path with "." or "@" calls methods on the entry.
+    return isLogPredicateName(expression.keyPath);
+  case NSAggregateExpressionType:
+    // {"a", "b"}, as used with IN.
+    for (id item in (NSArray*)expression.collection) {
+      if (![item isKindOfClass:[NSExpression class]] ||
+          ((NSExpression*)item).expressionType !=
+              NSConstantValueExpressionType) {
+        return false;
+      }
+    }
+    return true;
+  default:
+    // Functions (FUNCTION, CAST and the like), subqueries, variables, SELF,
+    // blocks and conditionals.
+    return false;
+  }
+}
+
+bool isLogPredicate(NSPredicate* predicate) {
+  if ([predicate isEqual:[NSPredicate predicateWithValue:YES]] ||
+      [predicate isEqual:[NSPredicate predicateWithValue:NO]]) {
+    return true;
+  }
+  if ([predicate isKindOfClass:[NSCompoundPredicate class]]) {
+    for (NSPredicate* subpredicate in ((NSCompoundPredicate*)predicate)
+             .subpredicates) {
+      if (!isLogPredicate(subpredicate)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if ([predicate isKindOfClass:[NSComparisonPredicate class]]) {
+    auto comparison = (NSComparisonPredicate*)predicate;
+    return comparison.predicateOperatorType !=
+               NSCustomSelectorPredicateOperatorType &&
+           isLogPredicateExpression(comparison.leftExpression) &&
+           isLogPredicateExpression(comparison.rightExpression);
+  }
+  return false;
+}
+
+} // namespace
+
+NSPredicate* parseLogPredicate(const std::string& format) {
+  // predicateWithFormat takes a format string: a % would read arguments that
+  // were never passed, and a $ names a variable.
+  if (format.find('$') != std::string::npos ||
+      format.find('%') != std::string::npos) {
+    TLOG << "error: predicate should not contain '$' or '%'";
+    return nil;
+  }
+
+  NSPredicate* predicate = nil;
+  try {
+    predicate = [NSPredicate
+        predicateWithFormat:[NSString stringWithUTF8String:format.c_str()]];
+  } catch (NSException* e) {
+    TLOG << "error: invalid predicate";
+    return nil;
+  }
+
+  // The predicate language can call methods (FUNCTION, CAST, key paths such
+  // as name.selector), and it is evaluated in this process unless the OS
+  // refuses it. Log predicates only compare log keys with values, so accept
+  // nothing else.
+  if (predicate == nil || !isLogPredicate(predicate)) {
+    TLOG << "error: predicate may only compare log keys with values (see "
+            "`log help predicates`)";
+    return nil;
+  }
+  return predicate;
+}
+
 const std::map<ConstraintOperator, NSPredicateOperatorType> kSupportedOps = {
     {EQUALS, NSEqualToPredicateOperatorType},
     {GREATER_THAN, NSGreaterThanPredicateOperatorType},
@@ -345,20 +439,8 @@ QueryData genUnifiedLog(QueryContext& queryContext) {
         }
         predicate_constraint = *predicate_constraints.begin();
 
-        // predicateWithFormat accepts a format string, so this makes sure
-        // the input does not include variables or additional arguments.
-        if (predicate_constraint.find("$") != std::string::npos ||
-            predicate_constraint.find("%") != std::string::npos) {
-          TLOG << "error: predicate should not contain '$' or '%'";
-          return {};
-        }
-        NSString* predicate_str =
-            [NSString stringWithUTF8String:predicate_constraint.c_str()];
-        NSPredicate* pred;
-        try {
-          pred = [NSPredicate predicateWithFormat:predicate_str];
-        } catch (NSException* e) {
-          TLOG << "error: invalid predicate";
+        NSPredicate* pred = parseLogPredicate(predicate_constraint);
+        if (pred == nil) {
           return {};
         }
         [subpredicates addObject:pred];

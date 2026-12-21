@@ -19,6 +19,7 @@
 #include <DbgHelp.h>
 #pragma warning(pop)
 #include <DbgEng.h>
+#include <algorithm>
 #include <iomanip>
 
 #include <boost/algorithm/string/predicate.hpp>
@@ -310,7 +311,9 @@ Status logStackTrace(IDebugControl5* control, IDebugSymbols3* symbols, Row& r) {
     stackTrace << "(0x" << std::hex << stackFrames[frame].InstructionOffset;
     stackTrace << ")";
     stackTraces.push_back(stackTrace.str());
-    name.clear();
+    // Reset the buffer for the next frame without shrinking it: clear() sets
+    // size() to zero, so the size() - 1 above would wrap to 0xFFFFFFFF.
+    std::fill(name.begin(), name.end(), 0x0);
     stackTrace.str("");
   }
   r["stack_trace"] = osquery::join(stackTraces, ",");

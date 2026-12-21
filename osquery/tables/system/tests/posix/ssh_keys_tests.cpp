@@ -8,6 +8,8 @@
  */
 
 #include <fstream>
+#include <set>
+#include <string>
 
 #include <boost/filesystem.hpp>
 
@@ -70,6 +72,13 @@ KQAAAAtzc2gtZWQyNTUxOQAAACAxBdSIEpSo2GCI+XFNJVMMMtMFqCM2PtxU15kJod968g
 AAAECElvYf6Uw04m5FzC6pK2F9m654mgKLsTi7mOHCuSzN/DEF1IgSlKjYYIj5cU0lUwwy
 0wWoIzY+3FTXmQmh33ryAAAAGnJvYmJpZUBIZXBoYWVzdHVzLUlJLmxvY2FsAQID
 -----END OPENSSH PRIVATE KEY-----
+)";
+
+// kEd25519Unencrypted with the rest of the key and the footer cut off, as a
+// partially written file would look.
+const std::string kEd25519Truncated = R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+QyNTUxOQAAACAxBdSIEpSo2GCI+XFNJVMMMtMFqCM2PtxU15kJod968gAAAKAl+A8pJfgP
 )";
 
 // ssh-keygen -t ed25519 -b 1024 -N 'osquery'
@@ -153,6 +162,37 @@ TEST_F(SshKeysTests, invalid_key) {
   genSSHkeyForHosts(
       uid, std::to_string(getegid()), directory.native(), results, logger);
   ASSERT_EQ(results.size(), 0u);
+}
+
+TEST_F(SshKeysTests, openssh_without_key_material) {
+  const std::string header = "-----BEGIN OPENSSH PRIVATE KEY-----";
+  const std::string footer = "-----END OPENSSH PRIVATE KEY-----";
+
+  // None of these carries key material between the markers. The bare header
+  // is the input that threw out of substr; the header followed by line
+  // endings, or by nothing but the footer, used to be reported as an
+  // encrypted key. A file with a body but no footer isn't a whole key either.
+  // None of them is a key, so none gets a row.
+  for (const auto& content : {header,
+                              header + "\n",
+                              header + "\r\n",
+                              header + "\n" + footer + "\n",
+                              header + "\r\n" + footer + "\r\n",
+                              kEd25519Truncated}) {
+    auto results = QueryData{};
+
+    auto filepath = ssh_directory / fs::path("no_key_material");
+    {
+      auto fout =
+          std::ofstream(filepath.native(), std::ios::out | std::ios::binary);
+      fout << content;
+    }
+    auto const uid = std::to_string(geteuid());
+    GLOGLogger logger;
+    ASSERT_NO_THROW(genSSHkeyForHosts(
+        uid, std::to_string(getegid()), directory.native(), results, logger));
+    EXPECT_EQ(results.size(), 0u) << "content: " << content;
+  }
 }
 
 TEST_F(SshKeysTests, rsa_key_unencrypted) {
@@ -327,6 +367,83 @@ TEST_F(SshKeysTests, ed25519_encrypted) {
   EXPECT_EQ(row.at("key_group_name"), "");
   EXPECT_EQ(row.at("key_length"), "-1");
   EXPECT_EQ(row.at("key_security_bits"), "-1");
+}
+
+namespace {
+
+void writeFile(const fs::path& path, const std::string& content) {
+  auto fout = std::ofstream(path.native(), std::ios::out | std::ios::binary);
+  fout << content;
+}
+
+} // namespace
+
+// A key file outside ~/.ssh is read by path: uid is the file's owner, and the
+// path is reported as requested rather than canonicalized.
+TEST_F(SshKeysTests, key_file_by_path) {
+  auto key_directory = directory / fs::path("service");
+  ASSERT_TRUE(fs::create_directories(key_directory));
+  auto filepath = key_directory / fs::path("id_rsa");
+  writeFile(filepath, kRsaUnencrypted);
+
+  auto results = QueryData{};
+  GLOGLogger logger;
+  genSSHkeysForPaths({filepath.native()}, results, logger);
+  ASSERT_EQ(results.size(), 1u);
+
+  const auto& row = results[0];
+  EXPECT_EQ(row.at("uid"), std::to_string(geteuid()));
+  EXPECT_EQ(row.at("path"), filepath.native());
+  EXPECT_EQ(row.at("encrypted"), "0");
+  EXPECT_EQ(row.at("key_type"), "rsa");
+  EXPECT_EQ(row.at("key_length"), "1024");
+}
+
+// Directories, missing files and files that are not keys produce no rows.
+TEST_F(SshKeysTests, key_file_by_path_skips_non_keys) {
+  auto invalid = directory / fs::path("invalid");
+  writeFile(invalid, "this is an invalid key\n");
+
+  auto results = QueryData{};
+  GLOGLogger logger;
+  genSSHkeysForPaths({directory.native(),
+                      (directory / fs::path("missing")).native(),
+                      invalid.native()},
+                     results,
+                     logger);
+  EXPECT_TRUE(results.empty());
+}
+
+// The table reads the files named by = and LIKE constraints on path.
+TEST_F(SshKeysTests, path_constraints) {
+  auto key_directory = directory / fs::path("service");
+  ASSERT_TRUE(fs::create_directories(key_directory));
+  auto rsa = key_directory / fs::path("id_rsa");
+  auto ed25519 = key_directory / fs::path("id_ed25519");
+  writeFile(rsa, kRsaUnencrypted);
+  writeFile(ed25519, kEd25519Unencrypted);
+  writeFile(key_directory / fs::path("notes.txt"), "not a key\n");
+
+  {
+    QueryContext context;
+    context.constraints["path"].add(Constraint(EQUALS, rsa.native()));
+    auto results = getUserSshKeys(context);
+    ASSERT_EQ(results.size(), 1u);
+    EXPECT_EQ(results[0].at("path"), rsa.native());
+    EXPECT_EQ(results[0].at("key_type"), "rsa");
+  }
+
+  {
+    QueryContext context;
+    context.constraints["path"].add(
+        Constraint(LIKE, (key_directory / fs::path("%")).native()));
+    auto results = getUserSshKeys(context);
+    std::set<std::string> paths;
+    for (const auto& row : results) {
+      paths.insert(row.at("path"));
+    }
+    EXPECT_EQ(paths, (std::set<std::string>{rsa.native(), ed25519.native()}));
+  }
 }
 
 } // namespace tables
