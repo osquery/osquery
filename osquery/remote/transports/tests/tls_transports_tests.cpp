@@ -303,6 +303,8 @@ TEST_F(TLSTransportsTests, test_invalid_cipher_list_fails) {
   options.remote_port(port_);
   options.ssl_connection(true);
   options.openssl_ciphers("NO-SUCH-CIPHER");
+  // Bound the test if the local server stops answering: production uses 16s.
+  options.timeout(16);
 
   http::Client client(options);
   http::Request request("https://localhost:" + port_);
