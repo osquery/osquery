@@ -515,8 +515,11 @@ TEST_F(KafkaProducerPluginTest, status_delivery_failures_log_once) {
   // Every status message delivery fails while Kafka is unreachable, but the
   // outage is logged once, like a publish outage: each logged error is
   // itself a status line for this topic, and its delivery fails in turn.
+  // The callback only records outcomes; the logging happens in
+  // logDeliveryIssues, as pollKafka calls it after releasing the mutex.
   for (int i = 0; i < 3; ++i) {
     onMsgDelivery(nullptr, &message, &mkpp);
+    mkpp.logDeliveryIssues();
   }
   auto const during_outage = counter.count.load();
 
@@ -525,20 +528,25 @@ TEST_F(KafkaProducerPluginTest, status_delivery_failures_log_once) {
   onMsgDelivery(nullptr, &message, &mkpp);
   message.err = RD_KAFKA_RESP_ERR__FAIL;
   onMsgDelivery(nullptr, &message, &mkpp);
+  mkpp.logDeliveryIssues();
 
   google::RemoveLogSink(&counter);
   EXPECT_EQ(during_outage, 1);
   EXPECT_EQ(counter.count.load(), 2);
 
-  // Query-result deliveries keep logging each failure, as before.
+  // Query-result failures are still logged, as one summary per poll.
   StatusPublishErrorCounter query_counter("Kafka message delivery failed");
   google::AddLogSink(&query_counter);
   message.rkt = query_topic;
   for (int i = 0; i < 2; ++i) {
     onMsgDelivery(nullptr, &message, &mkpp);
   }
+  mkpp.logDeliveryIssues();
+  // Already reported, so this poll logs nothing.
+  mkpp.logDeliveryIssues();
+
   google::RemoveLogSink(&query_counter);
-  EXPECT_EQ(query_counter.count.load(), 2);
+  EXPECT_EQ(query_counter.count.load(), 1);
 }
 
 TEST_F(KafkaProducerPluginTest, flush_on_stop) {

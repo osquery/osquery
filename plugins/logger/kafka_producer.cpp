@@ -144,30 +144,54 @@ inline std::string getMsgName(const std::string& payload) {
 /**
  * @brief callback for status of message delivery
  *
- * Logs an error message for failed deliveries; does nothing if successful.
- * Callback is invoked by rd_kafka_poll.
+ * Only records the outcome: the callback runs inside rd_kafka_poll (or
+ * rd_kafka_flush), which the caller invokes while holding the producer
+ * mutex, so a Glog line here could re-enter Kafka polling through the
+ * status relay and deadlock. logDeliveryIssues() reports what it records.
  */
 void onMsgDelivery(rd_kafka_t* rk,
                    const rd_kafka_message_t* rkmessage,
                    void* opaque) {
   auto* plugin = static_cast<KafkaProducerPlugin*>(opaque);
-  if (plugin != nullptr && rkmessage->rkt == plugin->statusTopic()) {
-    plugin->noteStatusDelivery(rkmessage->err == RD_KAFKA_RESP_ERR_NO_ERROR);
+  if (plugin == nullptr) {
     return;
   }
 
-  if (rkmessage->err != RD_KAFKA_RESP_ERR_NO_ERROR) {
-    LOG(ERROR) << "Kafka message delivery failed: "
-               << rd_kafka_err2str(rkmessage->err);
+  if (rkmessage->rkt == plugin->statusTopic()) {
+    plugin->noteStatusDelivery(rkmessage->err == RD_KAFKA_RESP_ERR_NO_ERROR);
+  } else if (rkmessage->err != RD_KAFKA_RESP_ERR_NO_ERROR) {
+    plugin->noteQueryDeliveryFailure(rkmessage->err);
   }
 }
 
 void KafkaProducerPlugin::noteStatusDelivery(bool success) {
   if (success) {
     statusDeliveryFailing_ = false;
-  } else if (!statusDeliveryFailing_.exchange(true)) {
+    statusDeliveryOutageReported_ = false;
+  } else {
+    statusDeliveryFailing_ = true;
+  }
+}
+
+void KafkaProducerPlugin::noteQueryDeliveryFailure(rd_kafka_resp_err_t err) {
+  failedQueryDeliveries_++;
+  lastQueryDeliveryError_ = err;
+}
+
+void KafkaProducerPlugin::logDeliveryIssues() {
+  // A status delivery failure is reported once per outage, and again only
+  // after a delivery succeeds, for the same reason a publish outage is.
+  if (statusDeliveryFailing_.load() &&
+      !statusDeliveryOutageReported_.exchange(true)) {
     LOG(ERROR) << "Kafka status message delivery failed; further failures "
                   "are not logged until a delivery succeeds";
+  }
+
+  auto const failed = failedQueryDeliveries_.exchange(0);
+  if (failed != 0) {
+    LOG(ERROR) << "Kafka message delivery failed: "
+               << rd_kafka_err2str(lastQueryDeliveryError_.load()) << " ("
+               << failed << " message" << (failed == 1 ? "" : "s") << ")";
   }
 }
 
@@ -177,8 +201,15 @@ void KafkaProducerPlugin::flushMessages() {
 }
 
 void KafkaProducerPlugin::pollKafka() {
-  WriteLock lock(producerMutex_);
-  rd_kafka_poll(producer_.get(), 0 /*non-blocking*/);
+  {
+    WriteLock lock(producerMutex_);
+    rd_kafka_poll(producer_.get(), 0 /*non-blocking*/);
+  }
+
+  // rd_kafka_poll invokes the delivery callback under the mutex. Log what it
+  // recorded only after releasing it, or a status line about a delivery
+  // failure relayed back into logStatus() would try to take the mutex again.
+  logDeliveryIssues();
 }
 
 void KafkaProducerPlugin::start() {

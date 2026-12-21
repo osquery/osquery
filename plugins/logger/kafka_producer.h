@@ -32,12 +32,22 @@ class KafkaProducerPlugin : public LoggerPlugin, public InternalRunnable {
   /**
    * @brief Records the delivery outcome of a status-topic message.
    *
-   * A failed status delivery is logged once, and again only after a
-   * delivery succeeds: every Glog line written here becomes another status
-   * line for this logger, so logging each failed delivery would feed
-   * itself while Kafka is unreachable.
+   * Only updates state: the delivery callback runs inside rd_kafka_poll
+   * under the producer mutex, where a Glog line could re-enter polling.
+   * logDeliveryIssues() reports a delivery outage once per outage.
    */
   void noteStatusDelivery(bool success);
+
+  /// Records a failed query-result delivery for logDeliveryIssues().
+  void noteQueryDeliveryFailure(rd_kafka_resp_err_t err);
+
+  /**
+   * @brief Logs delivery issues the callback recorded, outside the mutex.
+   *
+   * A status delivery outage is logged once per outage; query-result
+   * failures are logged as one line with the count and last error.
+   */
+  void logDeliveryIssues();
 
   /// The status topic, for the delivery callback. nullptr if not configured.
   rd_kafka_topic_t* statusTopic() const {
@@ -139,6 +149,17 @@ class KafkaProducerPlugin : public LoggerPlugin, public InternalRunnable {
   /// Whether the last status delivery failed, so that a Kafka outage is
   /// logged once rather than once per failed status message.
   std::atomic<bool> statusDeliveryFailing_{false};
+
+  /// Whether the current status delivery outage has been reported; a
+  /// successful delivery clears it, so a later outage is reported again.
+  std::atomic<bool> statusDeliveryOutageReported_{false};
+
+  /// Query-result delivery failures since the last logDeliveryIssues().
+  std::atomic<unsigned long> failedQueryDeliveries_{0};
+
+  /// The error from the last query-result delivery failure.
+  std::atomic<rd_kafka_resp_err_t> lastQueryDeliveryError_{
+      RD_KAFKA_RESP_ERR_NO_ERROR};
 
  private:
   /// Configures Kafka topics accordingly.
