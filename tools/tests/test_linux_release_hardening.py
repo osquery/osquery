@@ -103,6 +103,61 @@ def hardening_properties(output):
     }
 
 
+# Representative fortified libc functions. These symbols provide
+# evidence of emitted checked calls, not the effective fortification
+# level or coverage of every eligible call.
+FORTIFIED_FUNCTIONS = {
+    "__asprintf_chk",
+    "__fprintf_chk",
+    "__memcpy_chk",
+    "__memmove_chk",
+    "__mempcpy_chk",
+    "__memset_chk",
+    "__printf_chk",
+    "__snprintf_chk",
+    "__sprintf_chk",
+    "__strcpy_chk",
+    "__strncat_chk",
+    "__strncpy_chk",
+    "__syslog_chk",
+    "__vasprintf_chk",
+    "__vfprintf_chk",
+    "__vprintf_chk",
+    "__vsnprintf_chk",
+    "__vsprintf_chk",
+    "__vsyslog_chk",
+}
+
+
+def dynamic_function_imports(output):
+    """Return undefined function names from GNU readelf symbol output."""
+    symbols = set()
+
+    for line in output.splitlines():
+        fields = line.split()
+
+        if len(fields) < 8:
+            continue
+
+        index = fields[0]
+
+        if not index.endswith(":") or not index[:-1].isdigit():
+            continue
+
+        if fields[3] != "FUNC" or fields[6] != "UND":
+            continue
+
+        # Ignore ELF symbol version suffixes.
+        symbols.add(fields[7].split("@", 1)[0])
+
+    return symbols
+
+
+def expects_fortify(build_type):
+    """Require fortified calls in standard optimized build configurations."""
+    return build_type in ("Release", "RelWithDebInfo", "MinSizeRel")
+
+
 def inspect_elf(binary):
     """Inspect an artifact without executing it."""
     environment = dict(os.environ)
@@ -110,7 +165,7 @@ def inspect_elf(binary):
 
     try:
         result = subprocess.run(
-            ["readelf", "-W", "-h", "-l", "-d", str(binary)],
+            ["readelf", "-W", "-h", "-l", "-d", "--dyn-syms", str(binary)],
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -278,6 +333,64 @@ class HardeningMetadataTests(unittest.TestCase):
         )
 
 
+    def test_dynamic_function_imports(self):
+        metadata = (
+            "  11: 00000000 0 FUNC GLOBAL DEFAULT UND "
+            "__stack_chk_fail@GLIBC_2.4 (5)\n"
+            "  12: 00000000 0 FUNC GLOBAL DEFAULT UND "
+            "__memcpy_chk@GLIBC_2.3.4 (21)\n"
+            "  13: 00000000 0 FUNC GLOBAL DEFAULT UND "
+            "__printf_chk\n"
+        )
+
+        self.assertEqual(
+            dynamic_function_imports(metadata),
+            {"__stack_chk_fail", "__memcpy_chk", "__printf_chk"},
+        )
+
+    def test_nonimported_symbols_are_ignored(self):
+        metadata = (
+            "  11: 00000000 0 OBJECT GLOBAL DEFAULT UND "
+            "__memcpy_chk\n"
+            "  12: 00000001 8 FUNC GLOBAL DEFAULT 15 "
+            "__stack_chk_fail\n"
+            "  malformed symbol entry\n"
+        )
+
+        self.assertEqual(dynamic_function_imports(metadata), set())
+        self.assertEqual(dynamic_function_imports(""), set())
+
+    def test_stack_and_fortify_evidence_are_independent(self):
+        cases = (
+            ("__stack_chk_fail", True, False),
+            ("__memcpy_chk", False, True),
+            ("__printf_chk", False, True),
+            ("unrelated_function", False, False),
+        )
+
+        for symbol, stack, fortify in cases:
+            with self.subTest(symbol=symbol):
+                metadata = (
+                    "  11: 00000000 0 FUNC GLOBAL DEFAULT UND "
+                    + symbol
+                )
+                imports = dynamic_function_imports(metadata)
+
+                self.assertEqual("__stack_chk_fail" in imports, stack)
+                self.assertEqual(
+                    bool(imports & FORTIFIED_FUNCTIONS), fortify
+                )
+
+    def test_fortify_configuration_policy(self):
+        for build_type in ("Release", "RelWithDebInfo", "MinSizeRel"):
+            with self.subTest(build_type=build_type):
+                self.assertTrue(expects_fortify(build_type))
+
+        for build_type in ("Debug", "", "Unknown"):
+            with self.subTest(build_type=build_type):
+                self.assertFalse(expects_fortify(build_type))
+
+
 @unittest.skipUnless(sys.platform.startswith("linux"), "Test for Linux only")
 class LinuxReleaseHardeningTests(unittest.TestCase):
     def test_linux_hardening(self):
@@ -293,6 +406,36 @@ class LinuxReleaseHardeningTests(unittest.TestCase):
                     present,
                     msg="Missing Linux hardening metadata: " + name,
                 )
+
+    def test_stack_protector(self):
+        binary = Path(BUILD_DIR) / "osquery" / "osqueryd"
+
+        self.assertTrue(binary.is_file(), msg="Missing artifact: " + str(binary))
+
+        imports = dynamic_function_imports(inspect_elf(binary))
+
+        self.assertIn(
+            "__stack_chk_fail",
+            imports,
+            msg="Missing stack protector function evidence",
+        )
+
+    def test_fortify(self):
+        if not expects_fortify(BUILD_TYPE):
+            self.skipTest(
+                "FORTIFY evidence is required for optimized builds only"
+            )
+
+        binary = Path(BUILD_DIR) / "osquery" / "osqueryd"
+
+        self.assertTrue(binary.is_file(), msg="Missing artifact: " + str(binary))
+
+        imports = dynamic_function_imports(inspect_elf(binary))
+
+        self.assertTrue(
+            imports & FORTIFIED_FUNCTIONS,
+            msg="Missing fortified libc function evidence",
+        )
 
     def test_inspection_failure(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -311,8 +454,10 @@ class LinuxReleaseHardeningTests(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--build_dir", required=True)
+    parser.add_argument("--build_type", required=True)
     args, remaining = parser.parse_known_args()
 
     BUILD_DIR = args.build_dir
+    BUILD_TYPE = args.build_type
 
     unittest.main(argv=[sys.argv[0]] + remaining)
