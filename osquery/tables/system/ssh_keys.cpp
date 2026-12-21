@@ -37,6 +37,7 @@ namespace tables {
 extern const std::string kSSHUserKeysDir = ".ssh";
 
 const std::string kOpenSshHeader = "-----BEGIN OPENSSH PRIVATE KEY-----";
+const std::string kOpenSshFooter = "-----END OPENSSH PRIVATE KEY-----";
 
 // The first bytes of an OpenSSH key are |key type|length of cipher name|cipher
 // name| so all unencrypted ed25519 keys should start with the value below
@@ -51,7 +52,23 @@ bool isOpenSSHKey(const std::string& keys_content) {
   return boost::starts_with(keys_content, kOpenSshHeader);
 }
 
-// `true` if the openssh key is encrypted, `false` otherwise.
+// `true` if key material sits between the openssh header and footer. A file
+// that stops at the header, or that holds only the two markers, carries
+// nothing to classify, and one with no footer isn't a whole key either.
+bool hasOpenSSHKeyBody(const std::string& keys_content) {
+  const auto footer_start =
+      keys_content.find(kOpenSshFooter, kOpenSshHeader.size());
+  if (footer_start == std::string::npos) {
+    return false;
+  }
+  const auto body_start =
+      keys_content.find_first_not_of("\r\n", kOpenSshHeader.size());
+  return body_start != std::string::npos && body_start < footer_start;
+}
+
+// `true` if the openssh key is encrypted, `false` otherwise. Only call this
+// for content hasOpenSSHKeyBody accepted; without a body there are fewer bytes
+// than the prefix offset and substr throws.
 bool isOpenSSHKeyEncrypted(const std::string& keys_content) {
   const std::string prefix = keys_content.substr(
       kOpenSshHeader.size() + 1, kOpenSshUnencryptedPrefix.size());
@@ -101,6 +118,11 @@ bool parsePrivateKey(const std::string& keys_content,
     // A later version of OpenSSL may add support for openssh keys. If so,
     // we can delete this conditional.
     if (isOpenSSHKey(keys_content)) {
+      if (!hasOpenSSHKeyBody(keys_content)) {
+        // Markers with no key material between them aren't a key, so don't
+        // report it.
+        return false;
+      }
       key_type = EVP_PKEY_NONE;
       is_encrypted = isOpenSSHKeyEncrypted(keys_content);
       return true;

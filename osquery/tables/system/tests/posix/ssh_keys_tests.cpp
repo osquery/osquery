@@ -74,6 +74,13 @@ AAAECElvYf6Uw04m5FzC6pK2F9m654mgKLsTi7mOHCuSzN/DEF1IgSlKjYYIj5cU0lUwwy
 -----END OPENSSH PRIVATE KEY-----
 )";
 
+// kEd25519Unencrypted with the rest of the key and the footer cut off, as a
+// partially written file would look.
+const std::string kEd25519Truncated = R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+QyNTUxOQAAACAxBdSIEpSo2GCI+XFNJVMMMtMFqCM2PtxU15kJod968gAAAKAl+A8pJfgP
+)";
+
 // ssh-keygen -t ed25519 -b 1024 -N 'osquery'
 const std::string kEd25519Encrypted = R"(-----BEGIN OPENSSH PRIVATE KEY-----
 b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABBtHgT9BK
@@ -155,6 +162,37 @@ TEST_F(SshKeysTests, invalid_key) {
   genSSHkeyForHosts(
       uid, std::to_string(getegid()), directory.native(), results, logger);
   ASSERT_EQ(results.size(), 0u);
+}
+
+TEST_F(SshKeysTests, openssh_without_key_material) {
+  const std::string header = "-----BEGIN OPENSSH PRIVATE KEY-----";
+  const std::string footer = "-----END OPENSSH PRIVATE KEY-----";
+
+  // None of these carries key material between the markers. The bare header
+  // is the input that threw out of substr; the header followed by line
+  // endings, or by nothing but the footer, used to be reported as an
+  // encrypted key. A file with a body but no footer isn't a whole key either.
+  // None of them is a key, so none gets a row.
+  for (const auto& content : {header,
+                              header + "\n",
+                              header + "\r\n",
+                              header + "\n" + footer + "\n",
+                              header + "\r\n" + footer + "\r\n",
+                              kEd25519Truncated}) {
+    auto results = QueryData{};
+
+    auto filepath = ssh_directory / fs::path("no_key_material");
+    {
+      auto fout =
+          std::ofstream(filepath.native(), std::ios::out | std::ios::binary);
+      fout << content;
+    }
+    auto const uid = std::to_string(geteuid());
+    GLOGLogger logger;
+    ASSERT_NO_THROW(genSSHkeyForHosts(
+        uid, std::to_string(getegid()), directory.native(), results, logger));
+    EXPECT_EQ(results.size(), 0u) << "content: " << content;
+  }
 }
 
 TEST_F(SshKeysTests, rsa_key_unencrypted) {
