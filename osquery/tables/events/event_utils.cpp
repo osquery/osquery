@@ -9,17 +9,51 @@
 
 #include <filesystem>
 
+#include <osquery/filesystem/filesystem.h>
 #include <osquery/hashing/hashing.h>
-#include <osquery/sql/sql.h>
 #include <osquery/tables/events/event_utils.h>
+
+#if !defined(WIN32)
+#include <sys/stat.h>
+#else
+#include <osquery/sql/sql.h>
+#endif
 
 namespace osquery {
 
 const std::set<std::string> kCommonFileColumns = {
-    "inode", "uid", "gid", "mode", "size", "atime", "mtime", "ctime",
+    "inode",
+    "uid",
+    "gid",
+    "mode",
+    "size",
+    "atime",
+    "mtime",
+    "ctime",
 };
 
 void decorateFileEvent(const std::string& path, bool hash, Row& r) {
+  bool is_regular = false;
+#if !defined(WIN32)
+  // Mirrors genFileInfoPosix in tables/utility/file.cpp, which fills the
+  // same columns for the file table; keep the two in sync.
+  struct stat file_stat {};
+  struct stat link_stat {};
+  if (lstat(path.c_str(), &link_stat) == 0) {
+    if (stat(path.c_str(), &file_stat) != 0) {
+      file_stat = link_stat;
+    }
+    r["inode"] = BIGINT(file_stat.st_ino);
+    r["uid"] = BIGINT(file_stat.st_uid);
+    r["gid"] = BIGINT(file_stat.st_gid);
+    r["mode"] = lsperms(file_stat.st_mode);
+    r["size"] = BIGINT(file_stat.st_size);
+    r["atime"] = BIGINT(file_stat.st_atime);
+    r["mtime"] = BIGINT(file_stat.st_mtime);
+    r["ctime"] = BIGINT(file_stat.st_ctime);
+    is_regular = S_ISREG(file_stat.st_mode);
+  }
+#else
   auto results = SQL::selectAllFrom("file", "path", EQUALS, path);
   if (results.size() == 1) {
     auto& row = results.at(0);
@@ -29,9 +63,12 @@ void decorateFileEvent(const std::string& path, bool hash, Row& r) {
       }
     }
   }
-
   std::error_code ec;
-  if (hash && std::filesystem::is_regular_file(path, ec)) {
+  is_regular = std::filesystem::is_regular_file(path, ec);
+#endif
+
+  // A path whose type cannot be read is not hashed.
+  if (hash && is_regular) {
     auto hashes = hashMultiFromFile(
         HASH_TYPE_MD5 | HASH_TYPE_SHA1 | HASH_TYPE_SHA256, path);
     r["md5"] = std::move(hashes.md5);
@@ -44,4 +81,4 @@ void decorateFileEvent(const std::string& path, bool hash, Row& r) {
     r["hashed"] = "0";
   }
 }
-}
+} // namespace osquery

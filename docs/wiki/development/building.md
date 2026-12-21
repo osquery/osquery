@@ -193,6 +193,73 @@ The use of an Administrator shell is recommended because the build process creat
 
 To build with tests active, add `-DOSQUERY_BUILD_TESTS=ON` to the osquery configure phase, then build the project. CTest will be used to run the tests and give a report.
 
+The CMake `test`/`RUN_TESTS` targets run tests in parallel using the processor count
+detected at configuration time on all platforms. To override this default, pass
+CTest arguments when configuring, for example
+`cmake -S . -B build '-DCMAKE_CTEST_ARGUMENTS=-j;2'` (use `-j;1` for serial tests).
+An explicit `-j` or `--parallel` in `CMAKE_CTEST_ARGUMENTS` is preserved.
+When using the automatic default, CTest prints the configured default concurrency
+when tests run, rather than during CMake configuration.
+
+CI defaults to the processor count (twice the processor count on macOS).
+The packaged macOS test launcher defaults to the processor count,
+unless `CTEST_PARALLEL_LEVEL` is already set. An explicit CTest `-j` or `--parallel`
+option takes precedence over that environment variable.
+
+The CMake test targets and CI use `--output-on-failure`, so each failed test's
+output is printed as a non-interleaved block when it finishes. Passing test output
+is suppressed.
+
+For direct `ctest` invocations locally, set `CTEST_PARALLEL_LEVEL` in your shell:
+
+```bash
+# Linux
+export CTEST_PARALLEL_LEVEL=$(nproc)
+# macOS
+export CTEST_PARALLEL_LEVEL=$(sysctl -n hw.logicalcpu)
+```
+
+```PowerShell
+# Windows
+$Env:CTEST_PARALLEL_LEVEL=$Env:NUMBER_OF_PROCESSORS
+```
+
+Integration table tests are split into GoogleTest shards, defaulting to the
+processor count detected at configuration time. CTest schedules these shards
+alongside other tests under the same parallel job limit. Configure with
+`-DOSQUERY_INTEGRATION_TEST_SHARDS=N` to change the number of shards, or use `1`
+to disable sharding. Linux root-only integration tests remain a separate,
+unsharded test labeled `root-required`.
+On Windows, test processes acquire the named mutex
+`Global\OsqueryETWTestSessions` on the main test thread before initializing ETW.
+The controller holds it until process shutdown, releasing it on the main thread
+after its trace sessions are destroyed. Tests must stop and join their event
+services before exiting. This protects future ETW tests and separate CTest
+invocations without changing production behavior. Acquisition fails explicitly
+after five minutes; abandoned ownership is accepted so existing trace-session
+initialization can reclaim traces left by a crashed test.
+Integration shards without ETW initialization remain fully parallel.
+
+C++ test working directories include the process ID, isolating temporary
+databases, sockets, and fixtures for both sharded and unsharded executables.
+`shutdownTesting()` removes the process-owned directory after releasing its
+database and platform resources.
+
+Integration shards and the slower Python suites have explicit CTest `COST`
+estimates so parallel runs schedule them ahead of short tests, including on fresh
+CI builds without timing history.
+Windows uses platform-specific estimates for its slower TLS, ETW, filesystem,
+database/logger plugin, Python, and integration tests.
+macOS also uses platform-specific estimates, prioritizing its particularly slow
+TLS config and transport suites, followed by logger and integration tests. These
+costs are generated based on `Testing/Temporary/CTestCostData.txt` and can be
+updated from those values collected on a dev machine, or in CI.
+
+Use `ctest -R tests_integration_tables-test` to run all non-root integration
+shards; an exact match to `^tests_integration_tables-test$` runs only the first
+shard. On Windows and macOS, `GTEST_FILTER` still selects individual unit tests
+across the shards; Linux retains its existing root/non-root command-line filters.
+
 ### Run tests on Windows
 
 To run the tests and get just a summary report:
@@ -214,7 +281,7 @@ To run a single test, in verbose mode:
 ctest -R <test name> -C <RelWithDebInfo|Release|Debug> -V
 ```
 
-A "single" test case often still involves dozens or hundreds of unit tests. To run a single _unit test_, you can pass the [`GTEST_FILTER`](https://github.com/google/googletest/blob/master/googletest/docs/advanced.md#running-a-subset-of-the-tests) variable, for example:
+A "single" test case often still involves dozens or hundreds of unit tests. To run a single _unit test_, you can pass the [`GTEST_FILTER`](https://github.com/google/googletest/blob/main/docs/advanced.md#running-a-subset-of-the-tests) variable, for example:
 
 ```PowerShell
 $Env:GTEST_FILTER='windowsEventLog.*'
@@ -243,7 +310,7 @@ To run a single test, in verbose mode:
 ctest -R <testName> -V
 ```
 
-A "single" test case often still involves dozens or hundreds of unit tests. To run a single _unit test_, you can pass the [`GTEST_FILTER`](https://github.com/google/googletest/blob/master/googletest/docs/advanced.md#running-a-subset-of-the-tests) variable, for example:
+A "single" test case often still involves dozens or hundreds of unit tests. To run a single _unit test_, you can pass the [`GTEST_FILTER`](https://github.com/google/googletest/blob/main/docs/advanced.md#running-a-subset-of-the-tests) variable, for example:
 
 ```bash
 GTEST_FILTER=sharedMemory.* ctest -R <testName> -V #runs just the sharedMemory tests under the <testName> set.
@@ -268,14 +335,13 @@ cmake --build . --target format_check
 
 This is the same command the CI runs to verify formatting.
 
-If the code is not formatted, you can do so with the following command run from the build folder,
-but the code has to be put in the stage area first if it was already committed:
+If it reports violations, format every line the branch changed with the following command run from the build folder:
 
 ```bash
-cmake --build . --target format
+cmake --build . --target format_all
 ```
 
-To avoid having to move the committed files to the stage area and back each time, remember to format the code before committing.
+This applies clang-format to all lines changed relative to `origin/master`, including changes that are already committed, so there is no staging dance: amend or re-commit afterward. (The older `format` target only formats uncommitted changes against `HEAD`, so it cannot fix what the CI flags after committing.)
 
 ## Running cppcheck
 

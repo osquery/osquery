@@ -126,6 +126,42 @@
     "version": "0.5.0",
     "commit": "8f9ccfe770add9e4c64e9b25c102658e3c763b73"
   },
+  "grpc": {
+    "product": "grpc",
+    "vendor": "grpc",
+    "version": "1.70.2",
+    "commit": "c5805f42dbdf4f09bc6b9b5c49ebdb2f48e0efa7",
+    "ignored-cves": [
+      "CVE-2026-33186"
+    ]
+  },
+  "protobuf": {
+    "product": "protobuf",
+    "vendor": "google",
+    "version": "5.29.0",
+    "commit": "2d4414f384dc499af113b5991ce3eaa9df6dd931",
+    "ignored-cves": [
+      "CVE-2026-0994"
+    ]
+  },
+  "c-ares": {
+    "product": "c-ares",
+    "vendor": "c-ares",
+    "version": "1.19.1",
+    "commit": "6360e96b5cf8e5980c887ce58ef727e53d77243a",
+    "ignored-cves": [
+      "CVE-2024-25629",
+      "CVE-2025-31498"
+    ]
+  },
+  "re2": {
+    "vendor": "google",
+    "commit": "0c5616df9c0aaa44c9440d87422012423d91c7d1"
+  },
+  "abseil-cpp": {
+    "vendor": "google",
+    "commit": "4447c7562e3bc702ade25105912dce503f0c4010"
+  },
   "krabsetw": {
     "product": "krabsetw",
     "vendor": "microsoft",
@@ -274,8 +310,8 @@
   "rocksdb": {
     "product": "rocksdb",
     "vendor": "facebook",
-    "version": "6.22.1",
-    "commit": "51b540921dd7495c9cf2265eb58942dad1f2ef72",
+    "version": "10.6.2",
+    "commit": "fae8a27fbd6f54aea1a1bfe32c0d058807ceb8f4",
     "ignored-cves": []
   },
   "sleuthkit": {
@@ -300,7 +336,11 @@
       "CVE-2026-119372",
       "CVE-2026-119373",
       "CVE-2026-119374",
-      "CVE-2026-119377"
+      "CVE-2026-119377",
+      "CVE-2025-3277",
+      "CVE-2026-119378",
+      "CVE-2026-119379",
+      "CVE-2026-119586"
     ]
   },
   "thrift": {
@@ -344,7 +384,9 @@
     "vendor": "zlib",
     "version": "1.3.2",
     "commit": "da607da739fa6047df13e66a2af6b8bec7c2a498",
-    "ignored-cves": []
+    "ignored-cves": [
+      "CVE-2026-22184"
+    ]
   },
   "zstd": {
     "product": "zstandard",
