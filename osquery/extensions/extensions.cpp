@@ -69,8 +69,9 @@ CLI_FLAG(string,
 CLI_FLAG(string,
          extensions_socket_group,
          "",
-         "Group name or GID granted access to the extensions UNIX domain "
-         "socket. When set, the socket is created with mode 0660");
+         "Group name or GID granted access to the extension manager UNIX "
+         "domain socket. When set, the manager socket is set to mode 0660 "
+         "and assigned to the group instead of the default 0600");
 
 CLI_FLAG(string,
          extensions_autoload,

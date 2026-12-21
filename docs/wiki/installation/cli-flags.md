@@ -1,4 +1,4 @@
-#Command - line flags
+# Command-line flags
 
 The osquery shell and daemon use optional command-line (CLI) flags to control initialization, disable/enable features, and select plugins. These flags are powered by Google Flags and are somewhat complicated. Understanding how flags work in osquery will help with stability and greatly reduce issue debugging time.
 
@@ -13,35 +13,28 @@ $ osqueryi
 osquery> SELECT * FROM osquery_flags;
 ```
 
-    To see the flags that have been updated by your configuration,
-    a flag file, or by the shell try:
+To see the flags that have been updated by your configuration, a flag file, or by the shell try:
 
-  ```sql osquery > SELECT* FROM osquery_flags WHERE default_value<> value;
+```sql
+osquery> SELECT * FROM osquery_flags WHERE default_value <> value;
 ```
 
-    ##Flagfile
+## Flagfile
 
-        A special flag,
-    part of Google Flags,
-    can be used to read additional flags from a line -
-        delimited file.On macOS and Linux this `--flagfile` is the recommended
-                way to add /
-            remove the following CLI -
-        only initialization flags.
+A special flag, part of Google Flags, can be used to read additional flags from a line-delimited file. On macOS and Linux this `--flagfile` is the recommended way to add/remove the following CLI-only initialization flags.
 
-`--flagfile / etc / osquery /
-            osquery.flags`
+`--flagfile /etc/osquery/osquery.flags`
 
-            Include line -
-        delimited switches to be interpreted and used as CLI -
-        flags :
+Include line-delimited switches to be interpreted and used as CLI-flags:
 
-```text-- config_plugin = custom_plugin-- logger_plugin =
-        custom_plugin-- distributed_plugin = custom_plugin-- watchdog_level = 0
+```text
+--config_plugin=custom_plugin
+--logger_plugin=custom_plugin
+--distributed_plugin=custom_plugin
+--watchdog_level=0
 ```
 
-    If no `--flagfile` is provided,
-           osquery will try to find and use a "default" flagfile at `/etc/osquery/osquery.flags.default`. Both the shell and daemon will discover and use the defaults.
+If no `--flagfile` is provided, osquery will try to find and use a "default" flagfile at `/etc/osquery/osquery.flags.default`. Both the shell and daemon will discover and use the defaults.
 
 > NOTICE: Flags in a `flagfile` should not be wrapped in quotes, shell-macro/variable expansion is not applied!
 
@@ -195,7 +188,7 @@ Path to the extensions UNIX domain socket.
 
 `--extensions_socket_group=osquery`
 
-Group name or numeric GID granted access to the extension manager UNIX domain socket. When set, osquery sets the manager socket to mode `0660` and assigns it to the configured group before listening begins instead of the default `0600` owner-only mode. Any process in this group can run SQL with osquery's privileges and register plugins, so reserve the group for trusted extension service accounts. Place `--extensions_socket` in a root-owned directory with root-owned ancestor directories and the sticky bit set, for example `install -d -m 1770 -o root -g osquery /run/osquery` or `RuntimeDirectory=osquery` with `RuntimeDirectoryMode=1770` under systemd. This lets an extension create its `<extensions_socket>.<uuid>` server socket without allowing group members to replace the manager socket. osquery refuses socket directory paths owned by other users and group- or world-writable directories that lack the sticky bit. It exits with a catastrophic failure if directory validation, group lookup, or socket startup fails. This flag has no effect on Windows, where extensions use a named pipe.
+Group name or numeric GID granted access to the extension manager UNIX domain socket. When set, osquery uses mode `0660` and the configured group instead of the default `0600` owner-only mode. Group members can run SQL with osquery's privileges and register plugins, so reserve the group for trusted extension service accounts. Place `--extensions_socket` under a root-owned directory chain with the sticky bit on writable directories. The immediate socket directory must not be world-writable, even with the sticky bit, so use a dedicated `0750` or `1770` subdirectory rather than `/tmp` itself. For example, use `install -d -m 1770 -o root -g osquery /run/osquery` or set `RuntimeDirectory=osquery`, `RuntimeDirectoryMode=1770`, and `Group=osquery` for a systemd service. This setup lets an extension create its `<extensions_socket>.<uuid>` server socket without allowing group members to replace the manager socket. osquery exits with a catastrophic failure if directory validation, group lookup, or socket startup fails. This flag has no effect on Windows, where extensions use a named pipe.
 
 `--extensions_autoload=/etc/osquery/extensions.load`
 
@@ -215,15 +208,11 @@ Extensions are loaded as processes. They are expected to start a thrift service 
 `--extensions_require=custom1,custom2`
 
 Optional comma-delimited set of extension names to require before `osqueryi` or `osqueryd` will start. The tool will fail if the extension has not started according to the interval and timeout.
-Use the name each extension registers, which may differ from its file name. When passing a query to `osqueryi` on the command line together with `--extension`, set this flag as well;
-otherwise the query may run before the extension's tables are registered and fail with `Error: no such table`.
+Use the name each extension registers, which may differ from its file name. When passing a query to `osqueryi` on the command line together with `--extension`, set this flag as well; otherwise the query may run before the extension's tables are registered and fail with `Error: no such table`.
 
-`--extension = / path / to /
-                extension
-                    .ext`
+`--extension=/path/to/extension.ext`
 
-                Path to a single extension to load at startup.This flag is only
-                    available in `osqueryi`; it is meant for development and testing, and skips the ownership and permission checks applied to `--extensions_autoload`. See the extensions [deployment](../deployment/extensions.md#manually-loading-extensions) page for an example.
+Path to a single extension to load at startup. This flag is only available in `osqueryi`; it is meant for development and testing, and skips the ownership and permission checks applied to `--extensions_autoload`. See the extensions [deployment](../deployment/extensions.md#manually-loading-extensions) page for an example.
 
 `--extensions_default_index=true`
 

@@ -96,14 +96,13 @@ class ExtensionsTest : public testing::Test {
     initDatabasePluginForTesting();
 
     if (!isPlatform(PlatformType::TYPE_WINDOWS)) {
-      socket_path =
-          (fs::temp_directory_path() /
-           fs::unique_path("osquery.extensions_test.testextmgr.%%%%.%%%%"))
-              .string();
-      removePath(socket_path);
-      if (pathExists(socket_path).ok()) {
-        throw std::domain_error("Cannot test sockets: " + socket_path);
+      socket_dir = fs::temp_directory_path() /
+                   fs::unique_path("osquery.extensions_test.%%%%-%%%%");
+      auto status = platformCreatePrivateDir(socket_dir);
+      if (!status.ok()) {
+        throw std::domain_error(status.getMessage());
       }
+      socket_path = (socket_dir / "testextmgr.em").string();
     } else {
       socket_path =
           "\\\\.\\pipe\\" +
@@ -119,7 +118,7 @@ class ExtensionsTest : public testing::Test {
     FLAGS_extensions_socket_group = "";
 
     if (!isPlatform(PlatformType::TYPE_WINDOWS)) {
-      fs::remove(fs::path(socket_path));
+      fs::remove_all(socket_dir);
     }
   }
 
@@ -136,20 +135,20 @@ class ExtensionsTest : public testing::Test {
     fs::remove(path.empty() ? fs::path(socket_path) : fs::path(path));
   }
 
-  bool ping(int attempts = 3) {
-    // Calling open will except if the socket does not exist.
+  bool ping(const std::string& path, int attempts = 3) {
     for (int i = 0; i < attempts; ++i) {
       try {
-        ExtensionManagerClient client(socket_path);
-
-        auto status = client.ping();
-        return (status.getCode() == (int)ExtensionCode::EXT_SUCCESS);
+        ExtensionManagerClient client(path);
+        return client.ping().getCode() == (int)ExtensionCode::EXT_SUCCESS;
       } catch (const std::exception& /* e */) {
         sleepFor(kDelay);
       }
     }
-
     return false;
+  }
+
+  bool ping(int attempts = 3) {
+    return ping(socket_path, attempts);
   }
 
   QueryData query(const std::string& sql, int attempts = 3) {
@@ -193,6 +192,7 @@ class ExtensionsTest : public testing::Test {
   }
 
  public:
+  fs::path socket_dir;
   std::string socket_path;
 };
 
@@ -206,12 +206,11 @@ TEST_F(ExtensionsTest, test_manager_runnable) {
 
 #ifndef WIN32
 TEST_F(ExtensionsTest, test_manager_socket_is_owner_only) {
-  // Even with a umask that would leave the socket open to everyone.
   auto old_mask = ::umask(0);
+  auto restore_mask = scope_guard::create([old_mask] { ::umask(old_mask); });
   auto status = startExtensionManager(socket_path);
-  ::umask(old_mask);
-  EXPECT_TRUE(status.ok());
-  ASSERT_TRUE(socketExistsLocal(socket_path));
+  ASSERT_TRUE(status.ok());
+  ASSERT_TRUE(ping(150));
 
   struct stat socket_stat {};
   ASSERT_EQ(::lstat(socket_path.c_str(), &socket_stat), 0);
@@ -299,27 +298,47 @@ TEST_F(ExtensionsTest, test_manager_socket_group_requires_safe_directory) {
       scope_guard::create([directory] { fs::remove_all(directory); });
   auto directory_socket = (directory / "osquery.em").string();
 
-  ASSERT_EQ(::chmod(directory.c_str(), 0770), 0);
   FLAGS_extensions_socket_group = target->second;
+
+  auto unsafe_parent = directory / "unsafe_parent";
+  auto safe_target = directory / "safe_target";
+  ASSERT_TRUE(fs::create_directories(unsafe_parent));
+  ASSERT_TRUE(fs::create_directories(safe_target));
+  ASSERT_EQ(::chmod(unsafe_parent.c_str(), 0770), 0);
+  auto lexical_link = unsafe_parent / "link";
+  fs::create_directory_symlink(safe_target, lexical_link);
+  auto lexical_socket = (lexical_link / "osquery.em").string();
+  ASSERT_TRUE(startExtensionManager(lexical_socket).ok());
+  ASSERT_TRUE(waitTimeoutOrShutdown(std::chrono::milliseconds(kTimeout)));
+  EXPECT_EQ(getShutdownExitCode(), EXIT_CATASTROPHIC);
+  EXPECT_FALSE(pathExists(lexical_socket).ok());
+
+  resetExtensionManager(lexical_socket);
+  auto safe_parent = directory / "safe_parent";
+  auto unsafe_target = directory / "unsafe_target";
+  ASSERT_TRUE(fs::create_directories(safe_parent));
+  ASSERT_TRUE(fs::create_directories(unsafe_target));
+  ASSERT_EQ(::chmod(safe_parent.c_str(), 01770), 0);
+  ASSERT_EQ(::chmod(unsafe_target.c_str(), 0770), 0);
+  auto canonical_link = safe_parent / "link";
+  fs::create_directory_symlink(unsafe_target, canonical_link);
+  auto canonical_socket = (canonical_link / "osquery.em").string();
+  ASSERT_TRUE(startExtensionManager(canonical_socket).ok());
+  ASSERT_TRUE(waitTimeoutOrShutdown(std::chrono::milliseconds(kTimeout)));
+  EXPECT_EQ(getShutdownExitCode(), EXIT_CATASTROPHIC);
+  EXPECT_FALSE(pathExists(canonical_socket).ok());
+
+  resetExtensionManager(canonical_socket);
+  ASSERT_EQ(::chmod(directory.c_str(), 01777), 0);
   ASSERT_TRUE(startExtensionManager(directory_socket).ok());
   ASSERT_TRUE(waitTimeoutOrShutdown(std::chrono::milliseconds(kTimeout)));
   EXPECT_EQ(getShutdownExitCode(), EXIT_CATASTROPHIC);
   EXPECT_FALSE(pathExists(directory_socket).ok());
 
-  auto subdir = directory / "sub";
-  ASSERT_TRUE(fs::create_directory(subdir));
-  ASSERT_EQ(::chmod(subdir.c_str(), 0755), 0);
-  auto ancestor_socket = (subdir / "osquery.em").string();
-  resetExtensionManager();
-  ASSERT_TRUE(startExtensionManager(ancestor_socket).ok());
-  ASSERT_TRUE(waitTimeoutOrShutdown(std::chrono::milliseconds(kTimeout)));
-  EXPECT_EQ(getShutdownExitCode(), EXIT_CATASTROPHIC);
-  EXPECT_FALSE(pathExists(ancestor_socket).ok());
-
-  resetExtensionManager(ancestor_socket);
+  resetExtensionManager(directory_socket);
   ASSERT_EQ(::chmod(directory.c_str(), 01770), 0);
   ASSERT_TRUE(startExtensionManager(directory_socket).ok());
-  ASSERT_TRUE(socketExistsLocal(directory_socket));
+  ASSERT_TRUE(ping(directory_socket, 150));
 
   struct stat sb {};
   ASSERT_EQ(::lstat(directory_socket.c_str(), &sb), 0);
