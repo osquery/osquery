@@ -17,6 +17,12 @@
 
 #include <boost/filesystem.hpp>
 
+#include <cstdio>
+#include <iterator>
+#include <optional>
+#include <unordered_map>
+#include <utility>
+
 #include <osquery/core/tables.h>
 #include <osquery/logger/logger.h>
 #include <osquery/sql/sql.h>
@@ -112,7 +118,9 @@ bool decodeCertExtension(LPCSTR structType,
                                  nullptr,
                                  nullptr,
                                  &structSize);
-  if (ret == 0) {
+  // With no output buffer the call reports the size it needs. Accept
+  // ERROR_MORE_DATA as well as success for that, and fail on anything else.
+  if ((ret == 0 && GetLastError() != ERROR_MORE_DATA) || structSize == 0) {
     VLOG(1) << "Failed to size certificate extension with " << GetLastError();
     return false;
   }
@@ -171,6 +179,230 @@ std::string formatAltNameIpAddress(const CRYPT_DATA_BLOB& address) {
   return "";
 }
 
+/// The short name OpenSSL prints for a distinguished name attribute, or the
+/// dotted OID if it has none here.
+std::string oneLineFieldName(const std::string& oid) {
+  static const std::unordered_map<std::string, std::string> kShortNames = {
+      {"2.5.4.3", "CN"},
+      {"2.5.4.4", "SN"},
+      {"2.5.4.5", "serialNumber"},
+      {"2.5.4.6", "C"},
+      {"2.5.4.7", "L"},
+      {"2.5.4.8", "ST"},
+      {"2.5.4.9", "street"},
+      {"2.5.4.10", "O"},
+      {"2.5.4.11", "OU"},
+      {"2.5.4.12", "title"},
+      {"2.5.4.17", "postalCode"},
+      {"2.5.4.42", "GN"},
+      {"2.5.4.43", "initials"},
+      {"2.5.4.44", "generationQualifier"},
+      {"2.5.4.46", "dnQualifier"},
+      {"2.5.4.65", "pseudonym"},
+      {"1.2.840.113549.1.9.1", "emailAddress"},
+      {"0.9.2342.19200300.100.1.1", "UID"},
+      {"0.9.2342.19200300.100.1.25", "DC"},
+  };
+  auto it = kShortNames.find(oid);
+  return it != kShortNames.end() ? it->second : oid;
+}
+
+/// Escapes a UTF-8 attribute value the way OpenSSL's X509_NAME_print_ex does
+/// with XN_FLAG_ONELINE: the value is quoted if it holds , + ; < > or starts
+/// with # or a space or ends with a space, " and \ get a backslash, and control
+/// characters and every byte of a non-ASCII character become \XX.
+std::string escapeOneLineValue(const std::string& value) {
+  std::string out;
+  bool quote = false;
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    auto const c = static_cast<unsigned char>(value[i]);
+    auto const last = i + 1 == value.size();
+    // OpenSSL treats a one-character value as last, not first.
+    auto const first = i == 0 && !last;
+    if (c < 0x20 || c >= 0x7F) {
+      char hex[4];
+      std::snprintf(hex, sizeof(hex), "\\%02X", c);
+      out += hex;
+      continue;
+    }
+    switch (c) {
+    case ',':
+    case '+':
+    case ';':
+    case '<':
+    case '>':
+      quote = true;
+      break;
+    case '#':
+      quote = quote || first;
+      break;
+    case ' ':
+      quote = quote || first || last;
+      break;
+    case '"':
+    case '\\':
+      out += '\\';
+      break;
+    default:
+      break;
+    }
+    out += static_cast<char>(c);
+  }
+  return quote ? "\"" + out + "\"" : out;
+}
+
+/// A distinguished name in OpenSSL's XN_FLAG_ONELINE format, as
+/// GENERAL_NAME_print writes a DirName: "C = US, O = Example, CN = test", with
+/// " + " between the attributes of a multi-valued RDN. Each RDN is a list of
+/// (OID, UTF-8 value) pairs.
+std::string formatOneLineName(
+    const std::vector<std::vector<std::pair<std::string, std::string>>>& rdns) {
+  std::string out;
+  for (std::size_t i = 0; i < rdns.size(); ++i) {
+    if (i != 0) {
+      out += ", ";
+    }
+    for (std::size_t j = 0; j < rdns[i].size(); ++j) {
+      if (j != 0) {
+        out += " + ";
+      }
+      out += oneLineFieldName(rdns[i][j].first) + " = " +
+             escapeOneLineValue(rdns[i][j].second);
+    }
+  }
+  return out;
+}
+
+/// A DirName alternate name in the format OpenSSL's GENERAL_NAME_print uses
+/// (XN_FLAG_ONELINE), so the column reads the same across platforms.
+std::string formatAltNameDirectoryName(const CERT_NAME_BLOB& name) {
+  // X509_UNICODE_NAME decodes every string attribute value to UTF-16.
+  unsigned long size = 0;
+  auto ret = CryptDecodeObjectEx(CERT_ENCODING,
+                                 X509_UNICODE_NAME,
+                                 name.pbData,
+                                 name.cbData,
+                                 CRYPT_DECODE_NOCOPY_FLAG,
+                                 nullptr,
+                                 nullptr,
+                                 &size);
+  if ((ret == 0 && GetLastError() != ERROR_MORE_DATA) || size == 0) {
+    return "";
+  }
+
+  std::vector<BYTE> buffer(size, 0);
+  ret = CryptDecodeObjectEx(CERT_ENCODING,
+                            X509_UNICODE_NAME,
+                            name.pbData,
+                            name.cbData,
+                            CRYPT_DECODE_NOCOPY_FLAG,
+                            nullptr,
+                            buffer.data(),
+                            &size);
+  if (ret == 0) {
+    return "";
+  }
+
+  auto nameInfo = reinterpret_cast<PCERT_NAME_INFO>(buffer.data());
+  std::vector<std::vector<std::pair<std::string, std::string>>> rdns;
+  for (unsigned long i = 0; i < nameInfo->cRDN; i++) {
+    std::vector<std::pair<std::string, std::string>> rdn;
+    const auto& rdnInfo = nameInfo->rgRDN[i];
+    for (unsigned long j = 0; j < rdnInfo.cRDNAttr; j++) {
+      const auto& attr = rdnInfo.rgRDNAttr[j];
+      std::string value;
+      if (IS_CERT_RDN_CHAR_STRING(attr.dwValueType)) {
+        value = wstringToString(
+            std::wstring(reinterpret_cast<const wchar_t*>(attr.Value.pbData),
+                         attr.Value.cbData / sizeof(wchar_t)));
+      } else {
+        // OpenSSL prints a value that isn't a string as # and the hex of its
+        // DER encoding; only the value's own bytes are available here.
+        value = "#";
+        boost::algorithm::hex(attr.Value.pbData,
+                              attr.Value.pbData + attr.Value.cbData,
+                              std::back_inserter(value));
+      }
+      rdn.emplace_back(attr.pszObjId, value);
+    }
+    rdns.push_back(std::move(rdn));
+  }
+  return formatOneLineName(rdns);
+}
+
+/// The text of a DER-encoded string of type `tag` (0x0C UTF8String or 0x16
+/// IA5String), or nothing if `value` isn't exactly one such string.
+std::optional<std::string> derStringContents(const CRYPT_OBJID_BLOB& value,
+                                             BYTE tag) {
+  const BYTE* data = value.pbData;
+  std::size_t size = value.cbData;
+
+  // Unwrap the [0] EXPLICIT tag of the otherName value, if it's present.
+  if (size >= 2 && data[0] == 0xA0) {
+    data += 2;
+    size -= 2;
+    if ((value.pbData[1] & 0x80) != 0) {
+      auto count = value.pbData[1] & 0x7F;
+      if (size < count) {
+        return std::nullopt;
+      }
+      data += count;
+      size -= count;
+    }
+  }
+
+  if (size < 2 || data[0] != tag) {
+    return std::nullopt;
+  }
+  std::size_t length = data[1];
+  std::size_t offset = 2;
+  if ((length & 0x80) != 0) {
+    std::size_t count = length & 0x7F;
+    if (count == 0 || count > 4 || size < 2 + count) {
+      return std::nullopt;
+    }
+    length = 0;
+    for (std::size_t i = 0; i < count; i++) {
+      length = (length << 8) | data[2 + i];
+    }
+    offset = 2 + count;
+  }
+  if (offset + length != size) {
+    return std::nullopt;
+  }
+  return std::string(reinterpret_cast<const char*>(data + offset), length);
+}
+
+/// An otherName alternate name in the format OpenSSL's GENERAL_NAME_print
+/// uses: the types it knows, by name, and "othername:<unsupported>" for the
+/// rest.
+std::string formatAltNameOtherName(const CERT_OTHER_NAME& otherName) {
+  static const std::unordered_map<std::string, std::string> kOtherNames = {
+      {"1.3.6.1.5.5.7.8.9", "SmtpUTF8Mailbox"},
+      {"1.3.6.1.5.5.7.8.5", "XmppAddr"},
+      {"1.3.6.1.5.5.7.8.7", "SRVName"},
+      {szOID_NT_PRINCIPAL_NAME, "UPN"},
+      {"1.3.6.1.5.5.7.8.8", "NAIRealm"},
+  };
+
+  auto const unsupported = std::string("othername:<unsupported>");
+  if (otherName.pszObjId == nullptr) {
+    return unsupported;
+  }
+  auto it = kOtherNames.find(otherName.pszObjId);
+  if (it == kOtherNames.end()) {
+    return unsupported;
+  }
+
+  // As in OpenSSL, SRVName must be an IA5String and the others UTF8Strings.
+  auto const tag = it->second == "SRVName" ? BYTE{0x16} : BYTE{0x0C};
+  auto contents = derStringContents(otherName.Value, tag);
+  if (!contents.has_value()) {
+    return unsupported;
+  }
+  return "othername:" + it->second + ":" + *contents;
+}
+
 std::string getSubjectAltNames(const PCERT_INFO& certInfo) {
   auto extension = CertFindExtension(
       szOID_SUBJECT_ALT_NAME2, certInfo->cExtension, certInfo->rgExtension);
@@ -223,28 +455,26 @@ std::string getSubjectAltNames(const PCERT_INFO& certInfo) {
       break;
 
     case CERT_ALT_NAME_DIRECTORY_NAME: {
-      auto size = CertNameToStr(
-          CERT_ENCODING, &entry.DirectoryName, CERT_X500_NAME_STR, nullptr, 0);
-      if (size == 0) {
-        break;
-      }
-
-      std::vector<WCHAR> nameBuff(size, 0);
-      size = CertNameToStr(CERT_ENCODING,
-                           &entry.DirectoryName,
-                           CERT_X500_NAME_STR,
-                           nameBuff.data(),
-                           size);
-      if (size != 0) {
-        names.push_back("DirName:" + wstringToString(nameBuff.data()));
+      auto name = formatAltNameDirectoryName(entry.DirectoryName);
+      if (!name.empty()) {
+        names.push_back("DirName:" + name);
       }
       break;
     }
 
     case CERT_ALT_NAME_OTHER_NAME:
-      if (entry.pOtherName != nullptr) {
-        names.push_back(std::string("othername:") + entry.pOtherName->pszObjId);
-      }
+      names.push_back(entry.pOtherName != nullptr
+                          ? formatAltNameOtherName(*entry.pOtherName)
+                          : "othername:<unsupported>");
+      break;
+
+    // OpenSSL doesn't decode these two either.
+    case CERT_ALT_NAME_X400_ADDRESS:
+      names.push_back("X400Name:<unsupported>");
+      break;
+
+    case CERT_ALT_NAME_EDI_PARTY_NAME:
+      names.push_back("EdiPartyName:<unsupported>");
       break;
 
     default:
