@@ -56,6 +56,18 @@ HIDDEN_FLAG(bool, allow_unsafe, false, "Allow unsafe executable permissions");
 namespace {
 const size_t kMaxRecursiveGlobs = 64;
 
+/// glibc glob() recurses once per path component (overflow at ~250 under ASan,
+/// ~310 on a 512 KB stack, #6346), so a length limit alone is not enough.
+const size_t kMaxGlobPatternDepth = 128;
+
+/// glob() with GLOB_BRACE recurses per brace group (overflow at ~300+). This
+/// bounds stack depth only, not the number of alternatives expanded.
+const size_t kMaxGlobPatternBraces = 16;
+
+/// glibc allocas a copy of the pattern per recursion level, so stack use is
+/// depth x length. Applied on POSIX only; Windows glob is iterative.
+const size_t kMaxGlobPatternLength = 4096;
+
 constexpr std::size_t kBlockSize = 16384;
 
 /// The streaming readFile (used for hashing) reads in larger blocks, for
@@ -410,6 +422,38 @@ static void genGlobs(std::string path,
                      GlobLimits limits) {
   // Use our helped escape/replace for wildcards.
   replaceGlobWildcards(path, limits);
+
+  // A run of separators is one component. On POSIX a backslash escapes the next
+  // character, so it is not a separator and an escaped brace is not a group.
+  const bool posix = fs::path::preferred_separator != '\\';
+  size_t depth = 0, open_braces = 0, braces = 0;
+  bool prev_sep = false, escaped = false;
+  for (char c : path) {
+    bool sep = c == '/' || (!posix && c == '\\');
+    depth += sep && !prev_sep;
+    prev_sep = sep;
+    if (escaped) {
+      escaped = false;
+    } else if (posix && c == '\\') {
+      escaped = true;
+    } else {
+      open_braces += c == '{';
+      if (c == '}' && open_braces > 0) {
+        open_braces--;
+        braces++;
+      }
+    }
+  }
+  if (depth > kMaxGlobPatternDepth || braces > kMaxGlobPatternBraces ||
+      (posix && path.size() > kMaxGlobPatternLength)) {
+    LOG(WARNING) << "Glob pattern too complex (" << depth << " components, max "
+                 << kMaxGlobPatternDepth << "; " << braces
+                 << " brace groups, max " << kMaxGlobPatternBraces << "; "
+                 << path.size() << " bytes, max " << kMaxGlobPatternLength
+                 << " on POSIX): " << path.substr(0, 100)
+                 << (path.size() > 100 ? "..." : "");
+    return;
+  }
 
   // inodes of traversed directories to avoid loops from symlinks
   std::set<DirIdentifier> dir_inos;
