@@ -127,65 +127,6 @@ bool resolveGroup(const std::string& group_str, gid_t& out_gid) {
   return true;
 }
 
-bool validateDirectoryChain(boost::filesystem::path current,
-                            std::string& error) {
-  const uid_t euid = ::geteuid();
-  for (int depth = 0; !current.empty(); ++depth) {
-    if (depth == 64) {
-      error =
-          "Extension socket directory path is too deep: " + current.string();
-      return false;
-    }
-
-    struct stat link_stat {};
-    if (::lstat(current.c_str(), &link_stat) != 0) {
-      error = "Cannot stat extension socket directory " + current.string() +
-              ": " + std::strerror(errno);
-      return false;
-    }
-    if (link_stat.st_uid != 0 && link_stat.st_uid != euid) {
-      error = "Refusing extension socket directory path not owned by root: " +
-              current.string();
-      return false;
-    }
-
-    struct stat dir_stat {};
-    if (::stat(current.c_str(), &dir_stat) != 0) {
-      error = "Cannot resolve extension socket directory " + current.string() +
-              ": " + std::strerror(errno);
-      return false;
-    }
-    if (!S_ISDIR(dir_stat.st_mode)) {
-      error = "Invalid extension socket directory: " + current.string();
-      return false;
-    }
-    if (dir_stat.st_uid != 0 && dir_stat.st_uid != euid) {
-      error = "Refusing extension socket directory path not owned by root: " +
-              current.string();
-      return false;
-    }
-    if (depth == 0 && (dir_stat.st_mode & S_IWOTH) != 0) {
-      error = "Refusing world-writable extension socket directory: " +
-              current.string();
-      return false;
-    }
-    if ((dir_stat.st_mode & (S_IWGRP | S_IWOTH)) != 0 &&
-        (dir_stat.st_mode & S_ISVTX) == 0) {
-      error =
-          "Refusing writable extension socket directory without sticky bit: " +
-          current.string();
-      return false;
-    }
-
-    auto next = current.parent_path();
-    if (next.empty() || next == current) {
-      return true;
-    }
-    current = next;
-  }
-  return false;
-}
-
 bool validateSocketDirectory(const std::string& socket_path,
                              std::string& error) {
   auto parent = boost::filesystem::path(socket_path).parent_path();
@@ -194,21 +135,87 @@ bool validateSocketDirectory(const std::string& socket_path,
   }
 
   boost::system::error_code ec;
-  auto absolute = boost::filesystem::system_complete(parent, ec);
-  if (ec || absolute.empty() || !validateDirectoryChain(absolute, error)) {
-    if (error.empty()) {
-      error = "Invalid extension socket directory: " + parent.string();
-    }
+  auto path = boost::filesystem::system_complete(parent, ec);
+  if (ec || path.empty()) {
+    error = "Invalid extension socket directory: " + parent.string();
     return false;
   }
 
-  auto resolved = boost::filesystem::canonical(absolute, ec);
-  if (ec || resolved.empty()) {
-    error =
-        "Cannot resolve extension socket directory symlink: " + parent.string();
-    return false;
+  const uid_t euid = ::geteuid();
+  size_t symlinks = 0;
+  while (true) {
+    std::vector<boost::filesystem::path> components;
+    auto cursor = path;
+    while (!cursor.empty() && cursor != cursor.root_path()) {
+      components.push_back(cursor);
+      cursor = cursor.parent_path();
+    }
+    std::reverse(components.begin(), components.end());
+    bool followed_symlink = false;
+
+    for (size_t index = 0; index < components.size(); ++index) {
+      auto current = components[index];
+
+      struct stat path_stat {};
+      if (::lstat(current.c_str(), &path_stat) != 0) {
+        error = "Cannot stat extension socket directory " + current.string() +
+                ": " + std::strerror(errno);
+        return false;
+      }
+      if (path_stat.st_uid != 0 && path_stat.st_uid != euid) {
+        error = "Refusing extension socket directory path not owned by root: " +
+                current.string();
+        return false;
+      }
+
+      if (S_ISLNK(path_stat.st_mode)) {
+        if (++symlinks > 40) {
+          error = "Too many symlinks in extension socket directory path: " +
+                  parent.string();
+          return false;
+        }
+        auto target = boost::filesystem::read_symlink(current, ec);
+        if (ec || target.empty()) {
+          error = "Cannot resolve extension socket directory symlink: " +
+                  current.string();
+          return false;
+        }
+        if (target.is_relative()) {
+          target = current.parent_path() / target;
+        }
+        for (size_t remainder = index + 1; remainder < components.size();
+             ++remainder) {
+          target /= components[remainder].filename();
+        }
+        path = target.lexically_normal();
+        followed_symlink = true;
+        break;
+      }
+
+      if (!S_ISDIR(path_stat.st_mode)) {
+        error = "Invalid extension socket directory: " + current.string();
+        return false;
+      }
+      if (index + 1 == components.size() &&
+          (path_stat.st_mode & S_IWOTH) != 0) {
+        error = "Refusing world-writable extension socket directory: " +
+                current.string();
+        return false;
+      }
+      if ((path_stat.st_mode & (S_IWGRP | S_IWOTH)) != 0 &&
+          (path_stat.st_mode & S_ISVTX) == 0) {
+        error =
+            "Refusing writable extension socket directory without sticky "
+            "bit: " +
+            current.string();
+        return false;
+      }
+    }
+
+    if (!followed_symlink) {
+      return true;
+    }
   }
-  return resolved == absolute || validateDirectoryChain(resolved, error);
 }
 
 [[noreturn]] void failSocketSetup(const std::string& path,

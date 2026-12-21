@@ -329,6 +329,20 @@ TEST_F(ExtensionsTest, test_manager_socket_group_requires_safe_directory) {
   EXPECT_FALSE(pathExists(canonical_socket).ok());
 
   resetExtensionManager(canonical_socket);
+  auto unsafe_hop_parent = directory / "unsafe_hop_parent";
+  ASSERT_TRUE(fs::create_directory(unsafe_hop_parent));
+  ASSERT_EQ(::chmod(unsafe_hop_parent.c_str(), 0770), 0);
+  auto hop = unsafe_hop_parent / "hop";
+  fs::create_directory_symlink(safe_target, hop);
+  auto two_hop_link = safe_parent / "two_hop_link";
+  fs::create_directory_symlink(hop, two_hop_link);
+  auto two_hop_socket = (two_hop_link / "osquery.em").string();
+  ASSERT_TRUE(startExtensionManager(two_hop_socket).ok());
+  ASSERT_TRUE(waitTimeoutOrShutdown(std::chrono::milliseconds(kTimeout)));
+  EXPECT_EQ(getShutdownExitCode(), EXIT_CATASTROPHIC);
+  EXPECT_FALSE(pathExists(two_hop_socket).ok());
+
+  resetExtensionManager(two_hop_socket);
   ASSERT_EQ(::chmod(directory.c_str(), 01777), 0);
   ASSERT_TRUE(startExtensionManager(directory_socket).ok());
   ASSERT_TRUE(waitTimeoutOrShutdown(std::chrono::milliseconds(kTimeout)));
