@@ -14,10 +14,6 @@
 
 #include <stdexcept>
 
-#ifndef WIN32
-#include <sys/stat.h>
-#endif
-
 #include <gtest/gtest.h>
 
 #include <osquery/extensions/extensions.h>
@@ -26,21 +22,71 @@
 
 #include <osquery/utils/info/platform_type.h>
 
+#include <osquery/core/shutdown.h>
 #include <osquery/database/database.h>
 #include <osquery/extensions/interface.h>
 #include <osquery/filesystem/fileops.h>
 #include <osquery/process/process.h>
+#include <osquery/utils/scope_guard.h>
 
 #include <boost/filesystem.hpp>
+
+#ifndef WIN32
+#include <grp.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+#include <vector>
 
 namespace fs = boost::filesystem;
 
 namespace osquery {
 
 DECLARE_string(extensions_require);
+DECLARE_string(extensions_socket_group);
 
 const int kDelay = 20;
 const int kTimeout = 3000;
+
+#ifndef WIN32
+namespace {
+
+boost::optional<std::pair<gid_t, std::string>> findTestableGroup() {
+  int count = ::getgroups(0, nullptr);
+  if (count > 0) {
+    std::vector<gid_t> groups(count);
+    if (::getgroups(static_cast<int>(groups.size()), groups.data()) > 0) {
+      for (auto gid : groups) {
+        if (gid == ::getegid() || gid == static_cast<gid_t>(-1)) {
+          continue;
+        }
+        auto* group = ::getgrgid(gid);
+        if (group != nullptr && group->gr_name != nullptr) {
+          return std::make_pair(gid, std::string(group->gr_name));
+        }
+      }
+    }
+  }
+
+  if (::geteuid() == 0) {
+    ::setgrent();
+    while (auto* group = ::getgrent()) {
+      if (group->gr_gid != ::getegid() &&
+          group->gr_gid != static_cast<gid_t>(-1) &&
+          group->gr_name != nullptr) {
+        auto found = std::make_pair(group->gr_gid, std::string(group->gr_name));
+        ::endgrent();
+        return found;
+      }
+    }
+    ::endgrent();
+  }
+  return boost::none;
+}
+
+} // namespace
+#endif
 
 class ExtensionsTest : public testing::Test {
  protected:
@@ -68,6 +114,9 @@ class ExtensionsTest : public testing::Test {
 
   void TearDown() override {
     resetDispatcher();
+    resetShutdown();
+
+    FLAGS_extensions_socket_group = "";
 
     if (!isPlatform(PlatformType::TYPE_WINDOWS)) {
       fs::remove(fs::path(socket_path));
@@ -79,6 +128,12 @@ class ExtensionsTest : public testing::Test {
     dispatcher.stopServices();
     dispatcher.joinServices();
     dispatcher.resetStopping();
+  }
+
+  void resetExtensionManager(const std::string& path = "") {
+    resetDispatcher();
+    resetShutdown();
+    fs::remove(path.empty() ? fs::path(socket_path) : fs::path(path));
   }
 
   bool ping(int attempts = 3) {
@@ -158,7 +213,7 @@ TEST_F(ExtensionsTest, test_manager_socket_is_owner_only) {
   EXPECT_TRUE(status.ok());
   ASSERT_TRUE(socketExistsLocal(socket_path));
 
-  struct stat socket_stat{};
+  struct stat socket_stat {};
   ASSERT_EQ(::lstat(socket_path.c_str(), &socket_stat), 0);
   EXPECT_TRUE(S_ISSOCK(socket_stat.st_mode));
   EXPECT_EQ(socket_stat.st_mode & 07777, S_IRUSR | S_IWUSR);
@@ -188,6 +243,117 @@ TEST_F(ExtensionsTest, test_extension_runnable) {
   // Test the extension manager API 'ping' call.
   EXPECT_TRUE(ping());
 }
+
+#ifndef WIN32
+TEST_F(ExtensionsTest, test_manager_socket_group) {
+  auto target = findTestableGroup();
+  if (!target) {
+    GTEST_SKIP() << "No secondary group available that differs from egid";
+  }
+
+  FLAGS_extensions_socket_group = target->second;
+  auto status = startExtensionManager(socket_path);
+  ASSERT_TRUE(status.ok()) << " error " << status.what();
+  ASSERT_TRUE(ping(150));
+
+  struct stat sb {};
+  ASSERT_EQ(::lstat(socket_path.c_str(), &sb), 0);
+  EXPECT_TRUE(S_ISSOCK(sb.st_mode));
+  EXPECT_EQ(sb.st_mode & 07777, 0660u);
+  EXPECT_EQ(sb.st_gid, target->first);
+
+  resetExtensionManager();
+
+  FLAGS_extensions_socket_group = std::to_string(target->first);
+  status = startExtensionManager(socket_path);
+  ASSERT_TRUE(status.ok()) << " error " << status.what();
+  ASSERT_TRUE(ping(150));
+  ASSERT_EQ(::lstat(socket_path.c_str(), &sb), 0);
+  EXPECT_EQ(sb.st_mode & 07777, 0660u);
+  EXPECT_EQ(sb.st_gid, target->first);
+}
+
+TEST_F(ExtensionsTest, test_manager_socket_group_unresolvable) {
+  for (const auto* invalid_group :
+       {"osquery_nonexistent_group_zzz", "0osquery_nonexistent_zzz", "-1"}) {
+    resetExtensionManager();
+    FLAGS_extensions_socket_group = invalid_group;
+    ASSERT_TRUE(startExtensionManager(socket_path).ok());
+    ASSERT_TRUE(waitTimeoutOrShutdown(std::chrono::milliseconds(kTimeout)));
+    EXPECT_EQ(getShutdownExitCode(), EXIT_CATASTROPHIC);
+    EXPECT_FALSE(pathExists(socket_path).ok());
+    EXPECT_FALSE(ping(1));
+  }
+}
+
+TEST_F(ExtensionsTest, test_manager_socket_group_requires_safe_directory) {
+  auto target = findTestableGroup();
+  if (!target) {
+    GTEST_SKIP() << "No secondary group available that differs from egid";
+  }
+
+  auto directory = fs::temp_directory_path() /
+                   fs::unique_path("osquery.socket_group_dir.%%%%-%%%%");
+  ASSERT_TRUE(fs::create_directories(directory));
+  auto cleanup =
+      scope_guard::create([directory] { fs::remove_all(directory); });
+  auto directory_socket = (directory / "osquery.em").string();
+
+  ASSERT_EQ(::chmod(directory.c_str(), 0770), 0);
+  FLAGS_extensions_socket_group = target->second;
+  ASSERT_TRUE(startExtensionManager(directory_socket).ok());
+  ASSERT_TRUE(waitTimeoutOrShutdown(std::chrono::milliseconds(kTimeout)));
+  EXPECT_EQ(getShutdownExitCode(), EXIT_CATASTROPHIC);
+  EXPECT_FALSE(pathExists(directory_socket).ok());
+
+  auto subdir = directory / "sub";
+  ASSERT_TRUE(fs::create_directory(subdir));
+  ASSERT_EQ(::chmod(subdir.c_str(), 0755), 0);
+  auto ancestor_socket = (subdir / "osquery.em").string();
+  resetExtensionManager();
+  ASSERT_TRUE(startExtensionManager(ancestor_socket).ok());
+  ASSERT_TRUE(waitTimeoutOrShutdown(std::chrono::milliseconds(kTimeout)));
+  EXPECT_EQ(getShutdownExitCode(), EXIT_CATASTROPHIC);
+  EXPECT_FALSE(pathExists(ancestor_socket).ok());
+
+  resetExtensionManager(ancestor_socket);
+  ASSERT_EQ(::chmod(directory.c_str(), 01770), 0);
+  ASSERT_TRUE(startExtensionManager(directory_socket).ok());
+  ASSERT_TRUE(socketExistsLocal(directory_socket));
+
+  struct stat sb {};
+  ASSERT_EQ(::lstat(directory_socket.c_str(), &sb), 0);
+  EXPECT_EQ(sb.st_mode & 07777, 0660u);
+  EXPECT_EQ(sb.st_gid, target->first);
+
+  resetDispatcher();
+  resetShutdown();
+}
+
+TEST_F(ExtensionsTest, test_manager_socket_group_startup_failure_is_fatal) {
+  auto target = findTestableGroup();
+  if (!target) {
+    GTEST_SKIP() << "No secondary group available that differs from egid";
+  }
+  FLAGS_extensions_socket_group = target->second;
+
+  auto directory = fs::temp_directory_path() /
+                   fs::unique_path("osquery.socket_is_dir.%%%%-%%%%");
+  ASSERT_TRUE(fs::create_directories(directory));
+  auto cleanup =
+      scope_guard::create([directory] { fs::remove_all(directory); });
+
+  EXPECT_FALSE(startExtensionManager(directory.string()).ok());
+  EXPECT_TRUE(shutdownRequested());
+  EXPECT_EQ(getShutdownExitCode(), EXIT_CATASTROPHIC);
+
+  resetExtensionManager();
+  auto overlong_socket = (directory / std::string(140, 's')).string();
+  ASSERT_TRUE(startExtensionManager(overlong_socket).ok());
+  ASSERT_TRUE(waitTimeoutOrShutdown(std::chrono::milliseconds(kTimeout)));
+  EXPECT_EQ(getShutdownExitCode(), EXIT_CATASTROPHIC);
+}
+#endif
 
 TEST_F(ExtensionsTest, test_extension_start) {
   auto status = startExtensionManager(socket_path);

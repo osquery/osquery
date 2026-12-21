@@ -242,7 +242,7 @@ class ExtensionRunnerInterface {
   std::string path_;
 
   /// True if the extension is an extension manager.
-  bool manager_;
+  bool manager_{false};
 
   /// Thrift server implementation.
   std::unique_ptr<ImplExtensionRunner> server_;

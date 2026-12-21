@@ -185,7 +185,7 @@ TEST_F(PosixFilesystemTests, test_regular_only_refuses_device_and_directory) {
 namespace {
 
 mode_t permissionsOf(const fs::path& path) {
-  struct stat path_stat{};
+  struct stat path_stat {};
   EXPECT_EQ(::lstat(path.c_str(), &path_stat), 0) << path;
   return path_stat.st_mode & 07777;
 }
@@ -198,7 +198,7 @@ TEST_F(PosixFilesystemTests, test_chmod_socket_changes_a_socket) {
   ASSERT_TRUE(fs::create_directories(dir));
   auto socket_path = dir / "s";
 
-  struct sockaddr_un address{};
+  struct sockaddr_un address {};
   address.sun_family = AF_UNIX;
   ASSERT_LT(socket_path.string().size(), sizeof(address.sun_path));
   std::strncpy(
@@ -231,13 +231,59 @@ TEST_F(PosixFilesystemTests, test_chmod_socket_refuses_other_files) {
   ASSERT_EQ(::chmod(file_path.c_str(), 0644), 0);
   auto link_path = dir / "link";
   fs::create_symlink(file_path, link_path);
-
-  EXPECT_FALSE(platformChmodSocket(link_path.string(), S_IRUSR | S_IWUSR));
-  EXPECT_FALSE(platformChmodSocket(file_path.string(), S_IRUSR | S_IWUSR));
-  EXPECT_FALSE(
-      platformChmodSocket((dir / "missing").string(), S_IRUSR | S_IWUSR));
   EXPECT_EQ(permissionsOf(file_path), 0644);
 
+  EXPECT_FALSE(platformChmodSocket(link_path.string(), S_IRUSR | S_IWUSR));
+  EXPECT_EQ(errno, ENOTSOCK);
+  EXPECT_FALSE(platformChmodSocket(file_path.string(), S_IRUSR | S_IWUSR));
+  EXPECT_EQ(errno, ENOTSOCK);
+  EXPECT_FALSE(
+      platformChmodSocket((dir / "missing").string(), S_IRUSR | S_IWUSR));
+  EXPECT_EQ(errno, ENOENT);
+
+  struct stat before_stat {};
+  ASSERT_EQ(::lstat(file_path.c_str(), &before_stat), 0);
+  gid_t group = ::getegid();
+  EXPECT_FALSE(platformChmodSocket(
+      link_path.string(), S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP, &group));
+  EXPECT_EQ(errno, ENOTSOCK);
+
+  struct stat after_stat {};
+  ASSERT_EQ(::lstat(file_path.c_str(), &after_stat), 0);
+  EXPECT_EQ(after_stat.st_mode & 07777, before_stat.st_mode & 07777);
+  EXPECT_EQ(after_stat.st_gid, before_stat.st_gid);
+
+  fs::remove_all(dir);
+}
+
+TEST_F(PosixFilesystemTests, test_chmod_socket_sets_group) {
+  auto dir = fs::temp_directory_path() /
+             fs::unique_path("osquery.chmod_socket_group.%%%%-%%%%");
+  ASSERT_TRUE(fs::create_directories(dir));
+  auto socket_path = dir / "s";
+
+  struct sockaddr_un address {};
+  address.sun_family = AF_UNIX;
+  ASSERT_LT(socket_path.string().size(), sizeof(address.sun_path));
+  std::strncpy(
+      address.sun_path, socket_path.c_str(), sizeof(address.sun_path) - 1);
+
+  int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  ASSERT_GE(fd, 0);
+  ASSERT_EQ(
+      ::bind(fd, reinterpret_cast<struct sockaddr*>(&address), sizeof(address)),
+      0)
+      << std::strerror(errno);
+
+  gid_t target = ::getegid();
+  EXPECT_TRUE(platformChmodSocket(
+      socket_path.string(), S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP, &target));
+  struct stat socket_stat {};
+  ASSERT_EQ(::lstat(socket_path.c_str(), &socket_stat), 0);
+  EXPECT_EQ(socket_stat.st_mode & 07777, 0660u);
+  EXPECT_EQ(socket_stat.st_gid, target);
+
+  ::close(fd);
   fs::remove_all(dir);
 }
 

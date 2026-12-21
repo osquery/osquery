@@ -362,13 +362,16 @@ bool platformChmod(const std::string& path, mode_t perms);
  * @brief Changes the permissions of the UNIX domain socket at a path.
  *
  * Unlike platformChmod, this does not follow a symlink, and it changes
- * nothing unless the path is a socket. Use it for a socket in a directory
- * that another user may be able to write to, where the socket could be
- * replaced by a symlink to a file of that user's choosing.
+ * nothing unless the path is a socket owned by the effective user. Use it for
+ * a socket in a directory that another user may be able to write to, where the
+ * socket could be replaced by a symlink to a file of that user's choosing.
  *
- * @return true if the path is a socket and its permissions were changed.
+ * @return true if the path is an owned socket and all requested attributes
+ * changed.
  */
-bool platformChmodSocket(const std::string& path, mode_t perms);
+bool platformChmodSocket(const std::string& path,
+                         mode_t perms,
+                         const gid_t* group = nullptr);
 #endif
 
 /**
