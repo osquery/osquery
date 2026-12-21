@@ -185,7 +185,7 @@ TEST_F(PosixFilesystemTests, test_regular_only_refuses_device_and_directory) {
 namespace {
 
 mode_t permissionsOf(const fs::path& path) {
-  struct stat path_stat{};
+  struct stat path_stat = {};
   EXPECT_EQ(::lstat(path.c_str(), &path_stat), 0) << path;
   return path_stat.st_mode & 07777;
 }
@@ -198,7 +198,7 @@ TEST_F(PosixFilesystemTests, test_chmod_socket_changes_a_socket) {
   ASSERT_TRUE(fs::create_directories(dir));
   auto socket_path = dir / "s";
 
-  struct sockaddr_un address{};
+  struct sockaddr_un address = {};
   address.sun_family = AF_UNIX;
   ASSERT_LT(socket_path.string().size(), sizeof(address.sun_path));
   std::strncpy(

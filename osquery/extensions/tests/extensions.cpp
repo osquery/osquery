@@ -158,7 +158,7 @@ TEST_F(ExtensionsTest, test_manager_socket_is_owner_only) {
   EXPECT_TRUE(status.ok());
   ASSERT_TRUE(socketExistsLocal(socket_path));
 
-  struct stat socket_stat{};
+  struct stat socket_stat = {};
   ASSERT_EQ(::lstat(socket_path.c_str(), &socket_stat), 0);
   EXPECT_TRUE(S_ISSOCK(socket_stat.st_mode));
   EXPECT_EQ(socket_stat.st_mode & 07777, S_IRUSR | S_IWUSR);
