@@ -117,6 +117,10 @@ class KafkaProducerPlugin : public LoggerPlugin, public InternalRunnable {
   /// Ownership of the underlying topic handle is held by topics_.
   rd_kafka_topic_t* statusTopic_{nullptr};
 
+  /// Whether the last status batch failed to publish, so that a Kafka outage
+  /// is logged once rather than once per status line.
+  std::atomic<bool> statusPublishFailing_{false};
+
  private:
   /// Configures Kafka topics accordingly.
   bool configureTopics();

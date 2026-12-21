@@ -340,16 +340,29 @@ Status KafkaProducerPlugin::logStatus(const std::vector<StatusLogLine>& log) {
   }
 
   Status result;
+  std::size_t failed = 0;
   for (const auto& item : log) {
     Status status = publishMsg(statusTopic_, serializeStatusLogLine(item));
     if (!status.ok()) {
-      LOG(ERROR) << "Could not publish status message: " << status.getMessage();
+      ++failed;
       result = status;
     }
   }
 
   // Poll after producing the batch of status messages.
   pollKafka();
+
+  // Anything logged here becomes another status line for this logger, so a
+  // message per failure would feed itself while Kafka is unreachable. Log
+  // once when publishing starts to fail, and again only after a success.
+  if (failed == 0) {
+    statusPublishFailing_ = false;
+  } else if (!statusPublishFailing_.exchange(true)) {
+    LOG(ERROR) << "Could not publish " << failed << " of " << log.size()
+               << " status messages to Kafka: " << result.getMessage()
+               << " (further failures are not logged until a publish "
+                  "succeeds)";
+  }
 
   return result;
 }

@@ -8,6 +8,7 @@
  */
 
 #include <gflags/gflags.h>
+#include <glog/logging.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -51,6 +52,9 @@ class MockKafkaProducerPlugin : public KafkaProducerPlugin {
  protected:
   Status publishMsg(rd_kafka_topic_t* topic,
                     const std::string& payload) override {
+    if (failPublish_) {
+      return Status(1, "Kafka unreachable");
+    }
     if (publishedMsgs_.find(topic) == publishedMsgs_.end()) {
       std::vector<std::string> msgs;
       publishedMsgs_[topic] = msgs;
@@ -72,6 +76,7 @@ class MockKafkaProducerPlugin : public KafkaProducerPlugin {
  public:
   std::map<rd_kafka_topic_t*, std::vector<std::string>> publishedMsgs_;
 
+  bool failPublish_{false};
   std::atomic<int> timesFlushed_;
 
   std::atomic<int> timesPolled_;
@@ -435,6 +440,58 @@ TEST_F(KafkaProducerPluginTest, logStatus_no_topic_is_noop) {
   Status s = mkpp.logStatus(log);
   EXPECT_FALSE(s.ok());
   EXPECT_TRUE(mkpp.publishedMsgs_.empty());
+}
+
+/// Counts the ERROR lines Glog writes about a failing Kafka status topic.
+class StatusPublishErrorCounter : public google::LogSink {
+ public:
+  void send(google::LogSeverity severity,
+            const char* full_filename,
+            const char* base_filename,
+            int line,
+            const struct ::tm* tm_time,
+            const char* message,
+            size_t message_len) override {
+    if (severity == google::GLOG_ERROR &&
+        std::string(message, message_len).find("status messages to Kafka") !=
+            std::string::npos) {
+      ++count;
+    }
+  }
+
+  std::atomic<int> count{0};
+};
+
+TEST_F(KafkaProducerPluginTest, logStatus_logs_a_failing_topic_once) {
+  MockKafkaProducerPlugin mkpp;
+  mkpp.setStatusTopic(reinterpret_cast<rd_kafka_topic_t*>(0x692880));
+
+  std::vector<StatusLogLine> log(2);
+  for (auto& line : log) {
+    line.severity = O_INFO;
+    line.message = "status";
+  }
+
+  StatusPublishErrorCounter counter;
+  google::AddLogSink(&counter);
+
+  // Every batch fails while Kafka is unreachable, but only the first failure
+  // is logged: each logged error is itself a status line for this logger.
+  mkpp.failPublish_ = true;
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_FALSE(mkpp.logStatus(log).ok());
+  }
+  auto const during_outage = counter.count.load();
+
+  // A batch that publishes re-arms the message for the next outage.
+  mkpp.failPublish_ = false;
+  EXPECT_TRUE(mkpp.logStatus(log).ok());
+  mkpp.failPublish_ = true;
+  EXPECT_FALSE(mkpp.logStatus(log).ok());
+
+  google::RemoveLogSink(&counter);
+  EXPECT_EQ(during_outage, 1);
+  EXPECT_EQ(counter.count.load(), 2);
 }
 
 TEST_F(KafkaProducerPluginTest, flush_on_stop) {
