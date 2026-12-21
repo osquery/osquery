@@ -155,7 +155,7 @@ class scheduledTasks : public testing::Test {
     return registered_task->put_Enabled(VARIANT_FALSE);
   }
 
-  // Protected, not private: the TEST_F body is a subclass of this fixture and
+  // Protected, not private: the TEST_F body is a subclass of this class and
   // reads task_name_.
   ITaskService* task_service_{nullptr};
   ITaskFolder* root_folder_{nullptr};
