@@ -302,10 +302,19 @@ function(generateSpecialTargets)
   # Used to generate all the files necessary to have a complete view of the project in the IDE
   add_custom_target(prepare_for_ide)
 
+  # osquery/proto/containerd holds containerd's .proto files copied verbatim
+  # (upstream formatting + Apache-2.0 headers), so exclude them like libraries/.
   set(excluded_folders
-    "libraries"
+    "libraries,osquery/proto/containerd"
   )
 
+  add_custom_target(format
+    COMMAND "${OSQUERY_PYTHON_EXECUTABLE}"
+            "${CMAKE_SOURCE_DIR}/tools/formatting/git-clang-format.py"
+            --exclude-folders "${excluded_folders}" --binary "${OSQUERY_CLANG_FORMAT}" -f --style=file
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    VERBATIM
+  )
   add_custom_target(format_check
     COMMAND "${OSQUERY_PYTHON_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/tools/formatting/format-check.py"
@@ -313,10 +322,10 @@ function(generateSpecialTargets)
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     VERBATIM
   )
-  add_custom_target(format
+  add_custom_target(format_all
     COMMAND "${OSQUERY_PYTHON_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/tools/formatting/git-clang-format.py"
-            --exclude-folders "${excluded_folders}" --binary "${OSQUERY_CLANG_FORMAT}" -f --style=file
+            --exclude-folders "${excluded_folders}" --binary "${OSQUERY_CLANG_FORMAT}" -f --style=file origin/master
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     VERBATIM
   )
