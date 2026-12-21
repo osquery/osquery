@@ -188,6 +188,21 @@ Status getExtensionProperties(ChromeProfile::Extension::Properties& properties,
 ChromeProfileList getChromeProfiles(const QueryContext& context);
 
 /**
+ * @brief Reads the profile at the given path into a snapshot: its Preferences
+ * files, and the manifest of each extension in or referenced by it.
+ *
+ * The profile's user can write everything in it, so each file and folder is
+ * resolved before it is read, and skipped if reading it could reach another
+ * machine (see resolveLocalPath).
+ *
+ * @return false if the profile's Preferences cannot be read or parsed.
+ */
+bool captureProfileSnapshot(ChromeProfileSnapshot& snapshot,
+                            ChromeBrowserType type,
+                            const std::string& path,
+                            std::int64_t uid);
+
+/**
  * @brief The path of an extension that a profile's Preferences refer to.
  *
  * A relative `path` value names a folder in the profile's Extensions folder;

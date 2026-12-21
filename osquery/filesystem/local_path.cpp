@@ -28,9 +28,12 @@
 #include <sys/param.h>
 #endif
 
+#include <istream>
+#include <sstream>
+#include <utility>
+
 #ifdef __linux__
 #include <fstream>
-#include <sstream>
 #endif
 
 namespace osquery {
@@ -53,9 +56,9 @@ std::string toUpper(std::string text) {
 }
 
 bool isWindowsDeviceName(std::string component) {
-  // Win32 ignores an extension and trailing spaces: "nul.txt" and "CON " are
-  // devices too.
-  component = component.substr(0, component.find('.'));
+  // Win32 ignores an extension, a trailing colon or stream name, and trailing
+  // spaces: "nul.txt", "NUL:", "con:x" and "CON " are devices too.
+  component = component.substr(0, component.find_first_of(".:"));
   while (!component.empty() && component.back() == ' ') {
     component.pop_back();
   }
@@ -98,8 +101,6 @@ std::string mountKey(const std::string& path) {
 
 #endif
 
-#ifdef __linux__
-
 /// mountinfo escapes space, tab, newline and backslash as \ooo.
 std::string unescapeMountPoint(const std::string& field) {
   std::string out;
@@ -118,8 +119,6 @@ std::string unescapeMountPoint(const std::string& field) {
   }
   return out;
 }
-
-#endif
 
 } // namespace
 
@@ -150,6 +149,55 @@ bool isLocalWindowsPath(const std::string& path) {
   return true;
 }
 
+MountTable parseMountInfo(std::istream& mountinfo) {
+  struct Mount {
+    std::string id;
+    std::string parent;
+    std::string mount_point;
+    bool autofs{false};
+  };
+  std::vector<Mount> mounts;
+
+  // Fields: id parent major:minor root mount-point options... - fstype ...
+  std::string line;
+  while (std::getline(mountinfo, line)) {
+    std::istringstream fields(line);
+    Mount mount;
+    std::string device, root;
+    if (!(fields >> mount.id >> mount.parent >> device >> root >>
+          mount.mount_point)) {
+      continue;
+    }
+    mount.mount_point = unescapeMountPoint(mount.mount_point);
+
+    auto separator = line.find(" - ");
+    if (separator != std::string::npos) {
+      std::istringstream type_fields(line.substr(separator + 3));
+      std::string fstype;
+      mount.autofs = (type_fields >> fstype) && fstype == "autofs";
+    }
+    mounts.push_back(std::move(mount));
+  }
+
+  // A mount whose parent is the mount at the same path sits on that mount's
+  // root and covers it. That is how a direct map or a systemd automount unit
+  // looks once it has mounted: the file system is on the automount point
+  // itself, not on a name inside it.
+  std::set<std::pair<std::string, std::string>> covered;
+  for (const auto& mount : mounts) {
+    covered.insert({mount.parent, mount.mount_point});
+  }
+
+  MountTable table;
+  for (const auto& mount : mounts) {
+    table.mount_points.insert(mount.mount_point);
+    if (mount.autofs && covered.count({mount.id, mount.mount_point}) == 0) {
+      table.automount_points.insert(mount.mount_point);
+    }
+  }
+  return table;
+}
+
 MountTable getMountTable() {
   MountTable table;
 
@@ -158,46 +206,36 @@ MountTable getMountTable() {
   // system, so a hung mount cannot block it. getfsstat reads into our own
   // buffer: getmntinfo's static one can be overwritten by a concurrent
   // caller (the mounts table has its own).
-  auto bytes = ::getfsstat(nullptr, 0, MNT_NOWAIT);
-  if (bytes <= 0) {
+  // With no buffer, getfsstat returns the number of mounts. Leave room for
+  // a few that appear before the second call.
+  auto expected = ::getfsstat(nullptr, 0, MNT_NOWAIT);
+  if (expected <= 0) {
     return table;
   }
-  std::vector<struct statfs> mounts(
-      static_cast<std::size_t>(bytes) / sizeof(struct statfs) + 1);
+  std::vector<struct statfs> mounts(static_cast<std::size_t>(expected) + 8);
   auto count =
       ::getfsstat(mounts.data(),
                   static_cast<int>(mounts.size() * sizeof(struct statfs)),
                   MNT_NOWAIT);
+
+  // The list has no parent ids, so an automount point counts as covered when
+  // any other file system is mounted at the same path.
+  std::set<std::string> covered;
   for (int i = 0; i < count; ++i) {
     table.mount_points.insert(mounts[i].f_mntonname);
     if (std::string(mounts[i].f_fstypename) == "autofs") {
       table.automount_points.insert(mounts[i].f_mntonname);
+    } else {
+      covered.insert(mounts[i].f_mntonname);
     }
+  }
+  for (const auto& point : covered) {
+    table.automount_points.erase(point);
   }
 
 #elif defined(__linux__)
-  // Fields: id parent major:minor root mount-point options... - fstype ...
   std::ifstream mountinfo("/proc/self/mountinfo");
-  std::string line;
-  while (std::getline(mountinfo, line)) {
-    std::istringstream fields(line);
-    std::string id, parent, device, root, mount_point;
-    if (!(fields >> id >> parent >> device >> root >> mount_point)) {
-      continue;
-    }
-    mount_point = unescapeMountPoint(mount_point);
-    table.mount_points.insert(mount_point);
-
-    auto separator = line.find(" - ");
-    if (separator == std::string::npos) {
-      continue;
-    }
-    std::istringstream type_fields(line.substr(separator + 3));
-    std::string fstype;
-    if ((type_fields >> fstype) && fstype == "autofs") {
-      table.automount_points.insert(mount_point);
-    }
-  }
+  table = parseMountInfo(mountinfo);
 #endif
 
   return table;
@@ -241,7 +279,8 @@ std::optional<std::string> resolvePathOutsideAutomounts(
     auto next = resolved + "/" + component;
 
     // Looking up a name inside an automount point is what mounts the server
-    // or share it names, unless something is already mounted there.
+    // or share it names, unless that name is already mounted. An automount
+    // point that its own file system already covers is not in the set.
     auto parent = resolved.empty() ? "/" : resolved;
     if (automount_points.count(mountKey(parent)) > 0 &&
         mount_points.count(mountKey(next)) == 0) {
@@ -312,12 +351,26 @@ namespace {
 /// stale table can refuse a name that was just mounted, or allow one that
 /// has just expired; the check and the lookup that follows are never atomic,
 /// so a short window remains either way.
-std::shared_ptr<const MountTable> recentMountTable() {
+std::mutex& mountTableMutex() {
   static std::mutex mutex;
+  return mutex;
+}
+
+/// Set by tests, and used in place of the real mount table while set.
+std::shared_ptr<const MountTable>& testMountTable() {
+  static std::shared_ptr<const MountTable> table;
+  return table;
+}
+
+std::shared_ptr<const MountTable> recentMountTable() {
   static std::shared_ptr<const MountTable> table;
   static std::chrono::steady_clock::time_point read_at;
 
-  std::lock_guard<std::mutex> lock(mutex);
+  std::lock_guard<std::mutex> lock(mountTableMutex());
+  if (testMountTable() != nullptr) {
+    return testMountTable();
+  }
+
   auto now = std::chrono::steady_clock::now();
   if (table == nullptr || now - read_at > std::chrono::seconds(1)) {
     table = std::make_shared<const MountTable>(getMountTable());
@@ -328,6 +381,13 @@ std::shared_ptr<const MountTable> recentMountTable() {
 
 } // namespace
 #endif
+
+void setMountTableForTesting(std::shared_ptr<const MountTable> table) {
+#ifndef WIN32
+  std::lock_guard<std::mutex> lock(mountTableMutex());
+  testMountTable() = std::move(table);
+#endif
+}
 
 std::optional<std::string> resolveLocalPath(const std::string& path) {
 #ifdef WIN32

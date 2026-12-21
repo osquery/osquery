@@ -9,6 +9,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <memory>
+#include <set>
+#include <sstream>
 #include <string>
 
 #include <boost/filesystem.hpp>
@@ -30,6 +33,55 @@ TEST_F(LocalPathTests, windows_local_drive_paths) {
   EXPECT_TRUE(isLocalWindowsPath("C:\\x\\CONSOLE"));
   EXPECT_TRUE(isLocalWindowsPath("C:\\x\\COM10"));
   EXPECT_TRUE(isLocalWindowsPath("C:\\x\\nul_file"));
+  // A stream of an ordinary file is not a device.
+  EXPECT_TRUE(isLocalWindowsPath("C:\\x\\file.txt:stream"));
+}
+
+TEST_F(LocalPathTests, mountinfo_indirect_map) {
+  // autofs -hosts on /net, with one server's export mounted inside it.
+  std::istringstream mountinfo(
+      "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n"
+      "40 22 0:35 / /net rw,relatime shared:20 - autofs /etc/auto.net "
+      "rw,fd=6,pgrp=900,timeout=300,minproto=5,maxproto=5,indirect\n"
+      "41 40 0:40 / /net/fileserver/export rw,relatime shared:21 - nfs4 "
+      "fileserver:/export rw,vers=4.2\n");
+  auto table = parseMountInfo(mountinfo);
+
+  EXPECT_EQ(table.automount_points, std::set<std::string>({"/net"}));
+  EXPECT_EQ(table.mount_points,
+            std::set<std::string>({"/", "/net", "/net/fileserver/export"}));
+}
+
+TEST_F(LocalPathTests, mountinfo_mounted_direct_automount) {
+  // A systemd automount unit (or an autofs direct map) on /home: once it has
+  // mounted, the file system sits on the automount point itself. /srv/data is
+  // the same kind of automount point, with nothing mounted yet.
+  std::istringstream mountinfo(
+      "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n"
+      "50 22 0:41 / /home rw,relatime shared:30 - autofs systemd-1 "
+      "rw,fd=40,pgrp=1,timeout=0,minproto=5,maxproto=5,direct\n"
+      "51 50 0:42 / /home rw,relatime shared:31 - nfs4 "
+      "fileserver:/export/home rw,vers=4.2\n"
+      "52 22 0:43 / /srv/data rw,relatime shared:32 - autofs systemd-1 "
+      "rw,fd=41,pgrp=1,timeout=0,minproto=5,maxproto=5,direct\n"
+      "53 22 0:44 / /mnt/with\\040space rw - autofs /etc/auto.misc rw\n");
+  auto table = parseMountInfo(mountinfo);
+
+  EXPECT_EQ(table.automount_points,
+            std::set<std::string>({"/srv/data", "/mnt/with space"}));
+  EXPECT_EQ(table.mount_points.count("/home"), 1U);
+}
+
+TEST_F(LocalPathTests, mountinfo_unrelated_mount_does_not_cover) {
+  // A mount at the same path covers an automount point only when it is
+  // mounted on it: 61 is on the root file system and under the automount.
+  std::istringstream mountinfo(
+      "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
+      "61 22 0:50 / /data rw - xfs /dev/sdb1 rw\n"
+      "60 61 0:51 / /data rw - autofs systemd-1 rw,direct\n");
+  auto table = parseMountInfo(mountinfo);
+
+  EXPECT_EQ(table.automount_points, std::set<std::string>({"/data"}));
 }
 
 TEST_F(LocalPathTests, windows_remote_and_device_paths) {
@@ -57,6 +109,11 @@ TEST_F(LocalPathTests, windows_remote_and_device_paths) {
            "C:\\x\\lpt9.log",
            "C:\\x\\CONOUT$",
            "C:\\x\\COM\xC2\xB9",
+           // A trailing colon or a stream name still names the device.
+           "C:\\x\\NUL:",
+           "C:\\x\\com1:",
+           "C:\\x\\con:stream",
+           "C:\\x\\AUX .txt:stream",
        }) {
     EXPECT_FALSE(isLocalWindowsPath(path)) << path;
   }
@@ -127,6 +184,39 @@ TEST_F(LocalPathWalkTests, refuses_unmounted_names_in_automount_points) {
   EXPECT_FALSE(resolve(base_ / "auto" / "unmounted" / ".." / ".." / "local"));
 }
 
+TEST_F(LocalPathWalkTests, resolves_inside_a_mounted_direct_automount) {
+  // base/auto as a direct automount point: once its file system is mounted
+  // on it, every name inside it is on that file system.
+  auto point = (base_ / "auto").string();
+  auto automount =
+      "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
+      "50 22 0:41 / " +
+      point + " rw - autofs systemd-1 rw,direct\n";
+
+  std::istringstream unmounted(automount);
+  auto table = parseMountInfo(unmounted);
+  EXPECT_FALSE(
+      resolvePathOutsideAutomounts((base_ / "auto/unmounted").string(), table));
+
+  std::istringstream mounted(automount + "51 50 0:42 / " + point +
+                             " rw - nfs4 fileserver:/export rw\n");
+  table = parseMountInfo(mounted);
+  EXPECT_EQ(resolvePathOutsideAutomounts(
+                (base_ / "auto/unmounted/ext").string(), table),
+            (base_ / "auto/unmounted/ext").string());
+}
+
+TEST_F(LocalPathWalkTests, uses_the_mount_table_set_for_testing) {
+  auto path = (base_ / "auto" / "unmounted").string();
+  EXPECT_EQ(resolveLocalPath(path), path);
+
+  setMountTableForTesting(std::make_shared<const MountTable>(mounts_));
+  EXPECT_FALSE(resolveLocalPath(path));
+
+  setMountTableForTesting(nullptr);
+  EXPECT_EQ(resolveLocalPath(path), path);
+}
+
 TEST_F(LocalPathWalkTests, refuses_dotdot_escape_into_automount_points) {
   // A missing component ends the walk, but a ".." after it can still climb
   // back into an automount point.
@@ -174,6 +264,10 @@ TEST_F(LocalPathWalkTests, compares_mount_points_without_case_on_macos) {
 TEST_F(LocalPathWalkTests, reads_the_mount_table) {
   auto table = getMountTable();
   EXPECT_EQ(table.mount_points.count("/"), 1U);
+#ifdef __APPLE__
+  // Every mount is listed, not only the first: /dev is always one of them.
+  EXPECT_EQ(table.mount_points.count("/dev"), 1U);
+#endif
   for (const auto& point : table.automount_points) {
     EXPECT_EQ(table.mount_points.count(point), 1U) << point;
   }
