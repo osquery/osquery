@@ -17,6 +17,7 @@
 
 #include <boost/filesystem.hpp>
 #include <gtest/gtest.h>
+#include <osquery/core/flags.h>
 #include <osquery/sql/sql.h>
 #include <osquery/tables/system/posix/ssh_keys.h>
 #include <osquery/utils/scope_guard.h>
@@ -127,6 +128,9 @@ BIQxZ7GBy1EHTqNWP7UhZg==
 )";
 
 namespace osquery {
+
+DECLARE_uint64(glob_max_files);
+
 namespace tables {
 
 class SshKeysTests : public testing::Test {
@@ -144,6 +148,21 @@ class SshKeysTests : public testing::Test {
   void TearDown() override {
     fs::remove_all(directory);
   }
+
+  static void writeKey(const fs::path& path) {
+    fs::create_directories(path.parent_path());
+    auto fout = std::ofstream(path.native(), std::ios::out | std::ios::binary);
+    fout << kRsaUnencrypted;
+  }
+
+  static std::set<std::string> paths(const QueryData& results) {
+    std::set<std::string> paths;
+    for (const auto& row : results) {
+      paths.insert(row.at("path"));
+    }
+    return paths;
+  }
+
   fs::path directory;
   fs::path ssh_directory;
 };
@@ -263,7 +282,83 @@ TEST_F(SshKeysTests, symlinked_subdirectory_is_followed) {
   genSSHkeyForHosts(
       uid, std::to_string(getegid()), directory.native(), results, logger);
   ASSERT_EQ(results.size(), 1u);
-  EXPECT_EQ(results[0].at("path"), fs::canonical(filepath).native());
+  // The key is reported where ssh finds it, under ~/.ssh, not at the
+  // location the link points to.
+  EXPECT_EQ(
+      results[0].at("path"),
+      (fs::canonical(ssh_directory) / "link" / "rsa_unencrypted").native());
+}
+
+TEST_F(SshKeysTests, hidden_entries_in_subdirectories_are_listed) {
+  auto results = QueryData{};
+
+  writeKey(ssh_directory / "nested" / ".hidden_key");
+  writeKey(ssh_directory / "nested" / ".hidden_directory" / "key");
+
+  GLOGLogger logger;
+  genSSHkeyForHosts(std::to_string(geteuid()),
+                    std::to_string(getegid()),
+                    directory.native(),
+                    results,
+                    logger);
+
+  auto root = fs::canonical(ssh_directory);
+  EXPECT_EQ(paths(results),
+            std::set<std::string>({
+                (root / "nested" / ".hidden_key").native(),
+                (root / "nested" / ".hidden_directory" / "key").native(),
+            }));
+}
+
+TEST_F(SshKeysTests, subdirectory_names_are_not_glob_patterns) {
+  auto results = QueryData{};
+
+  // As patterns, "a[b]" would match a directory named "ab" and not itself,
+  // and "*" would match every subdirectory and list their keys twice.
+  writeKey(ssh_directory / "a[b]" / "key");
+  writeKey(ssh_directory / "*" / "key");
+  writeKey(ssh_directory / "nested" / "key");
+
+  GLOGLogger logger;
+  genSSHkeyForHosts(std::to_string(geteuid()),
+                    std::to_string(getegid()),
+                    directory.native(),
+                    results,
+                    logger);
+
+  auto root = fs::canonical(ssh_directory);
+  EXPECT_EQ(results.size(), 3u);
+  EXPECT_EQ(paths(results),
+            std::set<std::string>({
+                (root / "a[b]" / "key").native(),
+                (root / "*" / "key").native(),
+                (root / "nested" / "key").native(),
+            }));
+}
+
+TEST_F(SshKeysTests, glob_max_files_limits_the_walk) {
+  for (const auto& name : {"key1", "key2", "key3", "key4"}) {
+    writeKey(ssh_directory / "nested" / name);
+  }
+
+  auto saved_limit = FLAGS_glob_max_files;
+  auto restore_limit = scope_guard::create(
+      [saved_limit]() { FLAGS_glob_max_files = saved_limit; });
+
+  GLOGLogger logger;
+  auto const uid = std::to_string(geteuid());
+  auto const gid = std::to_string(getegid());
+
+  // The directory and its first two keys make three entries.
+  FLAGS_glob_max_files = 3;
+  auto limited = QueryData{};
+  genSSHkeyForHosts(uid, gid, directory.native(), limited, logger);
+  EXPECT_EQ(limited.size(), 2u);
+
+  FLAGS_glob_max_files = 0;
+  auto unlimited = QueryData{};
+  genSSHkeyForHosts(uid, gid, directory.native(), unlimited, logger);
+  EXPECT_EQ(unlimited.size(), 4u);
 }
 
 TEST_F(SshKeysTests, symlinked_subdirectory_loop_is_bounded) {
