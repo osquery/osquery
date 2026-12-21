@@ -718,6 +718,13 @@ GetObjectTypeEnumeration(HandleRecordCache& cache) {
     return ntStatus;
   }
 
+  // retLen is what the kernel reports having written; never trust it past
+  // the buffer it was given.
+  if (retLen > localBuffer.size() ||
+      retLen < offsetof(OBJECT_ALL_TYPES_INFORMATION, Types)) {
+    return STATUS_DATA_ERROR;
+  }
+
   pTypes = reinterpret_cast<POBJECT_ALL_TYPES_INFORMATION>(localBuffer.data());
   if (pTypes->NumberOfTypes > USHRT_MAX) {
     VLOG(1) << "Too many object types (" << pTypes->NumberOfTypes
@@ -725,37 +732,55 @@ GetObjectTypeEnumeration(HandleRecordCache& cache) {
     return STATUS_INTEGER_OVERFLOW;
   }
 
-  // Walk the serialized array of OBJECT_TYPE_INFORMATION entries.  Entries are
-  // variable-length: each struct is followed by its TypeName string data, and
-  // the next entry starts at the next pointer-aligned address.
-  PBYTE bufferEnd = localBuffer.data() + retLen;
-  POBJECT_TYPE_INFORMATION typeIter = &pTypes->Types[0];
+  // Walk the serialized array of OBJECT_TYPE_INFORMATION entries by byte
+  // offset, so no out-of-bounds pointer is ever formed.  Entries are
+  // variable-length: each struct is followed by its TypeName string data,
+  // and the next entry starts at the next pointer-aligned address.
+  size_t offset = offsetof(OBJECT_ALL_TYPES_INFORMATION, Types);
+  const auto bufferStart = reinterpret_cast<uintptr_t>(localBuffer.data());
   for (ULONG i = 0; i < pTypes->NumberOfTypes; i++) {
-    // Validate we're still within buffer bounds before accessing the structure
-    if (reinterpret_cast<PBYTE>(typeIter) + sizeof(OBJECT_TYPE_INFORMATION) >
-        bufferEnd) {
-      VLOG(1) << "Object type iteration would exceed buffer bounds at index "
-              << i;
-      return STATUS_BUFFER_OVERFLOW;
+    // The entry's struct must fit in what the kernel returned.
+    if (offset > retLen || sizeof(OBJECT_TYPE_INFORMATION) > retLen - offset) {
+      VLOG(1) << "Object type entry " << i << " is outside the returned buffer";
+      return STATUS_DATA_ERROR;
+    }
+
+    auto typeIter =
+        reinterpret_cast<POBJECT_TYPE_INFORMATION>(localBuffer.data() + offset);
+    const auto& name = typeIter->TypeName;
+
+    // The string data must fit too, before anything reads it.  Check the
+    // unaligned extent: padding after the final entry may sit outside what
+    // the kernel reports, and would make a valid buffer look malformed.
+    if (name.MaximumLength >
+        retLen - offset - sizeof(OBJECT_TYPE_INFORMATION)) {
+      VLOG(1) << "Object type name at index " << i
+              << " is outside the returned buffer";
+      return STATUS_DATA_ERROR;
+    }
+    if (name.Length > name.MaximumLength) {
+      VLOG(1) << "Object type name at index " << i
+              << " is longer than its buffer";
+      return STATUS_DATA_ERROR;
+    }
+    if (name.Length != 0) {
+      const auto nameData = reinterpret_cast<uintptr_t>(name.Buffer);
+      const auto entryEnd =
+          bufferStart + offset + sizeof(OBJECT_TYPE_INFORMATION);
+      if (nameData < entryEnd ||
+          nameData > bufferStart + retLen - name.Length) {
+        VLOG(1) << "Object type name pointer at index " << i
+                << " is outside the returned buffer";
+        return STATUS_DATA_ERROR;
+      }
     }
 
     cache.CacheHandleType(typeIter->TypeIndex, &typeIter->TypeName);
 
-    // advance our iterator, accounting for the trailing serialized string
-    // buffer and alignment
-    size_t advanceSize = AlignUpPtr(sizeof(OBJECT_TYPE_INFORMATION) +
-                                    typeIter->TypeName.MaximumLength);
-    PBYTE nextIter = reinterpret_cast<PBYTE>(typeIter) + advanceSize;
-
-    // Validate the next iteration position is within bounds
-    if (nextIter > bufferEnd) {
-      VLOG(1) << "Object type iteration would exceed buffer bounds advancing "
-                 "from index "
-              << i;
-      return STATUS_BUFFER_OVERFLOW;
-    }
-
-    typeIter = reinterpret_cast<POBJECT_TYPE_INFORMATION>(nextIter);
+    // Advance to the next pointer-aligned entry.  The struct check above
+    // validates the next entry before it is read.
+    offset = AlignUpPtr(offset + sizeof(OBJECT_TYPE_INFORMATION) +
+                        name.MaximumLength);
   }
 
   return STATUS_SUCCESS;
@@ -1193,16 +1218,21 @@ class HandleEnumeration {
     pHandleInfo =
         reinterpret_cast<PSYSTEM_HANDLE_INFORMATION_EX>(localBuffer.data());
 
-    // Validate that the NumberOfHandles doesn't exceed the buffer size
-    // Header is 2 * ULONG_PTR (NumberOfHandles + Reserved)
-    size_t headerSize = 2 * sizeof(ULONG_PTR);
-    size_t requiredSize =
-        headerSize + (pHandleInfo->NumberOfHandles *
-                      sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX));
-    if (requiredSize > retLen) {
-      VLOG(1) << "Handle enumeration buffer overflow: NumberOfHandles ("
-              << pHandleInfo->NumberOfHandles << ") exceeds buffer size";
-      return STATUS_BUFFER_OVERFLOW;
+    // retLen is what the kernel reports having written; never trust it past
+    // the buffer it was given. The header must fit before NumberOfHandles
+    // can be read, and the whole entry array must fit in what was returned.
+    // Deriving the bound from retLen can't wrap, whatever NumberOfHandles
+    // holds, and it also bounds the loop below, whose counter is only a
+    // ULONG while NumberOfHandles is a ULONG_PTR.
+    constexpr size_t headerSize =
+        offsetof(SYSTEM_HANDLE_INFORMATION_EX, Handles);
+    if (retLen > localBuffer.size() || retLen < headerSize ||
+        pHandleInfo->NumberOfHandles >
+            (retLen - headerSize) / sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX)) {
+      VLOG(1) << "Handle enumeration: NumberOfHandles ("
+              << pHandleInfo->NumberOfHandles
+              << ") exceeds the returned buffer";
+      return STATUS_DATA_ERROR;
     }
 
     for (ULONG i = 0; i < pHandleInfo->NumberOfHandles; i++) {
