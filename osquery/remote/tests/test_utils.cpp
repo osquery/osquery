@@ -80,6 +80,28 @@ bool TLSServerRunner::start(const std::string& server_cert,
     return true;
   }
 
+  // Launching the server can fail transiently on busy or constrained
+  // machines (CI runners especially): retry the whole start with a short
+  // backoff before giving up (#9453).
+  const size_t max_start_attempts{3};
+  for (size_t attempt = 1; attempt <= max_start_attempts; ++attempt) {
+    if (attempt > 1) {
+      LOG(WARNING) << "Retrying TLS test server start (attempt " << attempt
+                   << " of " << max_start_attempts << ")";
+      sleepFor(1000);
+    }
+
+    if (self.startOnce(server_cert, verify_client_cert, require_gzip)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+bool TLSServerRunner::startOnce(const std::string& server_cert,
+                                bool verify_client_cert,
+                                bool require_gzip) {
   auto readiness_dir = boost::filesystem::temp_directory_path() /
                        boost::filesystem::unique_path("osquery-tls-%%%%-%%%%");
   if (!boost::filesystem::create_directory(readiness_dir)) {
@@ -89,7 +111,7 @@ bool TLSServerRunner::start(const std::string& server_cert,
   auto cleanup = scope_guard::create(
       [&readiness_dir] { boost::filesystem::remove_all(readiness_dir); });
   auto port_file = (readiness_dir / "port").string();
-  auto start_status = self.startAndSetScript(
+  auto start_status = startAndSetScript(
       port_file, server_cert, verify_client_cert, require_gzip);
   if (!start_status.ok()) {
     LOG(ERROR) << start_status.getMessage();
@@ -99,22 +121,22 @@ bool TLSServerRunner::start(const std::string& server_cert,
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
   while (!boost::filesystem::exists(port_file)) {
     int exit_status{0};
-    auto process_state = self.server_->checkStatus(exit_status);
+    auto process_state = server_->checkStatus(exit_status);
     if (process_state == PROCESS_EXITED) {
       LOG(ERROR) << "TLS test server exited before publishing its port: "
                  << exit_status;
-      self.server_.reset();
-      self.port_.clear();
+      server_.reset();
+      port_.clear();
       return false;
     }
     if (process_state == PROCESS_ERROR) {
       LOG(ERROR) << "Cannot check TLS test server process status";
-      self.stop();
+      stop();
       return false;
     }
     if (std::chrono::steady_clock::now() >= deadline) {
       LOG(ERROR) << "TLS test server did not publish its bound port in time";
-      self.stop();
+      stop();
       return false;
     }
     sleepFor(100);
@@ -127,10 +149,10 @@ bool TLSServerRunner::start(const std::string& server_cert,
       port.get() > 65535) {
     LOG(ERROR) << "TLS test server published an invalid port: "
                << assigned_port;
-    self.stop();
+    stop();
     return false;
   }
-  self.port_ = assigned_port;
+  port_ = assigned_port;
 
   const size_t max_retry = 3;
   size_t retry = 0;
@@ -161,8 +183,7 @@ bool TLSServerRunner::start(const std::string& server_cert,
                         .string());
 
   while (retry < max_retry) {
-    std::string ping_server_uri =
-        "https://localhost:" + std::string(self.port_);
+    std::string ping_server_uri = "https://localhost:" + port_;
 
     Request<TLSTransport, JSONSerializer> request(ping_server_uri);
     Status status = request.call();
@@ -195,7 +216,7 @@ bool TLSServerRunner::start(const std::string& server_cert,
 
   if (!ready_to_serve) {
     LOG(ERROR) << "The Python server was not ready to serve in time";
-    self.stop();
+    stop();
     return false;
   }
 
