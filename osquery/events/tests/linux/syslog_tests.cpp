@@ -7,8 +7,10 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <osquery/core/flags.h>
 #include <osquery/events/linux/syslog.h>
 #include <osquery/tests/test_util.h>
+#include <osquery/utils/scope_guard.h>
 
 #include <boost/filesystem.hpp>
 #include <boost/tokenizer.hpp>
@@ -20,6 +22,9 @@
 namespace fs = boost::filesystem;
 
 namespace osquery {
+
+DECLARE_bool(enable_syslog);
+DECLARE_string(syslog_pipe_path);
 
 class SyslogTests : public testing::Test {
  public:
@@ -117,9 +122,10 @@ TEST_F(SyslogTests, test_nonblockingfstream) {
   EXPECT_FALSE(s.ok());
   EXPECT_EQ(0, nbfs.offset());
 
-  // Need to clear the newline here.
+  // The newline terminating the oversized record is consumed by the
+  // discard: no (empty) line is surfaced for it.
   s = nbfs.getline(output);
-  EXPECT_TRUE(s.ok());
+  EXPECT_FALSE(s.ok());
   EXPECT_EQ(0, nbfs.offset());
 
   // Write multiple strings.
@@ -169,6 +175,111 @@ TEST_F(SyslogTests, test_nonblockingfstream) {
   EXPECT_TRUE(s.ok());
   EXPECT_EQ(0, nbfs.offset());
   EXPECT_EQ(std::string(15, 'B'), output);
+}
+
+TEST_F(SyslogTests, test_nonblockingfstream_oversized_discard) {
+  auto pipe_path = test_working_dir_ / "pipe";
+  auto ret = mkfifo(pipe_path.string().c_str(), 0660);
+  ASSERT_EQ(ret, 0);
+  ret = chmod(pipe_path.string().c_str(), 0660);
+  ASSERT_EQ(ret, 0);
+
+  NonBlockingFStream nbfs(20);
+  auto s = nbfs.openReadOnly(pipe_path.string());
+  EXPECT_TRUE(s.ok());
+
+  auto fd = open(pipe_path.string().c_str(), O_WRONLY | O_NONBLOCK);
+  ASSERT_GT(fd, 0);
+
+  // A 30-byte record (plus newline) spanning several buffer fills, with a
+  // valid-looking tail, followed by a complete valid record.
+  std::string fill(30, 'O');
+  fill.push_back('\n');
+  fill += "OK\n";
+  auto bytes_written = write(fd, fill.data(), fill.size());
+  ASSERT_EQ(fill.size(), static_cast<size_t>(bytes_written));
+
+  std::string output;
+
+  // First fill: no newline, record dropped, discard state entered.
+  s = nbfs.getline(output);
+  EXPECT_FALSE(s.ok());
+  EXPECT_TRUE(output.empty());
+
+  // Second fill contains the terminating newline: the remainder of the
+  // oversized record is skipped, and the valid-looking tail inside it is
+  // not surfaced as a line.
+  s = nbfs.getline(output);
+  EXPECT_FALSE(s.ok());
+  EXPECT_TRUE(output.empty());
+
+  // The following complete record is read normally.
+  s = nbfs.getline(output);
+  EXPECT_TRUE(s.ok());
+  EXPECT_EQ("OK", output);
+  EXPECT_EQ(0, nbfs.offset());
+}
+
+TEST_F(SyslogTests, test_publisher_survives_oversized_records) {
+  auto pipe_path = test_working_dir_ / "pipe";
+
+  // Create the pipe up front: setUp() would create it with mode 0460,
+  // which is meant for a root daemon with a syslog-group writer. The
+  // unprivileged test user owns the pipe and would not be able to open
+  // it O_RDWR.
+  auto ret = mkfifo(pipe_path.string().c_str(), 0660);
+  ASSERT_EQ(ret, 0);
+  ret = chmod(pipe_path.string().c_str(), 0660);
+  ASSERT_EQ(ret, 0);
+
+  const auto saved_enable_syslog = FLAGS_enable_syslog;
+  const auto saved_syslog_pipe_path = FLAGS_syslog_pipe_path;
+  auto restore_flags =
+      scope_guard::create([saved_enable_syslog, saved_syslog_pipe_path]() {
+        FLAGS_enable_syslog = saved_enable_syslog;
+        FLAGS_syslog_pipe_path = saved_syslog_pipe_path;
+      });
+
+  FLAGS_enable_syslog = true;
+  FLAGS_syslog_pipe_path = pipe_path.string();
+
+  SyslogEventPublisher pub;
+  auto s = pub.setUp();
+  ASSERT_TRUE(s.ok());
+  auto teardown = scope_guard::create([&pub]() { pub.tearDown(); });
+
+  auto fd = open(pipe_path.string().c_str(), O_WRONLY | O_NONBLOCK);
+  ASSERT_GT(fd, 0);
+
+  // Each oversized record needs several run() calls to be consumed. More
+  // than ten consecutive oversized records must not be counted as parse
+  // errors: the publisher's run loop must stay alive.
+  const std::string oversized(5000, 'O');
+  for (size_t i = 0; i < 12; ++i) {
+    auto bytes_written = write(fd, oversized.data(), oversized.size());
+    ASSERT_EQ(oversized.size(), static_cast<size_t>(bytes_written));
+    const char newline = '\n';
+    ASSERT_EQ(1, write(fd, &newline, 1));
+
+    for (size_t j = 0; j < 4; ++j) {
+      s = pub.run();
+      ASSERT_TRUE(s.ok()) << "publisher stopped after oversized record " << i;
+    }
+  }
+
+  // A valid record after the oversized ones is still parsed (a parse error
+  // here would also prove the publisher miscounted the oversized records).
+  const std::string valid =
+      R"("2016-03-22T21:17:01.701882+00:00","host","6","cron","CRON[1]:","message")";
+  auto bytes_written = write(fd, valid.data(), valid.size());
+  ASSERT_EQ(valid.size(), static_cast<size_t>(bytes_written));
+  const char newline = '\n';
+  ASSERT_EQ(1, write(fd, &newline, 1));
+
+  s = pub.run();
+  EXPECT_TRUE(s.ok());
+
+  close(fd);
 }
 
 TEST_F(SyslogTests, test_populate_event_context) {
