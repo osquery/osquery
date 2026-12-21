@@ -105,10 +105,13 @@ If this value is >0 then the watchdog level (`--watchdog_level`) for maximum sus
 This value sets a maximum number of allowed CPU cycles counted as the `processes` table's `user_time` and `system_time`. The default value is `10`, meaning 10% of CPU utilization allowed.
 
 The CPU utilization limit is calculated the following way:
+
 ```text
 cpu_limit_ms = number_of_cores * check_interval_ms * (watchdog_utilization_limit / 100.0)
 ```
+
 Where:
+
 - `number_of_cores` is the number of all cpu cores (physical + virtual).
 - `check_interval_ms` is 3 seconds. It is how often the watchdog checks worker and extension processes for CPU utilization.
 
@@ -198,13 +201,18 @@ osqueryd may depend on a config plugin from an extension. If the requested confi
 Seconds delay between extension connectivity checks.
 Extensions are loaded as processes. They are expected to start a thrift service thread. The osqueryd process will continue to check this API. If an extension process is incorrectly stopped, osqueryd will detect the connectivity failure and unregister the extension.
 
-`--extensions_require=custom1,custom1`
+`--extensions_require=custom1,custom2`
 
 Optional comma-delimited set of extension names to require before `osqueryi` or `osqueryd` will start. The tool will fail if the extension has not started according to the interval and timeout.
+Use the name each extension registers, which may differ from its file name. When passing a query to `osqueryi` on the command line together with `--extension`, set this flag as well; otherwise the query may run before the extension's tables are registered and fail with `Error: no such table`.
+
+`--extension=/path/to/extension.ext`
+
+Path to a single extension to load at startup. This flag is only available in `osqueryi`; it is meant for development and testing, and skips the ownership and permission checks applied to `--extensions_autoload`. See the extensions [deployment](../deployment/extensions.md#manually-loading-extensions) page for an example.
 
 `--extensions_default_index=true`
 
-Enable INDEX (and thereby constraints) on all extension table columns.  Provides backwards compatibility for extensions (or SDKs) that don't correctly define indexes in column options. See issue 6006 for more details.
+Enable INDEX (and thereby constraints) on all extension table columns. Provides backwards compatibility for extensions (or SDKs) that don't correctly define indexes in column options. See issue 6006 for more details.
 
 ## Remote settings flags (optional)
 
@@ -244,7 +252,7 @@ See the **tls**/[remote](../deployment/remote.md) plugin documentation. A very s
 
 `--config_tls_endpoint=`
 
-The **tls** endpoint path, e.g.: `/api/v1/config` when using the **tls** config plugin. See the other **tls_** related CLI flags.
+The **tls** endpoint path, e.g.: `/api/v1/config` when using the **tls** config plugin. See the other **tls\_** related CLI flags.
 
 `--config_tls_max_attempts=3`
 
@@ -252,9 +260,17 @@ The total number of attempts that will be made to the remote config server if a
 request fails. If an attempt fails, it will be retried with exponential
 backoff, up to the max number of attempts set.
 
+`--config_tls_etag=true`
+
+Send an `"etag"` field in **tls** config request bodies so the server may
+answer with a minimal `{"etag": "ok"}` body instead of the full configuration
+when it is unchanged. Servers that do not support conditional requests ignore
+the field; see the [remote](../deployment/remote.md) plugin documentation.
+Set to `false` to always request the full configuration.
+
 `--logger_tls_endpoint=`
 
-The **tls** endpoint path, e.g.: `/api/v1/logger` when using the **tls** logger plugin. See the other **tls_** related CLI flags.
+The **tls** endpoint path, e.g.: `/api/v1/logger` when using the **tls** logger plugin. See the other **tls\_** related CLI flags.
 
 `--enroll_tls_endpoint=`
 
@@ -345,7 +361,20 @@ Comma-delimited list of table names to be disabled. This allows osquery to be la
 
 `--read_max=52428800` (50 MB)
 
-Maximum file read size. The daemon or shell will first 'stat' each file before reading. If the reported size is greater than `read_max` a "file too large" error will be returned.
+Maximum file read size. The daemon or shell will first 'stat' each file before reading. If the reported size is greater than `read_max` a "file too large" error will be returned. The same limit applies to `yara` scans: a file larger than `read_max` is skipped rather than scanned, since libyara maps the whole file into memory.
+
+`--glob_max_files=0`
+
+Maximum number of filesystem entries (files and directories) to expand during a recursive glob (`**` or `%%`). When set to a positive integer and reached during traversal, recursive walking stops and a warning is logged (`Recursive glob reached glob_max_files limit of <N> entries for: <path>`). The logged `<path>` is the normalized pattern, not the one as written: `%` is replaced with `*`, relative paths are made absolute, and some callers canonicalize the non-wildcard prefix, so `/var/%%` is logged as `/var/**` and a symlinked prefix may appear as its resolved path. Defaults to `0` (unbounded), meaning protection is opt-in.
+
+Too many expanded paths can cause osquery to exceed watchdog memory limits (each expanded path typically consumes ~2 KB to ~4 KB of memory depending on whether full rows or projections like `count(*)` are queried). As a general rule of thumb, `25000` to `35000` is recommended under the default 200 MB watchdog limit. Memory per expanded path varies by platform and query shape (~1.8 KB/path on Linux and macOS, ~3.9 KB/path on Windows), so deployments should monitor warning logs to tune appropriately.
+
+Notes:
+
+- The limit counts files and directories before `GLOB_FILES`/`GLOB_FOLDERS` filtering, so a files-only query can return fewer rows than the limit.
+- Flat directory expansions and single-wildcard patterns (e.g. `/dir/*`) are expanded by `glob()` up front before recursion begins and are not bounded by this limit. Operators should tune queries to avoid single directories with tens of thousands of immediate children.
+- The limit applies to every recursive glob osquery expands, not only queries. This includes recursive directory enumeration for inotify watches, `file_paths` expansion for Linux audit (`process_file_events`), and `file_paths`/`exclude_paths` expansion for EndpointSecurity, NTFS journal, and Windows YARA events. FSEvents subscriptions are not capped because their recursive wildcard is removed before path expansion; inotify and FSEvents exclusions are matched as patterns and are not truncated. Where expansion is capped, a truncated include list leaves paths unmonitored, and a truncated exclude list stops excluding paths, which can increase event volume.
+- Internal table helpers `listFilesInDirectory` and `listDirectoriesInDirectory` with `recursive=true` route through recursive glob expansion, so tables performing recursive directory scans (such as `python_packages`, `homebrew_packages`, `ssh_keys`, `selinux_settings`, `scheduled_tasks`, and extension autoload directories) are subject to the same cap. Because entries are counted before folder filtering, setting a low cap in environments with deeply nested directory trees (such as large Python virtual environments) could cause these tables to omit results.
 
 ## Linux-only runtime control flags
 
@@ -359,7 +388,6 @@ The downside is that in some cases there can be a performance hit in a query exe
 Note: When the watchdog starts, it takes a snapshot of the amount of memory that the worker uses in that moment; from that value then it adds the allocated memory limit set in `watchdog_memory_limit` and finds at how much memory used by the worker it should trigger.
 This means that if the `watchdog_memory_limit` is set to 200MB, the watchdog triggers at 200MB + something (around 15 to 30MB) used, not at 200MB. The malloc_trim system though doesn't have access to that information, so the best thing it can do is to use `watchdog_memory_limit` to calculate its own threshold.
 This should be good enough, but the user should be aware that how soon malloc_trim acts in respect to how soon the watchdog would've acted is actually slightly variable.
-
 
 ## Windows-only runtime control flags
 
@@ -387,7 +415,7 @@ Disable or enable osquery Operating System [eventing publish-subscribe](../devel
 
 `--events_expiry=3600`
 
-Expiration age for evented data (in seconds), applied once the data is queried. Until an evented table is queried, its collected events are cached in backing-store. *Events are only expired (i.e., removed from the table) when the evented table is queried.* For example, if `--events_expiry=1`, then events older than 1 second will only appear in the next `SELECT` from the subscriber. If no `SELECT` occurs, those events will be saved in the backing store *indefinitely* or until the `events_max` limit is reached (see below). If, on the other hand, the table contains recent events that have not yet reached expiration age, the same table can be queried repeatedly in quick succession and the same data will continue to be present unless it had reached the expiration age when it was last queried, at which point it will be removed. `3600` seconds is the default, but if querying on an interval shorter than `3600`, you may wish to lower this value to avoid retrieving duplicate events.
+Expiration age for evented data (in seconds), applied once the data is queried. Until an evented table is queried, its collected events are cached in backing-store. _Events are only expired (i.e., removed from the table) when the evented table is queried._ For example, if `--events_expiry=1`, then events older than 1 second will only appear in the next `SELECT` from the subscriber. If no `SELECT` occurs, those events will be saved in the backing store _indefinitely_ or until the `events_max` limit is reached (see below). If, on the other hand, the table contains recent events that have not yet reached expiration age, the same table can be queried repeatedly in quick succession and the same data will continue to be present unless it had reached the expiration age when it was last queried, at which point it will be removed. `3600` seconds is the default, but if querying on an interval shorter than `3600`, you may wish to lower this value to avoid retrieving duplicate events.
 
 `--events_optimize=true`
 
@@ -395,11 +423,11 @@ Since event rows are only "added" it does not make sense to emit "removed" resul
 
 `--events_max=50000`
 
-Maximum number of events to buffer in the backing store while waiting for a query to "drain" them (if and only if the events are old enough to be expired out, see above). For example, the default value indicates that a maximum of the `50000` most recent events will be stored. The right value for *your* osquery deployment, if you want to avoid missed/dropped events, should be considered based on the combination of your host's event occurrence frequency and the interval of your scheduled queries of those tables.
+Maximum number of events to buffer in the backing store while waiting for a query to "drain" them (if and only if the events are old enough to be expired out, see above). For example, the default value indicates that a maximum of the `50000` most recent events will be stored. The right value for _your_ osquery deployment, if you want to avoid missed/dropped events, should be considered based on the combination of your host's event occurrence frequency and the interval of your scheduled queries of those tables.
 
 `--events_enforce_denylist=false`
 
-This controls whether watchdog denylisting is enforced on queries using "*_events" (event-based) tables. As these these queries operate on meta-generated table logic, performance issues are unavoidable. It does not make sense to denylist. Enforcing this may lead to adverse and opposite effects because events will buffer longer and impact RocksDB storage.
+This controls whether watchdog denylisting is enforced on queries using "\*\_events" (event-based) tables. As these these queries operate on meta-generated table logic, performance issues are unavoidable. It does not make sense to denylist. Enforcing this may lead to adverse and opposite effects because events will buffer longer and impact RocksDB storage.
 
 This only considers queries that are entirely event-based. For example `SELECT * FROM process_events` is considered, but `SELECT * FROM process_events join time` is not.
 
@@ -415,7 +443,7 @@ It is not recommended to set this to `true`.
 
 `--enable_windows_events_subscriber      Enables Windows Event Log events`
 
-On Windows, in addition to the `--disable_events=false` flag mentioned above, each category of evented data must also be enabled individually, by enabling the corresponding osquery publisher and osquery subscriber. By default, all are disabled, and the corresponding evented tables will be empty. Note that an event publisher within osquery subscribes to events *from the OS* and then publishes them to an osquery event subscriber. For the current complete list of event sources usable by osquery, see `osqueryi.exe --help | findstr -i Event`.
+On Windows, in addition to the `--disable_events=false` flag mentioned above, each category of evented data must also be enabled individually, by enabling the corresponding osquery publisher and osquery subscriber. By default, all are disabled, and the corresponding evented tables will be empty. Note that an event publisher within osquery subscribes to events _from the OS_ and then publishes them to an osquery event subscriber. For the current complete list of event sources usable by osquery, see `osqueryi.exe --help | findstr -i Event`.
 
 `--windows_event_channels=System,Application,Setup,Security`
 
@@ -443,7 +471,7 @@ This is a comma delimited list of path literals, which when set, is passed to En
 
 `--es_fim_mute_path_prefix`
 
-This is a comma delimited list of path prefixes, which when set is passed to EndpointSecurity based `es_process_file_events` table. This will result in events being muted which match the path prefixes. 
+This is a comma delimited list of path prefixes, which when set is passed to EndpointSecurity based `es_process_file_events` table. This will result in events being muted which match the path prefixes.
 
 ## Logging/results flags
 
@@ -486,7 +514,7 @@ Directory path for `ERROR`/`WARN`/`INFO` and query result logging by the **files
 `--logger_mode=0640`
 
 File mode for output log files by the **filesystem** plugin, provided as an octal string. Note that this affects both the query result log and the status logs and only works on POSIX platforms. (Versions previous to osquery 5.0.0 were incorrectly interpreting `logger_mode` as a number in decimal format, not octal.)
-**Warning**: If run as root, log files may contain sensitive information! 
+**Warning**: If run as root, log files may contain sensitive information!
 
 `--logger_rotate=false`
 
@@ -510,11 +538,11 @@ Prepend a `@cee:` cookie to JSON-formatted messages sent to the **syslog** logge
 
 `--logger_kafka_brokers`
 
-A comma-delimited list of Kafka brokers to connect to.  Format can be `protocol://host:port`, `host:port` or just `host` with the port number falling back to the default value of `9092`.  `protocol` can be `plaintext` (default) or `ssl`.  When protocol is `ssl`, `--tls_server_certs` value is used as certificate trust store.  Optionally `--tls_client_cert` and `--tls_client_key` can be provided for TLS client authentication with Kafka brokers.
+A comma-delimited list of Kafka brokers to connect to. Format can be `protocol://host:port`, `host:port` or just `host` with the port number falling back to the default value of `9092`. `protocol` can be `plaintext` (default) or `ssl`. When protocol is `ssl`, `--tls_server_certs` value is used as certificate trust store. Optionally `--tls_client_cert` and `--tls_client_key` can be provided for TLS client authentication with Kafka brokers.
 
 `--logger_kafka_topic`
 
-The Kafka topic to publish logs to.  When using multiple topics this configuration becomes the base topic that unconfigured queries fall back to. Please see the Kafka section of the [logging wiki](../deployment/logging.md) for more details.
+The Kafka topic to publish logs to. When using multiple topics this configuration becomes the base topic that unconfigured queries fall back to. Please see the Kafka section of the [logging wiki](../deployment/logging.md) for more details.
 
 `--logger_kafka_acks`
 
@@ -522,13 +550,25 @@ The number of acknowledgments the Kafka leader has to receive before a publish i
 
 `--logger_kafka_compression`
 
-Compression codec to use for compressing message sets. Valid options are ("none", "gzip").  Default is "none".
+Compression codec to use for compressing message sets. Valid options are ("none", "gzip", "snappy", "lz4", "zstd"). Default is "none".
 
 `--buffered_log_max=1000000`
 
 There are multiple logger plugins that use a "buffered logging" implementation. The TLS and AWS loggers use this approach. This flag sets the maximum number of logs to buffer before dropping new logs. If the buffered logs have not been shuttled to the logger destination they will be purged in order of their timestamp. The oldest logs are purged first.
 
 Setting this to value to `0` means unlimited logs will be buffered.
+
+`--buffered_log_max_batch_bytes=16777216`
+
+The maximum number of bytes of buffered logs that a buffered logger plugin reads and sends at once, for each log type (results and statuses). This bounds the memory used to send a batch when individual log lines are large. A line larger than the limit is still sent, in a batch on its own. Lines beyond the limit are sent in later batches.
+
+Setting this value to `0` means the batch is limited only by the plugin's maximum number of lines, such as `--logger_tls_max_lines`.
+
+`--buffered_log_max_age=0`
+
+The maximum age, in seconds, of logs buffered by a buffered logger plugin. Before each send, buffered logs older than this are discarded instead of sent. This keeps a node that was offline for a long time from sending stale logs when it reconnects. Age is measured from when the log was buffered, by the system clock.
+
+Setting this value to `0` means buffered logs are kept regardless of age.
 
 `--host_identifier=hostname`
 
@@ -584,9 +624,51 @@ Disable distributed queries functionality. By default, this is set to `true` (th
 
 In seconds, the amount of time that osqueryd will wait between periodically checking in with a distributed query server to see if there are any queries to execute.
 
+`--distributed_results_max_bytes=33554432`
+
+The maximum size in bytes of distributed query results that osqueryd keeps to retry after writing them to the distributed query server fails. Results that fail to write are retried with the next check-in, together with the results of any new queries. If they grow beyond this size, for example because the server keeps rejecting the request, they are dropped and a warning is logged.
+
+Setting this value to `0` means failed results are kept until they are written.
+
+`--tls_accept_gzip=true`
+
+(Default false) Enable the HTTP client to process gzip responses from the server. Will turn on sending an `Accept-Encoding: gzip` header. In the future this flag may default to true, or be removed entirely with the feature always on.
+
+## File carving flags
+
+See [File Carving](../deployment/file-carving.md) for how to request carves through the `carves` table.
+
+`--disable_carver=true`
+
+Disable the file carver. By default, this is set to `true` (carving is disabled). Set this to `false` to enable file carving.
+
+`--carver_disable_function=true`
+
+Disable the `carve()` SQL function, which starts a carve of the paths passed to it from within a query. By default, this is set to `true`. Set this to `false` to allow carving with the function.
+
+`--carver_start_endpoint=`
+
+The TLS/HTTPS endpoint, on the `--tls_hostname` server, used to start a carve session. For example, `/start_uploads`.
+
+`--carver_continue_endpoint=`
+
+The TLS/HTTPS endpoint, on the `--tls_hostname` server, that receives the carved content in blocks after a carve session starts. For example, `/upload_blocks`.
+
+`--carver_block_size=8192`
+
+In bytes, the size of the blocks used to upload carved content to the continue endpoint.
+
+`--carver_compression=false`
+
+Compress carve archives using zstd before uploading them.
+
+`--carver_expiry=86400`
+
+In seconds, how long to keep the metadata of successful carves in the `carves` table.
+
 ## Syslog consumption flags
 
-There is a `syslog` virtual table that uses Events and a **rsyslog** configuration to capture results *from* syslog. Please see the [Syslog Consumption](../deployment/syslog.md) deployment page for more information.
+There is a `syslog` virtual table that uses Events and a **rsyslog** configuration to capture results _from_ syslog. Please see the [Syslog Consumption](../deployment/syslog.md) deployment page for more information.
 
 `--enable_syslog=false`
 
@@ -606,11 +688,27 @@ Maximum number of logs to ingest per run (~200ms between runs). Use this as a fa
 
 Augeas lenses are bundled with osquery distributions. On Linux they are installed in `/opt/osquery/share/osquery/lenses`. On macOS, lenses are installed in the `/private/var/osquery/lenses` directory. Specify the path to the directory containing custom or different version lenses files.
 
+## Magic flags
+
+`--magic_db_files=/opt/osquery/share/osquery/magic.mgc:/usr/share/file/magic.mgc:/usr/share/misc/magic.mgc`
+
+Colon-separated list of magic databases the `magic` table loads when a query does not constrain `magic_db_files`. osquery distributions bundle a compiled database, installed as `/opt/osquery/share/osquery/magic.mgc` on Linux and `/private/var/osquery/magic.mgc` on macOS, which is the first entry of the default list on each platform. A compiled database only loads in the libmagic version that produced it, so entries that osquery's libmagic cannot load are skipped: missing files, and databases compiled by another libmagic version, which is usually the case for the system's. Entries may also be magic rule files or directories of them. A list given in a query's `magic_db_files` constraint is loaded as given.
+
 ## Docker flags
 
 `--docker_socket=/var/run/docker.sock`
 
 Docker information for containers, networks, volumes, images etc is available in different tables. osquery uses docker's UNIX domain socket to invoke docker API calls. Provide the path to Docker's domain socket file. User running `osqueryd` / `osqueryi` should have permission to read the socket file.
+
+## Containerd flags
+
+`--containerd_socket=/run/containerd/containerd.sock`
+
+Containerd information for containers, images, snapshots, namespaces etc is available in the `containerd_*` tables on Linux. osquery talks to containerd over its gRPC UNIX domain socket; provide the path if containerd is configured to use a non-default one. The user running `osqueryd` / `osqueryi` must have permission to read the socket.
+
+`--containerd_namespace=`
+
+Containerd isolates containers into namespaces (for example `default` for `ctr` and `k8s.io` for Kubernetes). By default every namespace is queried; set this flag to restrict the `containerd_*` tables to a single namespace.
 
 ## Shell-only flags
 

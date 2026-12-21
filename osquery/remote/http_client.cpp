@@ -7,12 +7,30 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <osquery/core/flags.h>
 #include <osquery/logger/logger.h>
 #include <osquery/remote/http_client.h>
+#include <osquery/remote/requests.h>
 
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio/connect.hpp>
+#include <chrono>
+#include <stdexcept>
+
+#include <openssl/err.h>
+
+#ifndef WIN32
+#include <resolv.h>
+#endif
 
 namespace osquery {
+
+FLAG(int32,
+     dns_resolver_refresh_interval,
+     60,
+     "Interval in seconds between DNS resolver state refreshes via res_init(). "
+     "Default: 60 seconds");
+
 namespace http {
 
 const std::string kHTTPSDefaultPort{"443"};
@@ -20,6 +38,26 @@ const std::string kHTTPDefaultPort{"80"};
 const std::string kProxyDefaultPort{"3128"};
 
 const long kSSLShortReadError{0x140000dbL};
+
+namespace {
+
+/**
+ * @brief A redirect that is malformed or refused by the redirect policy.
+ *
+ * These are never retried: a retry would resend the original request,
+ * including its body, to the original server, duplicating a state-changing
+ * POST or PUT only to be refused again.
+ */
+class RedirectError : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
+};
+
+const std::string& defaultPortForScheme(const std::string& scheme) {
+  return (scheme == "https") ? kHTTPSDefaultPort : kHTTPDefaultPort;
+}
+
+} // namespace
 
 void Client::callNetworkOperation(std::function<void()> callback) {
   if (client_options_.timeout_) {
@@ -30,11 +68,10 @@ void Client::callNetworkOperation(std::function<void()> callback) {
   callback();
 
   {
-    boost::system::error_code rc;
-    ioc_.run(rc);
-    ioc_.reset();
-    if (rc) {
-      ec_ = rc;
+    boost::asio::io_context::count_type handlers_executed = ioc_.run();
+    ioc_.restart();
+    if (handlers_executed == 0) {
+      ec_ = boost::asio::error::operation_aborted;
     }
   }
 }
@@ -68,6 +105,7 @@ bool Client::isSocketOpen() {
 
 void Client::closeSocket() {
   if (isSocketOpen()) {
+    // Errors closing a connection that is being discarded are not useful.
     boost::system::error_code rc;
     sock_.shutdown(boost::asio::ip::tcp::socket::shutdown_both, rc);
     sock_.close(rc);
@@ -115,6 +153,22 @@ void Client::createConnection() {
     port = connect_host.substr(pos + 1);
     connect_host = connect_host.substr(0, pos);
   }
+
+#ifndef WIN32
+  // Refresh DNS resolver state periodically to pick up changes to
+  // /etc/resolv.conf (e.g., when VPN connects). This ensures Boost.Asio's
+  // resolver uses the current DNS configuration rather than a stale cached
+  // state.
+  static std::chrono::steady_clock::time_point last_dns_refresh;
+  auto now = std::chrono::steady_clock::now();
+  auto refresh_interval =
+      std::chrono::seconds(FLAGS_dns_resolver_refresh_interval);
+
+  if (now - last_dns_refresh >= refresh_interval) {
+    res_init();
+    last_dns_refresh = now;
+  }
+#endif
 
   // We can resolve async, but there is a handle leak in Windows.
   auto results = r_.resolve(connect_host, port, ec_);
@@ -210,9 +264,13 @@ void Client::encryptConnection() {
     ctx.add_verify_path(*client_options_.verify_path_);
   }
 
-  if (client_options_.ciphers_) {
-    ::SSL_CTX_set_cipher_list(ctx.native_handle(),
-                              client_options_.ciphers_->c_str());
+  if (client_options_.ciphers_ &&
+      ::SSL_CTX_set_cipher_list(ctx.native_handle(),
+                                client_options_.ciphers_->c_str()) != 1) {
+    // On failure OpenSSL leaves no TLS 1.2 cipher suites; don't connect.
+    ::ERR_clear_error();
+    throw std::runtime_error("Invalid TLS cipher list: " +
+                             *client_options_.ciphers_);
   }
 
   if (client_options_.ssl_options_) {
@@ -232,7 +290,7 @@ void Client::encryptConnection() {
   ::SSL_set_tlsext_host_name(ssl_sock_->native_handle(),
                              client_options_.remote_hostname_->c_str());
 
-  ssl_sock_->set_verify_callback(boost::asio::ssl::rfc2818_verification(
+  ssl_sock_->set_verify_callback(boost::asio::ssl::host_name_verification(
       *client_options_.remote_hostname_));
 
   callNetworkOperation([&]() {
@@ -263,6 +321,10 @@ void Client::sendRequest(STREAM_TYPE& stream,
       host_header_value += ':' + *client_options_.remote_port_;
     }
     req.set(beast_http::field::host, host_header_value);
+  }
+
+  if (client_options_.accept_gzip_) {
+    req.set(beast_http::field::accept_encoding, "gzip");
   }
 
   req.prepare_payload();
@@ -310,6 +372,21 @@ void Client::sendRequest(STREAM_TYPE& stream,
 
   if (!client_options_.keep_alive_) {
     closeSocket();
+  }
+}
+
+void Client::decompressGzipResponse(beast_http_response& http_resp) {
+  if (client_options_.accept_gzip_) {
+    std::string content_encoding =
+        std::string(http_resp[beast_http::field::content_encoding]);
+    if (content_encoding == "gzip") {
+      std::string decompressed = osquery::decompressString(http_resp.body());
+      if (!decompressed.empty()) {
+        http_resp.body() = decompressed;
+        http_resp.content_length(decompressed.size());
+        http_resp.erase(beast_http::field::content_encoding);
+      }
+    }
   }
 }
 
@@ -404,17 +481,18 @@ Response Client::sendHTTPRequest(Request& req) {
       case beast_http::status::temporary_redirect:
       case beast_http::status::permanent_redirect: {
         if (!client_options_.follow_redirects_) {
-          return Response(resp.release());
+          beast_http_response http_resp = resp.release();
+          decompressGzipResponse(http_resp);
+          return Response(std::move(http_resp));
         }
 
         if (redirect_attempts++ >= 10) {
-          throw std::runtime_error("Exceeded max of 10 redirects");
+          throw RedirectError("Exceeded max of 10 redirects");
         }
 
         std::string redir_url = Response(resp.release()).headers()["Location"];
         if (!redir_url.size()) {
-          throw std::runtime_error(
-              "Location header missing in redirect response");
+          throw RedirectError("Location header missing in redirect response");
         }
 
         VLOG(1) << "HTTP(S) request re-directed to: " << redir_url;
@@ -433,14 +511,63 @@ Response Client::sendHTTPRequest(Request& req) {
           }
         } else {
           // Absolute URI.
+          std::unique_ptr<Uri> redir_uri;
+          try {
+            redir_uri = std::make_unique<Uri>(redir_url);
+          } catch (const std::invalid_argument&) {
+            throw RedirectError("Invalid redirect Location: " + redir_url);
+          } catch (const std::out_of_range&) {
+            // e.g. a port too large for std::stoi.
+            throw RedirectError("Invalid redirect Location: " + redir_url);
+          }
+
+          const std::string scheme = req.protocol() ? *req.protocol() : "";
+          const std::string& redir_scheme = redir_uri->scheme();
+
+          // Never let a redirect take an HTTPS request off of HTTPS: any other
+          // scheme is sent over a plaintext socket, transmitting the request
+          // (and any credentials or body) in cleartext. This is enforced for
+          // every client that follows redirects, regardless of the destination
+          // origin.
+          if (scheme == "https" && redir_scheme != "https") {
+            throw RedirectError(
+                "Redirect blocked: refusing to leave HTTPS for " + redir_url);
+          }
+
+          // The request (including its body, which may carry credentials such
+          // as a node key) is re-sent to the redirect target, so only follow
+          // redirects to a different origin when explicitly allowed.
+          if (!client_options_.allow_cross_origin_redirects_) {
+            const std::string host = req.remoteHost() ? *req.remoteHost() : "";
+            const std::string port = req.remotePort()
+                                         ? *req.remotePort()
+                                         : defaultPortForScheme(scheme);
+            const std::string redir_port =
+                (redir_uri->port() > 0) ? std::to_string(redir_uri->port())
+                                        : defaultPortForScheme(redir_scheme);
+            if (redir_scheme != scheme ||
+                !boost::algorithm::iequals(redir_uri->host(), host) ||
+                redir_port != port) {
+              throw RedirectError(
+                  "Redirect blocked: refusing cross-origin redirect to " +
+                  redir_url);
+            }
+          }
           init_request = true;
         }
         req.uri(redir_url);
         break;
       }
-      default:
-        return Response(resp.release());
+      default: {
+        beast_http_response http_resp = resp.release();
+        decompressGzipResponse(http_resp);
+        return Response(std::move(http_resp));
       }
+      }
+    } catch (const RedirectError&) {
+      closeSocket();
+      ec_.clear();
+      throw;
     } catch (std::exception const& /* e */) {
       closeSocket();
       if (init_request && ec_ != boost::asio::error::timed_out) {

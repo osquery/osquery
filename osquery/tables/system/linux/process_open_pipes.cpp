@@ -14,6 +14,8 @@
 #include <osquery/logger/logger.h>
 #include <regex>
 
+#include <boost/algorithm/string/predicate.hpp>
+
 namespace osquery {
 namespace tables {
 
@@ -47,7 +49,11 @@ bool isReaderWriterPair(const pipe_info& p1, const pipe_info& p2) {
 }
 
 bool isUnconnectedPipe(ino_t inode, const InodeToPipesMap& pipe_partners) {
-  return (pipe_partners.at(inode).size() == 1);
+  auto it = pipe_partners.find(inode);
+  if (it == pipe_partners.end()) {
+    return false;
+  }
+  return (it->second.size() == 1);
 }
 
 int parseInode(const std::string& pipe_str) {
@@ -92,8 +98,8 @@ std::unique_ptr<pipe_info> createPipeInfoStruct(pid_t pid,
 std::unique_ptr<pipe_info> getNamedPipeInfo(
     const std::string& process,
     const std::pair<std::string, std::string>& desc) {
-  if (desc.second.find("socket:") != std::string::npos ||
-      desc.second.find("anon_inode:") != std::string::npos) {
+  if (boost::algorithm::starts_with(desc.second, "socket:[") ||
+      boost::algorithm::starts_with(desc.second, "anon_inode:")) {
     return nullptr;
   }
   struct stat file_stat;
@@ -111,7 +117,9 @@ std::unique_ptr<pipe_info> getNamedPipeInfo(
 std::unique_ptr<pipe_info> getPipeInfo(
     const std::string& process,
     const std::pair<std::string, std::string>& desc) {
-  if (desc.second.find("pipe:") != std::string::npos) { // found unnamed pipe
+  // Anonymous pipes readlink to "pipe:[<inode>]"; a named pipe's path may
+  // contain "pipe:" anywhere, so only the prefix identifies one.
+  if (boost::algorithm::starts_with(desc.second, "pipe:[")) {
     return createPipeInfoStruct(std::stoi(process),
                                 std::stoi(desc.first),
                                 getMode(process, desc.first),
@@ -180,7 +188,11 @@ void genResults(const std::string& process,
 
   for (const auto& ps :
        pipe_desc_iter->second) { // iterate over vector of pipe_info
-    for (const auto& partner_ps : pipe_partners.at(ps.get().inode)) {
+    auto partner_it = pipe_partners.find(ps.get().inode);
+    if (partner_it == pipe_partners.end()) {
+      continue;
+    }
+    for (const auto& partner_ps : partner_it->second) {
       if (isUnconnectedPipe(ps.get().inode, pipe_partners)) {
         createRow(process, ps, results);
       } else if (isSamePipe(ps, partner_ps) ||

@@ -1,5 +1,5 @@
 table_name("wifi_status")
-description("macOS current WiFi status.")
+description("macOS current WiFi status. This table requires Full Disk Access (FDA) permission to retrieve network_name.")
 schema([
     Column("interface", TEXT, "Name of the interface"),
     Column("ssid", TEXT, "Raw bytes of the network name (aka SSID) as a hexadecimal string, for network names with non-printable Unicode characters"),

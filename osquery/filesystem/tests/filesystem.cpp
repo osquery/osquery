@@ -14,12 +14,23 @@
 #include <stdio.h>
 #include <sys/stat.h>
 
+#ifdef WIN32
+#include <sys/utime.h>
+#else
+#include <sys/time.h>
+#endif
+
 #include <gtest/gtest.h>
 
 #include <boost/filesystem.hpp>
 #include <boost/uuid/uuid.hpp>
 #include <boost/uuid/uuid_generators.hpp>
 #include <boost/uuid/uuid_io.hpp>
+
+// Required for archive metadata verification
+#define LIBARCHIVE_STATIC
+#include <archive.h>
+#include <archive_entry.h>
 
 #include <osquery/filesystem/filesystem.h>
 
@@ -29,6 +40,8 @@
 #include <osquery/logger/logger.h>
 #include <osquery/process/process.h>
 #include <osquery/utils/info/platform_type.h>
+#include <osquery/utils/scope_guard.h>
+#include <osquery/utils/system/env.h>
 
 #ifdef WIN32
 #include "winbase.h"
@@ -49,10 +62,11 @@ const std::vector<std::string> kFileNameList{
 }
 
 DECLARE_uint64(read_max);
+DECLARE_uint64(glob_max_files);
 
-extern inline Status listInAbsoluteDirectory(const fs::path& path,
-                                             std::vector<std::string>& results,
-                                             GlobLimits limits);
+Status listInAbsoluteDirectory(const fs::path& path,
+                               std::vector<std::string>& results,
+                               GlobLimits limits);
 
 class FilesystemTests : public testing::Test {
  protected:
@@ -431,6 +445,43 @@ TEST_F(FilesystemTests, test_wildcard_double) {
                            .string()));
 }
 
+TEST_F(FilesystemTests, test_glob_max_files_limit) {
+  auto orig_max = FLAGS_glob_max_files;
+  FLAGS_glob_max_files = 5;
+
+  std::vector<std::string> results;
+  auto status = resolveFilePattern(fake_directory_ / "%%", results);
+  FLAGS_glob_max_files = orig_max;
+
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(results.size(), 5U);
+}
+
+TEST_F(FilesystemTests, test_glob_max_files_prepopulated_vector) {
+  auto orig_max = FLAGS_glob_max_files;
+  FLAGS_glob_max_files = 5;
+
+  std::vector<std::string> results = {"/dummy/1", "/dummy/2", "/dummy/3"};
+  auto status = resolveFilePattern(fake_directory_ / "%%", results);
+  FLAGS_glob_max_files = orig_max;
+
+  EXPECT_TRUE(status.ok());
+  // Pre-existing entries should not count toward current glob's cap
+  EXPECT_EQ(results.size(), 8U);
+}
+
+TEST_F(FilesystemTests, test_glob_max_files_one_below_total) {
+  auto orig_max = FLAGS_glob_max_files;
+  FLAGS_glob_max_files = 19;
+
+  std::vector<std::string> results;
+  auto status = resolveFilePattern(fake_directory_ / "%%", results);
+  FLAGS_glob_max_files = orig_max;
+
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(results.size(), 19U);
+}
+
 TEST_F(FilesystemTests, test_wildcard_double_folders) {
   std::vector<std::string> results;
   resolveFilePattern(fake_directory_ / "%%", results, GLOB_FOLDERS);
@@ -521,15 +572,60 @@ TEST_F(FilesystemTests, test_safe_permissions) {
   EXPECT_TRUE(safePermissions(system_root_, path_1));
 
   // A file with a directory.mode & 0x1000 fails.
-  EXPECT_FALSE(safePermissions(tmp_path_, path_1));
+  std::string reason;
+  EXPECT_FALSE(safePermissions(tmp_path_, path_1, false, &reason));
+  EXPECT_EQ(reason,
+            "parent directory " + tmp_path_ + " is a temporary directory");
 
-  // A directory for a file will fail.
-  EXPECT_FALSE(safePermissions(system_root_, path_2));
+  // A directory for a file will fail. On Windows, the first check only
+  // accepts regular files, so a directory fails as inaccessible.
+  EXPECT_FALSE(safePermissions(system_root_, path_2, false, &reason));
+  if (isPlatform(PlatformType::TYPE_WINDOWS)) {
+    EXPECT_EQ(reason, "file does not exist or is not accessible");
+  } else {
+    EXPECT_EQ(reason, "path is a directory, not a file");
+  }
 
   // A root-owned file is appropriate
   if (!isPlatform(PlatformType::TYPE_WINDOWS)) {
     EXPECT_TRUE(safePermissions("/", "/dev/zero"));
   }
+}
+
+TEST_F(FilesystemTests, test_safe_permissions_failure_reasons) {
+  // The owner-exec and world-writable checks follow POSIX semantics.
+  if (isPlatform(PlatformType::TYPE_WINDOWS)) {
+    GTEST_SKIP() << "POSIX permission semantics";
+  }
+
+  fs::path test_file(fake_directory_ / "reasons_test.sh");
+  {
+    std::ofstream output(test_file.string());
+    output << "#!/bin/sh\n";
+  }
+
+  std::string reason;
+
+  // A nonexistent file fails access.
+  EXPECT_FALSE(safePermissions(
+      system_root_, fake_directory_ / "does_not_exist.sh", true, &reason));
+  EXPECT_EQ(reason, "file does not exist or is not accessible");
+
+  // A file without the owner exec bit fails the executable check.
+  ::chmod(test_file.string().c_str(), 0644);
+  EXPECT_FALSE(safePermissions(system_root_, test_file, true, &reason));
+  EXPECT_EQ(reason, "file is not executable by its owner");
+
+  // An executable but world-writable file fails the permissions check.
+  ::chmod(test_file.string().c_str(), 0777);
+  EXPECT_FALSE(safePermissions(system_root_, test_file, true, &reason));
+  EXPECT_EQ(reason, "file is writable by other users");
+
+  // Executable and not world-writable passes.
+  ::chmod(test_file.string().c_str(), 0755);
+  EXPECT_TRUE(safePermissions(system_root_, test_file, true, &reason));
+
+  fs::remove(test_file);
 }
 
 TEST_F(FilesystemTests, test_read_proc) {
@@ -915,5 +1011,176 @@ TEST_F(FilesystemTests, test_directory_listing_with_bad_symlinks) {
 
   deleteDirectoryContent(test_root_dir);
 }
+
+TEST_F(FilesystemTests, test_directory_listing_trailing_slash) {
+  // This test verifies that all directories (including nested) are returned
+  // without trailing directory separators when calling
+  // listDirectoriesInDirectory.
+  std::vector<std::string> found_directories;
+  ASSERT_TRUE(
+      listDirectoriesInDirectory(fake_directory_, found_directories, true));
+  ASSERT_FALSE(found_directories.empty());
+
+  // Verify no returned paths have a trailing separator
+  const char dir_separator = fs::path::preferred_separator;
+  for (const auto& dir_path : found_directories) {
+    EXPECT_FALSE(dir_path.empty());
+    EXPECT_FALSE(dir_path.back() == dir_separator || dir_path.back() == '/' ||
+                 dir_path.back() == '\\')
+        << "Directory path '" << dir_path << "' ends with a trailing separator";
+  }
+}
+
+TEST_F(FilesystemTests, test_archive_preserves_metadata) {
+  // This test verifies that the archive function preserves file metadata
+  // including permissions, modification times, and ownership information.
+
+  auto test_file_path = test_working_dir_ / "test_metadata_file.txt";
+  auto archive_path = test_working_dir_ / "test_archive.tar";
+  std::string test_content = "Test content for metadata preservation";
+  ASSERT_TRUE(writeTextFile(test_file_path, test_content).ok());
+
+  // Set specific timestamps for testing
+#ifdef WIN32
+  // Windows: Use _utime to set timestamps
+  struct __utimbuf64 times;
+  times.actime = 1600000000; // Access time: 2020-09-13
+  times.modtime = 1500000000; // Modification time: 2017-07-14
+  ASSERT_EQ(_wutime64(test_file_path.wstring().c_str(), &times), 0)
+      << "Failed to set file timestamps";
+#else
+  // POSIX: Use utimensat to set timestamps with nanosecond precision
+  struct timespec times[2];
+  times[0].tv_sec = 1600000000; // Access time: 2020-09-13
+  times[0].tv_nsec = 123456789;
+  times[1].tv_sec = 1500000000; // Modification time: 2017-07-14
+  times[1].tv_nsec = 987654321;
+  ASSERT_EQ(utimensat(AT_FDCWD, test_file_path.string().c_str(), times, 0), 0)
+      << "Failed to set file timestamps";
+#endif
+
+  // Get original file metadata and set permissions
+#ifdef WIN32
+  struct _stat64 original_stat;
+  ASSERT_EQ(_wstat64(test_file_path.wstring().c_str(), &original_stat), 0)
+      << "Failed to stat original file";
+#else
+  mode_t test_permissions = 0640;
+  ASSERT_EQ(chmod(test_file_path.string().c_str(), test_permissions), 0)
+      << "Failed to set file permissions";
+
+  struct stat original_stat;
+  ASSERT_EQ(stat(test_file_path.string().c_str(), &original_stat), 0)
+      << "Failed to stat original file";
+#endif
+
+  // Create archive with the test file
+  std::set<fs::path> files_to_archive = {test_file_path};
+  auto archive_status = archive(files_to_archive, archive_path);
+  ASSERT_TRUE(archive_status.ok())
+      << "Archive creation failed: " << archive_status.getMessage();
+  ASSERT_TRUE(fs::exists(archive_path)) << "Archive file was not created";
+  ASSERT_GT(fs::file_size(archive_path), 0U) << "Archive file is empty";
+
+  // Extract and verify metadata using libarchive manually (osquery has no
+  // unarchive function we can use)
+  struct archive* a = archive_read_new();
+  ASSERT_NE(a, nullptr) << "Failed to create archive reader";
+
+  archive_read_support_format_all(a);
+  int r = archive_read_open_filename(a, archive_path.string().c_str(), 10240);
+  ASSERT_EQ(r, ARCHIVE_OK) << "Failed to open archive for reading";
+
+  struct archive_entry* entry;
+  r = archive_read_next_header(a, &entry);
+  ASSERT_EQ(r, ARCHIVE_OK) << "Failed to read archive entry";
+
+  // Verify the entry path matches our test file
+  std::string entry_path = archive_entry_pathname(entry);
+  // Normalize paths for comparison: convert backslashes to forward slashes
+  // (tar format always uses forward slashes, but Windows paths use backslashes)
+  std::string normalized_test_path = test_file_path.string();
+  std::replace(
+      normalized_test_path.begin(), normalized_test_path.end(), '\\', '/');
+  EXPECT_EQ(entry_path, normalized_test_path)
+      << "Archive entry path does not match test file path";
+
+  // Verify file size is preserved
+  EXPECT_EQ(archive_entry_size(entry), test_content.size())
+      << "File size mismatch in archive";
+
+  // Verify permissions are preserved
+  mode_t archived_perm = archive_entry_perm(entry);
+#ifdef WIN32
+  mode_t expected_perm = original_stat.st_mode & 0777;
+  EXPECT_EQ(archived_perm, expected_perm) << "Permissions not preserved";
+#else
+  EXPECT_EQ(archived_perm, test_permissions)
+      << "Permissions not preserved. Expected: " << std::oct << test_permissions
+      << ", Got: " << std::oct << archived_perm;
+#endif
+
+  time_t archived_mtime = archive_entry_mtime(entry);
+  EXPECT_EQ(archived_mtime, original_stat.st_mtime)
+      << "Modification time not preserved";
+  time_t archived_atime = archive_entry_atime(entry);
+  EXPECT_EQ(archived_atime, original_stat.st_atime)
+      << "Access time not preserved";
+  time_t archived_ctime = archive_entry_ctime(entry);
+  EXPECT_EQ(archived_ctime, original_stat.st_ctime)
+      << "Change time not preserved";
+
+  EXPECT_EQ(archive_entry_filetype(entry), AE_IFREG)
+      << "File type not preserved as regular file";
+
+#ifndef WIN32
+  // Verify UID and GID are preserved on POSIX systems
+  EXPECT_EQ(archive_entry_uid(entry), original_stat.st_uid)
+      << "UID not preserved";
+  EXPECT_EQ(archive_entry_gid(entry), original_stat.st_gid)
+      << "GID not preserved";
+#endif
+
+  // Read and verify the actual file content
+  std::vector<char> buffer(test_content.size());
+  ssize_t bytes_read = archive_read_data(a, buffer.data(), buffer.size());
+  EXPECT_EQ(bytes_read, static_cast<ssize_t>(test_content.size()))
+      << "Failed to read expected number of bytes";
+
+  std::string archived_content(buffer.begin(), buffer.end());
+  EXPECT_EQ(archived_content, test_content)
+      << "Archived content does not match original content";
+
+  archive_read_free(a);
+}
+
+#ifndef WIN32
+TEST_F(FilesystemTests, test_osquery_home_directory_is_private) {
+  // The home directory holds the shell database and the shell's extensions
+  // socket, so no other local user may enter it. osqueryHomeDirectory() caches
+  // its answer in a function static, so this is the only test here that calls
+  // it, and HOME has to be pointed at a directory this test owns before the
+  // first call.
+  auto home = test_working_dir_ / "home";
+  ASSERT_TRUE(fs::create_directories(home));
+
+  auto saved_home = getEnvVar("HOME");
+  ASSERT_TRUE(setEnvVar("HOME", home.string()));
+  auto const restore_home = scope_guard::create([&saved_home]() {
+    if (saved_home.is_initialized()) {
+      setEnvVar("HOME", *saved_home);
+    } else {
+      unsetEnvVar("HOME");
+    }
+  });
+
+  auto osquery_home = osqueryHomeDirectory();
+  ASSERT_EQ(osquery_home, (home / ".osquery").string());
+
+  struct stat sb;
+  ASSERT_EQ(0, ::stat(osquery_home.c_str(), &sb));
+  EXPECT_EQ(static_cast<mode_t>(S_IRWXU), sb.st_mode & 0777);
+}
+#endif
 
 } // namespace osquery

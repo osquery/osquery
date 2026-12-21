@@ -11,6 +11,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -117,6 +118,15 @@ class TestConfigPlugin : public ConfigPlugin {
       return Status(1);
     }
 
+    if (unchanged_) {
+      return Status(2, "Config unchanged");
+    }
+
+    if (bad_) {
+      config["data"] = "[]";
+      return Status::success();
+    }
+
     std::string content;
     auto s = readFile(getTestConfigDirectory() / "test_noninline_packs.conf",
                       content);
@@ -132,10 +142,18 @@ class TestConfigPlugin : public ConfigPlugin {
     return Status::success();
   }
 
+  Status configApplied() override {
+    config_applied_count_++;
+    return Status::success();
+  }
+
  public:
   std::atomic<size_t> gen_config_count_{0};
   std::atomic<size_t> gen_pack_count_{0};
+  std::atomic<size_t> config_applied_count_{0};
   std::atomic<bool> fail_{false};
+  std::atomic<bool> unchanged_{false};
+  std::atomic<bool> bad_{false};
 };
 
 class TestDataConfigParserPlugin : public ConfigParserPlugin {
@@ -300,7 +318,7 @@ TEST_F(ConfigTests, test_config_depth) {
 TEST_F(ConfigTests, test_config_too_big) {
   std::string big_config = "{ \"data\" : [ 1";
 
-  for (int i = 0; i < 1 * 1024 * 1024; ++i) {
+  for (int i = 0; i < 4 * 1024 * 1024; ++i) {
     big_config += ",1";
   }
 
@@ -483,6 +501,63 @@ TEST_F(ConfigTests, test_content_update) {
   EXPECT_EQ(count, 0U);
 }
 
+TEST_F(ConfigTests, test_refresh_unchanged_config) {
+  get().reset();
+  auto& rf = RegistryFactory::get();
+  auto plugin = std::make_shared<TestConfigPlugin>();
+  rf.registry("config")->add("test_unchanged", plugin);
+  EXPECT_TRUE(rf.setActive("config", "test_unchanged").ok());
+
+  // A refresh that delivers a config applies it and notifies the plugin.
+  auto status = get().refresh();
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(plugin->gen_config_count_, 1U);
+  EXPECT_EQ(plugin->config_applied_count_, 1U);
+
+  size_t pack_count = 0;
+  get().packs(([&pack_count](const Pack& pack) { pack_count++; }));
+  EXPECT_GT(pack_count, 0U);
+
+  // A refresh reporting an unchanged config succeeds without an update:
+  // the installed packs remain and no applied notification is sent.
+  plugin->unchanged_ = true;
+  status = get().refresh();
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(plugin->gen_config_count_, 2U);
+  EXPECT_EQ(plugin->config_applied_count_, 1U);
+
+  size_t unchanged_pack_count = 0;
+  get().packs(
+      ([&unchanged_pack_count](const Pack& pack) { unchanged_pack_count++; }));
+  EXPECT_EQ(unchanged_pack_count, pack_count);
+
+  rf.registry("config")->remove("test_unchanged");
+  get().reset();
+}
+
+TEST_F(ConfigTests, test_config_applied_notification) {
+  get().reset();
+  auto& rf = RegistryFactory::get();
+  auto plugin = std::make_shared<TestConfigPlugin>();
+  rf.registry("config")->add("test_applied", plugin);
+  EXPECT_TRUE(rf.setActive("config", "test_applied").ok());
+
+  // A config that fails to apply is not reported as applied.
+  plugin->bad_ = true;
+  auto status = get().refresh();
+  EXPECT_FALSE(status.ok());
+  EXPECT_EQ(plugin->config_applied_count_, 0U);
+
+  // A config that applies is.
+  plugin->bad_ = false;
+  status = get().refresh();
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(plugin->config_applied_count_, 1U);
+
+  rf.registry("config")->remove("test_applied");
+  get().reset();
+}
+
 TEST_F(ConfigTests, test_get_scheduled_queries) {
   std::vector<std::string> query_names;
   get().addPack("unrestricted_pack", "", getUnrestrictedPack().doc());
@@ -559,6 +634,61 @@ TEST_F(ConfigTests, test_nondenylist_query) {
   EXPECT_FALSE(query->second);
 }
 
+TEST_F(ConfigTests, test_queryname_validation) {
+  std::string packConfig = R"({
+    "version": "1.5.0",
+    "queries": {
+      "timeepoch": {
+        "query": "SELECT * FROM time",
+        "interval": 5
+      },
+      "query.info": {
+        "query": "select * from osquery_info",
+        "interval": 5
+      },
+      "valid_name": {
+        "query": "select * from etc_hosts",
+        "interval": 5
+      }
+    }
+  })";
+
+  std::string scheduleConfig = R"({
+    "queries": {
+      "valid_counter_query": {
+      "query": "SELECT * FROM time",
+      "interval": 5
+      },
+      "invalid_query_counter": {
+        "query": "select * from osquery_info",
+        "interval": 5
+      }
+    }
+  })";
+
+  JSON packDoc = JSON::newObject();
+  Status status = packDoc.fromString(packConfig);
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+
+  JSON scheduleDoc = JSON::newObject();
+  status = scheduleDoc.fromString(scheduleConfig);
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+
+  std::vector<std::string> scheduled_queries;
+  const std::vector<std::string> valid_names = {
+      "pack_query_validation_pack_valid_name", "valid_counter_query"};
+  get().reset();
+  get().addPack("query_validation_pack", "", packDoc.doc());
+  get().addPack("main", "", scheduleDoc.doc());
+
+  get().scheduledQueries(
+      ([&scheduled_queries](std::string name, const ScheduledQuery& query) {
+        scheduled_queries.push_back(std::move(name));
+      }));
+
+  EXPECT_EQ(scheduled_queries, valid_names);
+}
+
 class TestConfigParserPlugin : public ConfigParserPlugin {
  public:
   std::vector<std::string> keys() const override {
@@ -574,13 +704,13 @@ class TestConfigParserPlugin : public ConfigParserPlugin {
     for (const auto& key : config) {
       auto obj = data_.getObject();
       data_.copyFrom(key.second.doc(), obj);
-      data_.add(key.first, obj, data_.doc());
+      data_.addCopy(key.first, obj, data_.doc());
     }
 
     // Set parser-rendered additional data.
     auto obj2 = data_.getObject();
     data_.addRef("key2", "value2", obj2);
-    data_.add("dictionary3", obj2, data_.doc());
+    data_.addCopy("dictionary3", obj2, data_.doc());
     return Status::success();
   }
 
@@ -701,6 +831,56 @@ TEST_F(ConfigTests, test_pack_file_paths) {
   get().update({{"data", "{}"}});
   get().files(fileCounter);
   EXPECT_EQ(count, 0U);
+}
+
+// removePack(name) removes a pack from any source, so it must remove the
+// pack's files from the pack's own source, not from an empty source.
+TEST_F(ConfigTests, test_pack_file_paths_removed_with_source) {
+  size_t count = 0;
+  auto fileCounter = [&count](const std::string& c,
+                              const std::vector<std::string>& files) {
+    count += files.size();
+  };
+
+  get().addPack("unrestricted_pack", "source", getUnrestrictedPack().doc());
+  get().files(fileCounter);
+  EXPECT_EQ(count, 2U);
+
+  count = 0;
+  get().removePack("unrestricted_pack");
+  get().files(fileCounter);
+  EXPECT_EQ(count, 0U);
+}
+
+// With two packs configuring file paths, removing one must remove only that
+// pack's paths and leave the other pack's paths in place.
+TEST_F(ConfigTests, test_pack_file_paths_remove_one_of_two) {
+  std::set<std::string> paths;
+  auto pathCollector = [&paths](const std::string& c,
+                                const std::vector<std::string>& files) {
+    paths.insert(files.begin(), files.end());
+  };
+
+  auto makePack = [](const std::string& path) {
+    auto doc = JSON::newObject();
+    doc.fromString("{\"file_paths\": {\"category\": [\"" + path + "\"]}}");
+    return doc;
+  };
+
+  get().addPack("pack_a", "source_a", makePack("/pack_a").doc());
+  get().addPack("pack_b", "source_b", makePack("/pack_b").doc());
+  get().files(pathCollector);
+  EXPECT_EQ(paths, (std::set<std::string>{"/pack_a", "/pack_b"}));
+
+  paths.clear();
+  get().removePack("pack_a");
+  get().files(pathCollector);
+  EXPECT_EQ(paths, std::set<std::string>{"/pack_b"});
+
+  paths.clear();
+  get().removePack("pack_b");
+  get().files(pathCollector);
+  EXPECT_TRUE(paths.empty());
 }
 
 void waitForConfig(std::shared_ptr<TestConfigPlugin>& plugin, size_t count) {

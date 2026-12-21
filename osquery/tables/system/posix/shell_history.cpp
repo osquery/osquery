@@ -27,7 +27,30 @@ const std::vector<std::string> kShellHistoryFiles = {
     ".zhistory",
     ".history",
     ".sh_history",
+    ".ash_history",
 };
+
+namespace {
+
+void unmetafyZshCommand(std::string& command) {
+  // Mirror unmetafy() in zsh's Src/utils.c: 0x83 escapes the next byte by
+  // XORing it with 32. A trailing 0x83 remains unchanged.
+  std::size_t write_index = 0;
+
+  for (std::size_t read_index = 0; read_index < command.size(); ++read_index) {
+    auto byte = static_cast<unsigned char>(command[read_index]);
+    if (byte == 0x83 && read_index + 1 < command.size()) {
+      byte = static_cast<unsigned char>(
+          static_cast<unsigned char>(command[++read_index]) ^ 0x20);
+    }
+
+    command[write_index++] = static_cast<char>(byte);
+  }
+
+  command.resize(write_index);
+}
+
+} // namespace
 
 struct HistoryState {
   std::string content;
@@ -41,9 +64,15 @@ void genShellHistoryFromFile(
     const boost::filesystem::path& history_file,
     std::function<void(DynamicTableRowHolder& row)> predicate) {
   struct HistoryState history_state;
+  const auto filename = history_file.filename().string();
+  const bool is_zsh_history =
+      filename == ".zsh_history" || filename == ".zhistory";
 
-  auto parseLine = [&history_state, &uid, &history_file, &predicate](
-                       std::string& line) {
+  auto parseLine = [&history_state,
+                    &uid,
+                    &history_file,
+                    &predicate,
+                    is_zsh_history](std::string& line) {
     std::smatch bash_timestamp_matches;
     std::smatch zsh_timestamp_matches;
 
@@ -71,6 +100,10 @@ void genShellHistoryFromFile(
       r["command"] = std::move(line);
     }
 
+    if (is_zsh_history) {
+      unmetafyZshCommand(r["command"]);
+    }
+
     r["uid"] = uid;
     r["history_file"] = history_file.string();
     predicate(r);
@@ -91,10 +124,8 @@ void genShellHistoryFromFile(
       newline = history_state.content.find('\n', last_newline);
     }
 
-    if (last_newline != history_state.content.size() - 1) {
-      // We need to buffer the end of the string.
-      history_state.content = history_state.content.substr(last_newline);
-    }
+    // We need to buffer the end of the string.
+    history_state.content.erase(0, last_newline);
   };
 
   if (!readFile(history_file, parseChunk)) {

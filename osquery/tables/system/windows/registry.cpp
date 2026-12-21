@@ -51,7 +51,14 @@ using reg_handle_t = std::unique_ptr<HKEY__, decltype(closeRegHandle)>;
 const std::set<int> kRegistryStringTypes = {
     REG_SZ, REG_MULTI_SZ, REG_EXPAND_SZ};
 
-const std::map<std::string, HKEY> kRegistryHives = {
+/// Compare hive names the way Windows resolves them, case-insensitively.
+struct CaseInsensitiveLess {
+  bool operator()(const std::string& lhs, const std::string& rhs) const {
+    return boost::ilexicographical_compare(lhs, rhs);
+  }
+};
+
+const std::map<std::string, HKEY, CaseInsensitiveLess> kRegistryHives = {
     {"HKEY_CLASSES_ROOT", HKEY_CLASSES_ROOT},
     {"HKEY_CURRENT_CONFIG", HKEY_CURRENT_CONFIG},
     {"HKEY_CURRENT_USER", HKEY_CURRENT_USER},
@@ -172,7 +179,7 @@ Status getClassExecutables(const std::string& clsId,
 }
 
 Status getUsernameFromKey(const std::string& key, std::string& rUsername) {
-  if (!boost::starts_with(key, "HKEY_USERS")) {
+  if (!boost::istarts_with(key, "HKEY_USERS")) {
     return Status(1, "Can not extract username from non-HKEY_USERS key");
   }
 
@@ -237,8 +244,12 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
 
   reg_handle_t hRegistryHandle(hkey, closeRegHandle);
 
-  const DWORD maxKeyLength = 255;
-  const DWORD maxValueName = 16383;
+  // A subkey name holds up to 255 characters and a value name up to 16383.
+  // RegEnumKeyExW and RegEnumValueW count the terminating null in the buffer
+  // size they are given, so a name of either maximum length needs one
+  // character more than the limit itself.
+  const DWORD maxKeyLength = 255 + 1;
+  const DWORD maxValueName = 16383 + 1;
   DWORD cSubKeys;
   DWORD cValues;
   DWORD cchMaxValueName;
@@ -362,8 +373,11 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
       /// REG_LINK is a Unicode string, which in Windows is wchar_t
       std::string regLinkStr;
       if (lpType == REG_LINK) {
-        regLinkStr =
-            wstringToString(reinterpret_cast<wchar_t*>(bpDataBuff.get()));
+        // RegGetValueW does not null terminate REG_LINK data
+        regLinkStr = wstringToString(
+            std::wstring(reinterpret_cast<wchar_t*>(bpDataBuff.get()),
+                         lpData / sizeof(wchar_t))
+                .c_str());
       }
 
       std::vector<char> regBinary;
@@ -383,10 +397,15 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
         r["data"] = data;
         break;
       case REG_DWORD:
-        r["data"] = std::to_string(*((int*)bpDataBuff.get()));
+        if (lpData >= sizeof(DWORD)) {
+          r["data"] = std::to_string(*((int*)bpDataBuff.get()));
+        }
         break;
       case REG_DWORD_BIG_ENDIAN:
-        r["data"] = std::to_string(_byteswap_ulong(*((int*)bpDataBuff.get())));
+        if (lpData >= sizeof(DWORD)) {
+          r["data"] =
+              std::to_string(_byteswap_ulong(*((int*)bpDataBuff.get())));
+        }
         break;
       case REG_EXPAND_SZ:
         r["data"] =
@@ -407,7 +426,9 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
         r["data"] = "(zero-length binary value)";
         break;
       case REG_QWORD:
-        r["data"] = std::to_string(*((unsigned long long*)bpDataBuff.get()));
+        if (lpData >= sizeof(ULONGLONG)) {
+          r["data"] = std::to_string(*((unsigned long long*)bpDataBuff.get()));
+        }
         break;
       case REG_SZ:
         r["data"] =
@@ -535,8 +556,8 @@ static inline void maybeWarnLocalUsers(const std::set<std::string>& rKeys) {
   std::string hive, _;
   for (const auto& key : rKeys) {
     explodeRegistryPath(key, hive, _);
-    if (hive == "HKEY_CURRENT_USER" ||
-        hive == "HKEY_CURRENT_USER_LOCAL_SETTINGS") {
+    if (boost::iequals(hive, "HKEY_CURRENT_USER") ||
+        boost::iequals(hive, "HKEY_CURRENT_USER_LOCAL_SETTINGS")) {
       LOG(WARNING) << "CURRENT_USER hives are not queryable by osqueryd; "
                       "query HKEY_USERS with the desired users SID instead";
       break;

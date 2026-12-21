@@ -9,7 +9,12 @@
 
 #pragma once
 
+// Only macOS has a sysctl() interface. glibc removed <sys/sysctl.h> and
+// sysctl() in 2.32, and Linux removed the syscall in 5.5; Linux controls are
+// read from /proc/sys instead.
+#ifdef __APPLE__
 #include <sys/sysctl.h>
+#endif
 
 #include <osquery/core/tables.h>
 
@@ -19,7 +24,9 @@ namespace tables {
 #define CTL_MAX_VALUE 128
 
 #ifndef CTL_DEBUG_MAXID
-#define CTL_DEBUG_MAXID (CTL_MAXNAME * 2)
+// The most components an oid constraint may have. macOS defines this; Linux
+// keeps the value it had from glibc's CTL_MAXNAME (10).
+#define CTL_DEBUG_MAXID 20
 #endif
 
 std::string stringFromMIB(const int* oid, size_t oid_size);
