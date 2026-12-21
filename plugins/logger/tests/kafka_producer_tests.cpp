@@ -442,9 +442,12 @@ TEST_F(KafkaProducerPluginTest, logStatus_no_topic_is_noop) {
   EXPECT_TRUE(mkpp.publishedMsgs_.empty());
 }
 
-/// Counts the ERROR lines Glog writes about a failing Kafka status topic.
+/// Counts the ERROR lines Glog writes that hold a given substring.
 class StatusPublishErrorCounter : public google::LogSink {
  public:
+  explicit StatusPublishErrorCounter(const std::string& needle)
+      : needle_(needle) {}
+
   void send(google::LogSeverity severity,
             const char* full_filename,
             const char* base_filename,
@@ -453,13 +456,15 @@ class StatusPublishErrorCounter : public google::LogSink {
             const char* message,
             size_t message_len) override {
     if (severity == google::GLOG_ERROR &&
-        std::string(message, message_len).find("status messages to Kafka") !=
-            std::string::npos) {
+        std::string(message, message_len).find(needle_) != std::string::npos) {
       ++count;
     }
   }
 
   std::atomic<int> count{0};
+
+ private:
+  std::string needle_;
 };
 
 TEST_F(KafkaProducerPluginTest, logStatus_logs_a_failing_topic_once) {
@@ -472,7 +477,7 @@ TEST_F(KafkaProducerPluginTest, logStatus_logs_a_failing_topic_once) {
     line.message = "status";
   }
 
-  StatusPublishErrorCounter counter;
+  StatusPublishErrorCounter counter("status messages to Kafka");
   google::AddLogSink(&counter);
 
   // Every batch fails while Kafka is unreachable, but only the first failure
@@ -492,6 +497,48 @@ TEST_F(KafkaProducerPluginTest, logStatus_logs_a_failing_topic_once) {
   google::RemoveLogSink(&counter);
   EXPECT_EQ(during_outage, 1);
   EXPECT_EQ(counter.count.load(), 2);
+}
+
+TEST_F(KafkaProducerPluginTest, status_delivery_failures_log_once) {
+  MockKafkaProducerPlugin mkpp;
+  auto* status_topic = reinterpret_cast<rd_kafka_topic_t*>(0x692880);
+  auto* query_topic = reinterpret_cast<rd_kafka_topic_t*>(0x692900);
+  mkpp.setStatusTopic(status_topic);
+
+  rd_kafka_message_t message{};
+  message.rkt = status_topic;
+  message.err = RD_KAFKA_RESP_ERR__FAIL;
+
+  StatusPublishErrorCounter counter("status message delivery failed");
+  google::AddLogSink(&counter);
+
+  // Every status message delivery fails while Kafka is unreachable, but the
+  // outage is logged once, like a publish outage: each logged error is
+  // itself a status line for this topic, and its delivery fails in turn.
+  for (int i = 0; i < 3; ++i) {
+    onMsgDelivery(nullptr, &message, &mkpp);
+  }
+  auto const during_outage = counter.count.load();
+
+  // A delivered message re-arms the message for the next outage.
+  message.err = RD_KAFKA_RESP_ERR_NO_ERROR;
+  onMsgDelivery(nullptr, &message, &mkpp);
+  message.err = RD_KAFKA_RESP_ERR__FAIL;
+  onMsgDelivery(nullptr, &message, &mkpp);
+
+  google::RemoveLogSink(&counter);
+  EXPECT_EQ(during_outage, 1);
+  EXPECT_EQ(counter.count.load(), 2);
+
+  // Query-result deliveries keep logging each failure, as before.
+  StatusPublishErrorCounter query_counter("Kafka message delivery failed");
+  google::AddLogSink(&query_counter);
+  message.rkt = query_topic;
+  for (int i = 0; i < 2; ++i) {
+    onMsgDelivery(nullptr, &message, &mkpp);
+  }
+  google::RemoveLogSink(&query_counter);
+  EXPECT_EQ(query_counter.count.load(), 2);
 }
 
 TEST_F(KafkaProducerPluginTest, flush_on_stop) {

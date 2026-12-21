@@ -150,9 +150,24 @@ inline std::string getMsgName(const std::string& payload) {
 void onMsgDelivery(rd_kafka_t* rk,
                    const rd_kafka_message_t* rkmessage,
                    void* opaque) {
+  auto* plugin = static_cast<KafkaProducerPlugin*>(opaque);
+  if (plugin != nullptr && rkmessage->rkt == plugin->statusTopic()) {
+    plugin->noteStatusDelivery(rkmessage->err == RD_KAFKA_RESP_ERR_NO_ERROR);
+    return;
+  }
+
   if (rkmessage->err != RD_KAFKA_RESP_ERR_NO_ERROR) {
     LOG(ERROR) << "Kafka message delivery failed: "
                << rd_kafka_err2str(rkmessage->err);
+  }
+}
+
+void KafkaProducerPlugin::noteStatusDelivery(bool success) {
+  if (success) {
+    statusDeliveryFailing_ = false;
+  } else if (!statusDeliveryFailing_.exchange(true)) {
+    LOG(ERROR) << "Kafka status message delivery failed; further failures "
+                  "are not logged until a delivery succeeds";
   }
 }
 
@@ -221,6 +236,7 @@ void KafkaProducerPlugin::init(const std::string& name,
 
   // Register send callback.
   rd_kafka_conf_set_dr_msg_cb(conf, onMsgDelivery);
+  rd_kafka_conf_set_opaque(conf, this);
 
   // Create producer handle.
   char errstr[512] = {0};

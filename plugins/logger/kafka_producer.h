@@ -29,6 +29,21 @@ std::string getMsgName(const std::string& payload);
 
 class KafkaProducerPlugin : public LoggerPlugin, public InternalRunnable {
  public:
+  /**
+   * @brief Records the delivery outcome of a status-topic message.
+   *
+   * A failed status delivery is logged once, and again only after a
+   * delivery succeeds: every Glog line written here becomes another status
+   * line for this logger, so logging each failed delivery would feed
+   * itself while Kafka is unreachable.
+   */
+  void noteStatusDelivery(bool success);
+
+  /// The status topic, for the delivery callback. nullptr if not configured.
+  rd_kafka_topic_t* statusTopic() const {
+    return statusTopic_;
+  }
+
   /*
    * @brief Logs string s as payload to configured Kafka brokers.
    *
@@ -121,6 +136,10 @@ class KafkaProducerPlugin : public LoggerPlugin, public InternalRunnable {
   /// is logged once rather than once per status line.
   std::atomic<bool> statusPublishFailing_{false};
 
+  /// Whether the last status delivery failed, so that a Kafka outage is
+  /// logged once rather than once per failed status message.
+  std::atomic<bool> statusDeliveryFailing_{false};
+
  private:
   /// Configures Kafka topics accordingly.
   bool configureTopics();
@@ -145,4 +164,9 @@ class KafkaProducerPlugin : public LoggerPlugin, public InternalRunnable {
   /// Flag to ensure shutdown method is called only once
   static std::once_flag shutdownFlag_;
 };
+/// Delivery callback registered with librdkafka; `opaque` is the plugin.
+void onMsgDelivery(rd_kafka_t* rk,
+                   const rd_kafka_message_t* rkmessage,
+                   void* opaque);
+
 } // namespace osquery
