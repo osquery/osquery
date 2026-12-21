@@ -11,6 +11,7 @@ import argparse
 import base64
 from datetime import datetime
 import gzip
+import hashlib
 import json
 import os
 import random
@@ -22,6 +23,7 @@ import threading
 
 # Create a simple TLS/HTTP server.
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import TCPServer
 from urllib.parse import parse_qs
 
 # Script run directory, used for default values
@@ -124,8 +126,44 @@ FAILED_ENROLL_RESPONSE = {"node_invalid": True}
 ENROLL_RESPONSE = {"node_key": "this_is_a_node_secret"}
 
 RECEIVED_REQUESTS = []
+
+# GET and POST endpoints that answer with a 307 redirect, used to test the client's
+# redirect policy. Each maps to the redirect Location, where "{port}" is the
+# server's own port.
+REDIRECT_TARGETS = {
+    "/redirect_same_origin": "https://localhost:{port}/redirect_target",
+    "/redirect_cross_origin": "https://127.0.0.1:{port}/redirect_target",
+    "/redirect_to_http": "http://localhost:{port}/redirect_target",
+    "/redirect_to_ftp": "ftp://localhost:{port}/redirect_target",
+    "/redirect_bad_port": "https://localhost:999999999999999999999999/redirect_target",
+}
+
 FILE_CARVE_DIR = "/tmp/"
 FILE_CARVE_MAP = {}
+
+# Conditional-request (etag) test state for the config endpoint.
+# CONFIG_ETAG_MODE selects the simulated server behavior:
+#   "on"        - assign an etag and honor conditional requests (default)
+#   "off"       - a legacy server: ignore the request etag entirely
+#   "always_ok" - a misbehaving server: always claim the config is unchanged
+CONFIG_ETAG_EVENTS = []
+CONFIG_PAYLOAD_OVERRIDE = None
+CONFIG_ETAG_MODE = "on"
+
+
+def _compute_etag(body_bytes):
+    """Generate an opaque server-assigned validator for a config body."""
+    digest = hashlib.sha256(body_bytes).hexdigest()
+    return "test-server-" + digest
+
+
+def _record_config_event(request_etag, etag, not_modified, body_size):
+    CONFIG_ETAG_EVENTS.append({
+        "request_etag": request_etag,
+        "etag": etag,
+        "not_modified": not_modified,
+        "body_size": body_size,
+    })
 
 
 def debug(response):
@@ -167,9 +205,15 @@ class RealSimpleHandler(BaseHTTPRequestHandler):
         debug("RealSimpleHandler::get %s" % self.path)
         if not self._check_gzip_required():
             return
+        if self.path in REDIRECT_TARGETS:
+            self.redirect()
+            return
         self._set_headers()
         if self.path == "/config":
             self.config(request, node=True)
+        elif self.path == "/test_connection_id":
+            self.close_connection = False
+            self._reply({"client_port": self.client_address[1]})
         else:
             self._reply(TEST_GET_RESPONSE)
 
@@ -181,9 +225,13 @@ class RealSimpleHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        global CONFIG_PAYLOAD_OVERRIDE, CONFIG_ETAG_MODE
         reset_timeout()
         debug("RealSimpleHandler::post %s" % self.path)
         if not self._check_gzip_required():
+            return
+        if self.path in REDIRECT_TARGETS:
+            self.redirect()
             return
         self._set_headers()
         content_len = int(self.headers.get("content-length", 0))
@@ -212,6 +260,27 @@ class RealSimpleHandler(BaseHTTPRequestHandler):
             self.start_carve(request)
         elif self.path == "/carve_block":
             self.continue_carve(request)
+        elif self.path == "/set_config_payload":
+            CONFIG_PAYLOAD_OVERRIDE = request.get("payload")
+            self._reply({})
+        elif self.path == "/set_config_etag_mode":
+            CONFIG_ETAG_MODE = request.get("mode", "on")
+            self._reply({})
+        elif self.path == "/read_etag_events":
+            self._reply(CONFIG_ETAG_EVENTS)
+        elif self.path == "/reset_config_test_state":
+            CONFIG_PAYLOAD_OVERRIDE = None
+            CONFIG_ETAG_MODE = "on"
+            CONFIG_ETAG_EVENTS.clear()
+            # Restore the periodic node-key invalidation to its defaults.
+            # Suppressing invalidation (for tests that assert exact
+            # request sequences) is an explicit opt-in, so a reset never
+            # leaves a shared server with re-enrollment silently disabled.
+            ENROLL_RESET["count"] = 1
+            ENROLL_RESET["max"] = 3
+            if request.get("enroll_invalidation") == "off":
+                ENROLL_RESET["max"] = 0
+            self._reply({})
         else:
             self._reply(TEST_POST_RESPONSE)
 
@@ -256,14 +325,42 @@ class RealSimpleHandler(BaseHTTPRequestHandler):
         # This endpoint will also invalidate the node secret key (node_key)
         # after several attempts to test re-enrollment.
         ENROLL_RESET["count"] += 1
-        if ENROLL_RESET["count"] % ENROLL_RESET["max"] == 0:
+        if ENROLL_RESET["max"] and ENROLL_RESET["count"] % ENROLL_RESET["max"] == 0:
             ENROLL_RESET["first"] = 0
             self._reply(FAILED_ENROLL_RESPONSE)
             return
+
         if node:
-            self._reply(EXAMPLE_NODE_CONFIG)
+            payload = EXAMPLE_NODE_CONFIG
+        elif CONFIG_PAYLOAD_OVERRIDE is not None:
+            payload = CONFIG_PAYLOAD_OVERRIDE
+        else:
+            payload = EXAMPLE_CONFIG
+
+        # Conditional requests: an agent opts in by sending an "etag" field
+        # in the request body. The server answers
+        # with the full config plus an "etag" key, or with the reserved
+        # body {"etag": "ok"} when the agent's etag is current. An agent
+        # that sends no etag receives the config alone, as always.
+        request_etag = request.get("etag")
+        if request_etag is None or CONFIG_ETAG_MODE == "off":
+            _record_config_event(
+                request_etag, None, False,
+                len(json.dumps(payload).encode()))
+            self._reply(payload)
             return
-        self._reply(EXAMPLE_CONFIG)
+
+        etag = _compute_etag(json.dumps(payload).encode())
+        if CONFIG_ETAG_MODE == "always_ok" or request_etag == etag:
+            response = {"etag": "ok"}
+            not_modified = True
+        else:
+            response = dict(payload)
+            response["etag"] = etag
+            not_modified = False
+        _record_config_event(request_etag, etag, not_modified,
+                             len(json.dumps(response).encode()))
+        self._reply(response)
 
     def distributed_read(self, request):
         """A basic distributed read endpoint"""
@@ -278,6 +375,23 @@ class RealSimpleHandler(BaseHTTPRequestHandler):
 
     def log(self, request):
         self._reply({})
+
+    def redirect(self):
+        """Record the request, then answer with a 307 redirect"""
+        content_len = int(self.headers.get("content-length", 0))
+        body = self.rfile.read(content_len)
+        request = json.loads(body) if body else {}
+        self._push_request(self.path.lstrip("/"), request)
+
+        location = REDIRECT_TARGETS[self.path].format(
+            port=self.server.server_address[1]
+        )
+        debug("Redirecting to: %s" % location)
+        self.protocol_version = self.request_version
+        self.send_response(307)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", 0)
+        self.end_headers()
 
     def test_read_requests(self):
         # call made by unit tests to retrieve the entire history of requests
@@ -320,6 +434,7 @@ class RealSimpleHandler(BaseHTTPRequestHandler):
             request["block_id"]
             in FILE_CARVE_MAP[request["session_id"]]["blocks_received"]
         ):
+            self._reply({})
             return
 
         # Store block data to be reassembled later
@@ -332,6 +447,7 @@ class RealSimpleHandler(BaseHTTPRequestHandler):
             len(FILE_CARVE_MAP[request["session_id"]]["blocks_received"])
             < FILE_CARVE_MAP[request["session_id"]]["block_count"]
         ):
+            self._reply({})
             return
 
         # If not, let's reassemble everything
@@ -360,6 +476,7 @@ class RealSimpleHandler(BaseHTTPRequestHandler):
         f.close()
         debug("File successfully carved to: %s" % out_file_name)
         FILE_CARVE_MAP[request["session_id"]] = {}
+        self._reply({})
 
     def _push_request(self, command, request):
         # Archive the http command and the request body so that unit tests
@@ -405,6 +522,14 @@ def reset_timeout():
     TIMEOUT_TIMER.start()
 
 
+class LocalHTTPServer(HTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind performs reverse DNS, which can stall on macOS.
+        TCPServer.server_bind(self)
+        self.server_name = "localhost"
+        self.server_port = self.server_address[1]
+
+
 def run_http_server(bind_port=80, **kwargs):
     global HTTP_SERVER_ENROLL_SECRET
     global ARGS
@@ -417,9 +542,7 @@ def run_http_server(bind_port=80, **kwargs):
             print("Cannot read --enroll_secret: %s" % str(e))
             exit(1)
 
-    reset_timeout()
-
-    httpd = HTTPServer(("localhost", bind_port), RealSimpleHandler)
+    httpd = LocalHTTPServer(("127.0.0.1", bind_port), RealSimpleHandler)
     if ARGS["tls"]:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(certfile=ARGS["cert"], keyfile=ARGS["key"])
@@ -430,9 +553,17 @@ def run_http_server(bind_port=80, **kwargs):
             context.verify_mode = ssl.CERT_REQUIRED
 
         context.verify_flags = ssl.VERIFY_X509_STRICT
-        debug("Starting TLS/HTTPS server on TCP port: %d" % bind_port)
+        debug("Starting TLS/HTTPS server on TCP port: %d" % httpd.server_port)
     else:
-        debug("Starting HTTP server on TCP port: %d" % bind_port)
+        debug("Starting HTTP server on TCP port: %d" % httpd.server_port)
+
+    if kwargs.get("port_file"):
+        port_file = kwargs["port_file"]
+        with open(port_file + ".tmp", "w") as fh:
+            fh.write(str(httpd.server_port))
+        os.replace(port_file + ".tmp", port_file)
+
+    reset_timeout()
 
     try:
         httpd.serve_forever()
@@ -517,6 +648,11 @@ if __name__ == "__main__":
         default=HTTP_SERVER_REQUIRE_GZIP,
         help="Require clients to send 'Accept-Encoding: gzip' header. "
         "Reject requests without it with 400 Bad Request.",
+    )
+
+    parser.add_argument(
+        "--port-file",
+        help="Atomically publish the bound port after server initialization.",
     )
 
     parser.add_argument(

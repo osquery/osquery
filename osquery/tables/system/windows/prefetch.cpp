@@ -21,6 +21,8 @@
 #include <boost/filesystem.hpp>
 #include <boost/format.hpp>
 
+#include <algorithm>
+
 #define PREFETCH_SIGNATURE_COMPRESSED '\x04MAM' // MAM\0x4
 #define PREFETCH_SIGNATURE 'ACCS' // SCCA
 
@@ -51,6 +53,7 @@ struct PrefetchFileInfo {
   LONGLONG last_run_time;
   std::string run_times;
   size_t run_count;
+  std::string executable_path;
 };
 
 struct PrefetchVolumeInfo {
@@ -107,6 +110,9 @@ typedef struct _PREFETCH_FILE_INFORMATION {
       FILETIME OtherRunTimes[7];
       DWORD Reserved2[2];
       DWORD RunCount;
+      DWORD Reserved3[2];
+      DWORD HashStringOffset;
+      DWORD HashStringSize;
     } v30v2, v31; // v31 does not seem to have substantial differences.
   } ext;
 } PREFETCH_FILE_INFORMATION, *PPREFETCH_FILE_INFORMATION;
@@ -130,6 +136,22 @@ typedef struct _DIRECTORY_STRING {
 #pragma pack(pop)
 
 } // namespace
+
+std::string parseExecutablePath(const std::vector<UCHAR>& data,
+                                DWORD hash_string_offset,
+                                DWORD hash_string_size) {
+  if (hash_string_offset == 0 || hash_string_offset > data.size() ||
+      hash_string_size > data.size() - hash_string_offset) {
+    return {};
+  }
+  auto path_wstr = (PWCHAR)(&data[0] + hash_string_offset);
+  auto max_wchars = hash_string_size / sizeof(WCHAR);
+  auto path_len = wcsnlen_s(path_wstr, max_wchars);
+  if (path_len == 0 || path_len >= max_wchars) {
+    return {};
+  }
+  return wstringToString(path_wstr);
+}
 
 PrefetchHeader parseHeader(const PREFETCH_FILE_HEADER* header) {
   PrefetchHeader result;
@@ -165,12 +187,15 @@ PrefetchFileInfo parseFileInfo(
       }
     }
     result.run_times = osquery::join(run_times, ",");
-
+    result.executable_path =
+        parseExecutablePath(data,
+                            prefetch_file_info->ext.v30v2.HashStringOffset,
+                            prefetch_file_info->ext.v30v2.HashStringSize);
     break;
   case kPrefetchVersionWindows8:
     last_run_time = prefetch_file_info->ext.v26.LastRunTime;
     result.run_count = prefetch_file_info->ext.v26.RunCount;
-    for (const auto& entry : prefetch_file_info->ext.v30v2.OtherRunTimes) {
+    for (const auto& entry : prefetch_file_info->ext.v26.OtherRunTimes) {
       run_times.push_back(std::to_string(filetimeToUnixtime(entry)));
     }
     result.run_times = osquery::join(run_times, ",");
@@ -185,18 +210,19 @@ PrefetchFileInfo parseFileInfo(
 
   result.last_run_time = filetimeToUnixtime(last_run_time);
 
-  // Size is given in bytes.
-  const auto size = prefetch_file_info->FileNameStringsSize;
   const auto offset = prefetch_file_info->FileNameStringsOffset;
   if (offset > data.size()) {
     // Unexpected offset.
     return result;
   }
+  // Size is given in bytes, and cannot extend past the end of the data.
+  const auto size = std::min<size_t>(prefetch_file_info->FileNameStringsSize,
+                                     data.size() - offset);
 
   size_t total_length{0};
   std::vector<std::string> filenames;
   auto next = (PWCHAR)(&data[0] + offset);
-  while (*next != L'\0') {
+  while (size - total_length >= sizeof(WCHAR) && *next != L'\0') {
     auto length = wcsnlen_s(next, (size - total_length) / sizeof(WCHAR));
     if (length == 0 || length == (size - total_length) / sizeof(WCHAR)) {
       // A null wide character was not found.
@@ -227,15 +253,23 @@ PrefetchVolumeInfo parseVolumeInfo(
                                       ? kPrefetchVolumeSizeWindows10
                                       : kPrefetchVolumeSizeWindows8;
   const auto volume_offset = prefetch_file_info->VolumeInformationOffset;
-  // Size is given in bytes.
-  const auto volume_size = prefetch_file_info->VolumesInformationSize;
   if (volume_offset > data.size()) {
     // Unexpected offset.
     return result;
   }
+  // Size is given in bytes, and cannot extend past the end of the data.
+  const auto volume_size = std::min<size_t>(
+      prefetch_file_info->VolumesInformationSize, data.size() - volume_offset);
 
   // Headers are stacked sequentially.
-  auto volume_header_offset = volume_offset;
+  size_t volume_header_offset = volume_offset;
+
+  // Every volume names its own directory strings, but a file can point all of
+  // its volumes at the same strings, so parsing each volume's would produce
+  // the strings once per volume: work and output quadratic in the file size.
+  // In a real file the volume headers and all directory strings lie in the
+  // volume information, so together they cannot take more bytes than it holds.
+  size_t used_bytes = 0;
 
   std::vector<std::string> directories;
   std::vector<std::string> volume_serials;
@@ -254,6 +288,10 @@ PrefetchVolumeInfo parseVolumeInfo(
     const auto serial = prefetch_volume_info->VolumeSerialNumber;
     volume_serials.push_back((boost::format("%x") % serial).str());
     volume_header_offset += volume_header_size;
+    used_bytes += volume_header_size;
+    if (used_bytes > volume_size) {
+      break;
+    }
 
     const auto dir_count = prefetch_volume_info->NumberOfDirectoryStrings;
     size_t dir_offset = prefetch_volume_info->DirectoryStringsOffset;
@@ -262,8 +300,7 @@ PrefetchVolumeInfo parseVolumeInfo(
     }
 
     for (size_t j = 0; j < dir_count; j++) {
-      if (volume_offset + dir_offset + sizeof(PDIRECTORY_STRING) >
-          data.size()) {
+      if (volume_offset + dir_offset + sizeof(DIRECTORY_STRING) > data.size()) {
         // Unexpected offset.
         break;
       }
@@ -271,10 +308,24 @@ PrefetchVolumeInfo parseVolumeInfo(
       const auto prefetch_directory =
           (PDIRECTORY_STRING)(&data[0] + volume_offset + dir_offset);
       dir_offset += sizeof(DIRECTORY_STRING);
+      if (dir_offset >= volume_size) {
+        // Unexpected offset.
+        break;
+      }
 
-      auto length = wcsnlen_s(prefetch_directory->Directory,
-                              (volume_size - dir_offset) / sizeof(WCHAR));
-      if (length == 0 || length == (volume_size - dir_offset) / sizeof(WCHAR)) {
+      auto maxchars = (volume_size - dir_offset) / sizeof(WCHAR);
+      auto length = wcsnlen_s(prefetch_directory->Directory, maxchars);
+
+      // Charge the scan before checking for termination: an unterminated
+      // string scans the rest of the volume information, and every volume
+      // can point at the same region.
+      used_bytes += sizeof(DIRECTORY_STRING) + length * sizeof(WCHAR);
+      if (used_bytes > volume_size) {
+        // More directory strings than the volume information can hold.
+        break;
+      }
+
+      if (length == 0 || length == maxchars) {
         // A null wide character was not found.
         break;
       }
@@ -282,6 +333,10 @@ PrefetchVolumeInfo parseVolumeInfo(
       auto filename = wstringToString(prefetch_directory->Directory);
       directories.emplace_back(std::move(filename));
       dir_offset += (length + 1) * sizeof(WCHAR);
+    }
+
+    if (used_bytes > volume_size) {
+      break;
     }
   }
 
@@ -311,6 +366,12 @@ void parsePrefetchData(RowYield& yield,
     return;
   }
 
+  if (data.size() <
+      sizeof(PREFETCH_FILE_HEADER) + sizeof(PREFETCH_FILE_INFORMATION)) {
+    LOG(INFO) << "Truncated prefetch file: " << file_path;
+    return;
+  }
+
   auto header = parseHeader(prefetch_header);
 
   const auto prefetch_file_info =
@@ -321,6 +382,7 @@ void parsePrefetchData(RowYield& yield,
   auto r = make_table_row();
   r["path"] = file_path;
   r["filename"] = SQL_TEXT(header.filename);
+  r["executable_path"] = SQL_TEXT(file_info.executable_path);
   r["hash"] = header.prefetch_hash;
   r["size"] = INTEGER(header.file_size);
   r["accessed_files_count"] = INTEGER(file_info.files_count);
@@ -346,7 +408,7 @@ void parsePrefetch(const std::string& file_path, RowYield& yield) {
       (std::istreambuf_iterator<char>()));
   input_file.close();
 
-  if (compressed_data.size() < sizeof(PPREFETCH_COMPRESSED_HEADER)) {
+  if (compressed_data.size() < sizeof(PREFETCH_COMPRESSED_HEADER)) {
     // Not enough data to determine header size.
     return;
   }
@@ -366,7 +428,7 @@ void parsePrefetch(const std::string& file_path, RowYield& yield) {
     data = std::move(compressed_data);
   }
 
-  if (data.size() < sizeof(PPREFETCH_FILE_HEADER)) {
+  if (data.size() < sizeof(PREFETCH_FILE_HEADER)) {
     // Not enough data to determine signature.
     return;
   }

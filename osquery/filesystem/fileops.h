@@ -137,6 +137,20 @@ const PlatformHandle kInvalidHandle = (PlatformHandle)-1;
 #define PF_APPEND 0x0040
 
 /**
+ * Open only an existing regular file, for reading paths that less privileged
+ * users can write. A FIFO, socket, device or directory at the path, or reached
+ * through a symlink, makes the open fail.
+ *
+ * On POSIX the type is checked before any open that could block on a FIFO or
+ * run a device driver's open, and the path is not followed again through a
+ * symlink swapped in after that check; the descriptor is not inherited by
+ * child processes. On Windows a pipe, character device, raw disk or volume is
+ * refused once opened, and a named pipe can identify osquery's user but not
+ * impersonate it.
+ */
+#define PF_REGULAR_ONLY 0x0100
+
+/**
  * @brief Modes for seeking through a file.
  *
  * Provides a platform agnostic enumeration for file seek operations. These
@@ -353,6 +367,19 @@ bool platformChmod(const std::string& path, mode_t perms);
 bool platformSetSafeDbPerms(const std::string& path);
 
 /**
+ * @brief Creates a directory with only owner-accessible permissions.
+ *
+ * Unlike creating a directory and then restricting it with platformChmod,
+ * this function ensures the directory is created without any group/other access
+ * (i.e., mode 0700 on POSIX, subject to umask), eliminating the race window
+ * where the directory is briefly world-readable or world-writable.
+ *
+ * @param path The path of the directory to create.
+ * @return Status indicating success or failure.
+ */
+Status platformCreatePrivateDir(const boost::filesystem::path& path);
+
+/**
  * @brief Multi-platform implementation of glob.
  * @note glob support is not 100% congruent with Linux glob. There are slight
  *       differences in how GLOB_TILDE and GLOB_BRACE are implemented.
@@ -455,4 +482,27 @@ Status platformFileno(FILE* file, int& fd);
  * @return osquery::Status
  */
 Status describeBSDFileFlags(std::string& output, std::uint32_t st_flags);
+
+/**
+ * @brief Reads the filesystem attribute flags of a file with the
+ * FS_IOC_GETFLAGS ioctl (the chattr/lsattr flags). Linux only.
+ *
+ * Returns failure if the file cannot be opened, is not a regular file or a
+ * directory (other file types are not opened, since opening a device node can
+ * have side effects), or the filesystem does not support the ioctl; success
+ * otherwise.
+ *
+ * @return osquery::Status
+ */
+Status getFilesystemFileFlags(const std::string& path, std::uint32_t& flags);
+
+/**
+ * @brief Populates the provided string with a textual representation of the
+ * provided filesystem attribute flags (the FS_*_FL flags). Linux only.
+ *
+ * Returns failure if unrecognized flags are set, success in all other cases.
+ *
+ * @return osquery::Status
+ */
+Status describeFilesystemFileFlags(std::string& output, std::uint32_t flags);
 } // namespace osquery

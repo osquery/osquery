@@ -156,9 +156,9 @@ Status Carver::createPaths() {
   // TODO: Adding in a manifest file of all carved files might be nice.
   carveDir_ =
       fs::temp_directory_path() / fs::path(kCarvePathPrefix + carveGuid_);
-  auto ret = fs::create_directory(carveDir_);
-  if (!ret) {
-    return Status::failure("Failed to create carve file store");
+  auto s = platformCreatePrivateDir(carveDir_);
+  if (!s.ok()) {
+    return s;
   }
 
   // Store the path to our archive for later exfiltration
@@ -229,9 +229,10 @@ std::set<fs::path> Carver::carveAll() {
   std::set<fs::path> carvedFiles;
   for (const auto& srcPath : carvePaths_) {
     // Ensure the file is a flat file on disk before carving
-    PlatformFile src(srcPath, PF_OPEN_EXISTING | PF_READ);
-    if (!src.isValid() || isDirectory(srcPath)) {
-      VLOG(1) << "File does not exist on disk or is subdirectory: " << srcPath;
+    PlatformFile src(srcPath, PF_OPEN_EXISTING | PF_READ | PF_REGULAR_ONLY);
+    if (!src.isValid()) {
+      VLOG(1) << "File does not exist on disk or is not a regular file: "
+              << srcPath;
       continue;
     }
 

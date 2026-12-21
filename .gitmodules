@@ -21,7 +21,7 @@
 	url = https://github.com/Tencent/rapidjson
 [submodule "libraries/cmake/source/rocksdb/src"]
 	path = libraries/cmake/source/rocksdb/src
-	url = https://github.com/facebook/rocksdb
+	url = https://github.com/meta/rocksdb
 [submodule "libraries/cmake/source/sleuthkit/src"]
 	path = libraries/cmake/source/sleuthkit/src
 	url = https://github.com/sleuthkit/sleuthkit
@@ -42,7 +42,7 @@
 	url = https://github.com/madler/zlib
 [submodule "libraries/cmake/source/zstd/src"]
 	path = libraries/cmake/source/zstd/src
-	url = https://github.com/facebook/zstd
+	url = https://github.com/meta/zstd
 [submodule "libraries/cmake/source/augeas/src"]
 	path = libraries/cmake/source/augeas/src
 	url = https://github.com/hercules-team/augeas
@@ -75,7 +75,7 @@
 	url = https://github.com/osquery/third-party-iptables
 [submodule "libraries/cmake/source/librdkafka/src"]
 	path = libraries/cmake/source/librdkafka/src
-	url = https://github.com/edenhill/librdkafka
+	url = https://github.com/confluentinc/librdkafka
 [submodule "libraries/cmake/source/googletest/src"]
 	path = libraries/cmake/source/googletest/src
 	url = https://github.com/google/googletest
@@ -97,9 +97,6 @@
 [submodule "libraries/cmake/source/dbus/src"]
 	path = libraries/cmake/source/dbus/src
 	url = https://gitlab.freedesktop.org/dbus/dbus.git
-[submodule "libraries/cmake/source/expat/src"]
-	path = libraries/cmake/source/expat/src
-	url = https://github.com/libexpat/libexpat
 [submodule "libraries/cmake/source/libcap/src"]
 	path = libraries/cmake/source/libcap/src
 	url = https://kernel.googlesource.com/pub/scm/libs/libcap/libcap.git
@@ -141,7 +138,7 @@
 	url = https://github.com/awslabs/aws-lc.git
 [submodule "libraries/cmake/source/aws-sdk-cpp/src/s2n"]
 	path = libraries/cmake/source/aws-sdk-cpp/src/s2n
-	url = https://github.com/awslabs/s2n.git
+	url = https://github.com/aws/s2n-tls.git
 [submodule "libraries/cmake/source/aws-sdk-cpp/src/aws-sdk-cpp"]
 	path = libraries/cmake/source/aws-sdk-cpp/src/aws-sdk-cpp
 	url = https://github.com/aws/aws-sdk-cpp
@@ -154,3 +151,10 @@
 [submodule "libraries/cmake/source/lz4/src"]
 	path = libraries/cmake/source/lz4/src
 	url = https://github.com/lz4/lz4.git
+[submodule "libraries/cmake/source/yaml-cpp/src"]
+	path = libraries/cmake/source/yaml-cpp/src
+	url = https://github.com/jbeder/yaml-cpp.git
+[submodule "libraries/cmake/source/grpc/src"]
+	path = libraries/cmake/source/grpc/src
+	url = https://github.com/grpc/grpc.git
+	ignore = dirty

@@ -8,6 +8,8 @@
  */
 
 #include <codecvt>
+#include <memory>
+#include <set>
 #include <sstream>
 
 #include <fcntl.h>
@@ -42,6 +44,11 @@ namespace errc = boost::system::errc;
 namespace osquery {
 
 FLAG(uint64, read_max, 50 * 1024 * 1024, "Maximum file read size");
+FLAG(uint64,
+     glob_max_files,
+     0,
+     "Maximum filesystem entries (files and directories) to expand during "
+     "recursive glob (0 for unbounded)");
 
 /// See reference #1382 for reasons why someone would allow unsafe.
 HIDDEN_FLAG(bool, allow_unsafe, false, "Allow unsafe executable permissions");
@@ -50,6 +57,12 @@ namespace {
 const size_t kMaxRecursiveGlobs = 64;
 
 constexpr std::size_t kBlockSize = 16384;
+
+/// The streaming readFile (used for hashing) reads in larger blocks, for
+/// 4x fewer read() calls on multi-GB file_events traffic. Kept separate
+/// from kBlockSize: the string readFile sizes its unknown-size reads with
+/// it, and those /proc reads gain nothing from a bigger block.
+constexpr std::size_t kStreamingBlockSize = 65536;
 
 Status checkFileReadLimit(std::size_t file_size,
                           const fs::path& path,
@@ -110,7 +123,8 @@ void initializeFilesystemAPILocale() {
 Status readFile(const fs::path& path,
                 std::function<void(std::string_view)> predicate,
                 bool shouldLog) {
-  PlatformFile file_handle(path, PF_OPEN_EXISTING | PF_READ | PF_NONBLOCK);
+  PlatformFile file_handle(
+      path, PF_OPEN_EXISTING | PF_READ | PF_NONBLOCK | PF_REGULAR_ONLY);
 
   if (!file_handle.isValid()) {
     return Status::failure("Cannot open file for reading: " +
@@ -135,10 +149,11 @@ Status readFile(const fs::path& path,
 
   ssize_t res = 0;
   std::size_t total_bytes = 0;
-  char buffer[kBlockSize];
+  // Heap allocated, to keep the large block off the stack and unzeroed.
+  const std::unique_ptr<char[]> buffer(new char[kStreamingBlockSize]);
 
   do {
-    res = file_handle.read(buffer, kBlockSize);
+    res = file_handle.read(buffer.get(), kStreamingBlockSize);
 
     // EOF
     if (res == 0) {
@@ -153,7 +168,7 @@ Status readFile(const fs::path& path,
         return status;
       }
 
-      predicate({buffer, static_cast<std::size_t>(res)});
+      predicate({buffer.get(), static_cast<std::size_t>(res)});
     }
   } while (res > 0 || (!isSpecialFile && file_handle.hasPendingIo()));
 
@@ -165,7 +180,8 @@ Status readFile(const fs::path& path,
 }
 
 Status readFile(const fs::path& path, std::string& content, bool shouldLog) {
-  PlatformFile file_handle(path, PF_OPEN_EXISTING | PF_READ | PF_NONBLOCK);
+  PlatformFile file_handle(
+      path, PF_OPEN_EXISTING | PF_READ | PF_NONBLOCK | PF_REGULAR_ONLY);
 
   if (!file_handle.isValid()) {
     return Status::failure("Cannot open file for reading: " +
@@ -223,7 +239,13 @@ Status readFile(const fs::path& path, std::string& content, bool shouldLog) {
       if (file_size > 0) {
         read_size = file_size - offset;
       } else {
-        content.resize(content.size() + kBlockSize);
+        // Grow only when the block filled: a short read means EOF is near, so a
+        // sub-block file (most /proc entries) never over-allocates. Bound the
+        // next read to the remaining buffer.
+        if (offset == content.size()) {
+          content.resize(content.size() + kBlockSize);
+        }
+        read_size = content.size() - offset;
       }
     }
   } while (read_size > 0 &&
@@ -235,6 +257,10 @@ Status readFile(const fs::path& path, std::string& content, bool shouldLog) {
   }
 
   content.resize(offset);
+  // Release the transient block padding; without this a few-hundred-byte /proc
+  // read keeps a full kBlockSize capacity, which inflates RSS across the many
+  // small reads the processes table does.
+  content.shrink_to_fit();
 
   return Status::success();
 }
@@ -306,7 +332,11 @@ Status removePath(const fs::path& path) {
   return Status(0, std::to_string(removed_files));
 }
 
-static bool isDirVisited(std::unordered_set<int>& dir_inos,
+// A directory is identified by (device, inode). An inode number is only
+// unique within its own filesystem, so the device has to be part of the key.
+using DirIdentifier = std::pair<dev_t, ino_t>;
+
+static bool isDirVisited(std::set<DirIdentifier>& dir_inos,
                          const std::string& path) {
   if (path.empty()) {
     return true;
@@ -318,14 +348,16 @@ static bool isDirVisited(std::unordered_set<int>& dir_inos,
     return false;
   }
 
-  auto [_, inserted] = dir_inos.emplace(d_stat.st_ino);
+  auto [_, inserted] = dir_inos.emplace(d_stat.st_dev, d_stat.st_ino);
   return !inserted;
 }
 
 static void dfsTraverseDirectories(const std::string& current_path,
-                                   std::unordered_set<int>& visited_dirs,
+                                   std::set<DirIdentifier>& visited_dirs,
                                    std::vector<std::string>& results,
-                                   size_t depth) {
+                                   size_t depth,
+                                   size_t initial_count,
+                                   bool& truncated) {
   if (depth >= kMaxRecursiveGlobs) {
     return;
   }
@@ -334,6 +366,8 @@ static void dfsTraverseDirectories(const std::string& current_path,
     return;
   }
 
+  // Errors are not reported, as with globbing: a path that cannot be read is
+  // not listed, and an error while reading a directory ends its listing.
   boost::system::error_code ec;
   if (!fs::exists(current_path, ec) || !fs::is_directory(current_path, ec)) {
     return;
@@ -344,6 +378,11 @@ static void dfsTraverseDirectories(const std::string& current_path,
        end;
        entry != end;
        entry.increment(ec)) {
+    if (FLAGS_glob_max_files > 0 &&
+        (results.size() - initial_count) >= FLAGS_glob_max_files) {
+      truncated = true;
+      break;
+    }
     std::string entry_path = entry->path().string();
     bool is_dir = fs::is_directory(entry->status(ec));
 
@@ -356,7 +395,12 @@ static void dfsTraverseDirectories(const std::string& current_path,
     results.push_back(entry_path);
 
     if (is_dir) {
-      dfsTraverseDirectories(entry_path, visited_dirs, results, depth + 1);
+      dfsTraverseDirectories(entry_path,
+                             visited_dirs,
+                             results,
+                             depth + 1,
+                             initial_count,
+                             truncated);
     }
   }
 }
@@ -368,7 +412,7 @@ static void genGlobs(std::string path,
   replaceGlobWildcards(path, limits);
 
   // inodes of traversed directories to avoid loops from symlinks
-  std::unordered_set<int> dir_inos;
+  std::set<DirIdentifier> dir_inos;
 
   bool should_expand =
       (path.size() >= 2 && path.substr(path.size() - 2) == "**");
@@ -378,12 +422,27 @@ static void genGlobs(std::string path,
     std::string glob_path = path.substr(0, path.size() - 1);
     auto initial_results = platformGlob(glob_path);
 
+    const size_t initial_count = results.size();
+    bool truncated = false;
+
     for (const auto& base_dir : initial_results) {
+      if (FLAGS_glob_max_files > 0 &&
+          (results.size() - initial_count) >= FLAGS_glob_max_files) {
+        truncated = true;
+        break;
+      }
       boost::system::error_code ec;
       results.push_back(base_dir);
+      // A path whose type cannot be read is not descended into.
       if (fs::is_directory(base_dir, ec)) {
-        dfsTraverseDirectories(base_dir, dir_inos, results, 0);
+        dfsTraverseDirectories(
+            base_dir, dir_inos, results, 0, initial_count, truncated);
       }
+    }
+
+    if (truncated) {
+      LOG(WARNING) << "Recursive glob reached glob_max_files limit of "
+                   << FLAGS_glob_max_files << " entries for: " << path;
     }
   } else {
     auto glob_results = platformGlob(path);
@@ -428,24 +487,31 @@ inline void replaceGlobWildcards(std::string& pattern, GlobLimits limits) {
                                (pattern.size() > 3 && pattern[1] != ':' &&
                                 pattern[2] != '\\' && pattern[2] != '/'))) &&
       pattern[0] != '~') {
-    try {
-      boost::system::error_code ec;
-      pattern = (fs::current_path(ec) / pattern).make_preferred().string();
-    } catch (const fs::filesystem_error& /* e */) {
-      // There is a bug in versions of current_path that still throw.
-    }
+    // If the working directory cannot be found, the pattern stays relative.
+    boost::system::error_code ec;
+    auto working_directory = fs::current_path(ec);
+    auto relative = fs::path(pattern);
+    pattern = (ec ? relative : working_directory / relative)
+                  .make_preferred()
+                  .string();
   }
 
   auto base =
       fs::path(pattern.substr(0, pattern.find('*'))).make_preferred().string();
 
   if (base.size() > 0) {
-    boost::system::error_code ec;
-    auto canonicalized = ((limits & GLOB_NO_CANON) == 0)
-                             ? fs::canonical(base, ec).make_preferred().string()
-                             : base;
+    // A base that cannot be canonicalized, such as one that does not exist,
+    // is globbed as given.
+    auto canonicalized = base;
+    if ((limits & GLOB_NO_CANON) == 0) {
+      boost::system::error_code ec;
+      auto canonical = fs::canonical(base, ec);
+      if (!ec) {
+        canonicalized = canonical.make_preferred().string();
+      }
+    }
 
-    if (canonicalized.size() > 0 && canonicalized != base) {
+    if (canonicalized != base) {
       if (isDirectory(canonicalized)) {
         // Canonicalized directory paths will not include a trailing '/'.
         // However, if the wildcards are applied to files within a directory
@@ -460,9 +526,9 @@ inline void replaceGlobWildcards(std::string& pattern, GlobLimits limits) {
   }
 }
 
-inline Status listInAbsoluteDirectory(const fs::path& path,
-                                      std::vector<std::string>& results,
-                                      GlobLimits limits) {
+Status listInAbsoluteDirectory(const fs::path& path,
+                               std::vector<std::string>& results,
+                               GlobLimits limits) {
   if (path.filename() == "*" && !pathExists(path.parent_path())) {
     return Status(1, "Directory not found: " + path.parent_path().string());
   }
@@ -485,8 +551,7 @@ Status listFilesInDirectory(const fs::path& path,
 Status listDirectoriesInDirectory(const fs::path& path,
                                   std::vector<std::string>& results,
                                   bool recursive) {
-  // We don't really need the error, but by passing it into
-  // recursive_directory_iterator we invoke the non-throw version.
+  // A path whose type cannot be read counts as not a directory.
   boost::system::error_code ignored_ec;
   if (path.empty() || !pathExists(path) ||
       !fs::is_directory(path, ignored_ec)) {
@@ -569,10 +634,19 @@ std::set<fs::path> getHomeDirectories() {
 
 bool safePermissions(const fs::path& dir,
                      const fs::path& path,
-                     bool executable) {
+                     bool executable,
+                     std::string* failure_reason) {
+  // Set the optional user-facing reason for each specific failed check.
+  auto fail = [failure_reason](const std::string& reason) {
+    if (failure_reason != nullptr) {
+      *failure_reason = reason;
+    }
+    return false;
+  };
+
   if (!platformIsFileAccessible(path).ok()) {
     // Path was not real, had too may links, or could not be accessed.
-    return false;
+    return fail("file does not exist or is not accessible");
   }
 
   if (FLAGS_allow_unsafe) {
@@ -583,40 +657,56 @@ bool safePermissions(const fs::path& dir,
   if (!result.ok() && result.getCode() < 0) {
     // An error has occurred in stat() on dir, most likely because the file
     // path does not exist
-    return false;
+    return fail("parent directory is not accessible");
   } else if (result.ok()) {
     // Do not load modules from /tmp-like directories.
-    return false;
+    return fail("parent directory " + dir.string() +
+                " is a temporary directory");
   }
 
   PlatformFile fd(path, PF_OPEN_EXISTING | PF_READ);
   if (!fd.isValid()) {
-    return false;
+    return fail("file is not readable");
   }
 
   result = isDirectory(path);
   if (!result.ok() && result.getCode() < 0) {
     // Something went wrong when determining the file's directoriness
-    return false;
+    return fail("could not determine whether the path is a directory");
   } else if (result.ok()) {
     // Only load file-like nodes (not directories).
-    return false;
+    return fail("path is a directory, not a file");
   }
 
   if (fd.isOwnerRoot().ok() || fd.isOwnerCurrentUser().ok()) {
     result = fd.isExecutable();
 
     // Otherwise, require matching or root file ownership.
-    if (executable && (result.getCode() > 0 || !fd.hasSafePermissions().ok())) {
+    if (executable && result.getCode() > 0) {
       // Require executable, implies by the owner.
-      return false;
+      return fail("file is not executable by its owner");
+    }
+
+    if (executable) {
+      auto permissions = fd.hasSafePermissions();
+      if (!permissions.ok()) {
+#ifdef WIN32
+        // Windows checks the ACLs of both the file and its parent directory,
+        // and its message says which of them allows writes.
+        return fail(permissions.getMessage());
+#else
+        return fail(permissions.getCode() < 0
+                        ? "could not read the file's permissions"
+                        : "file is writable by other users");
+#endif
+      }
     }
 
     return true;
   }
 
   // Do not load modules not owned by the user.
-  return false;
+  return fail("file is not owned by root or the current user");
 }
 
 const std::string& osqueryHomeDirectory() {
@@ -628,19 +718,30 @@ const std::string& osqueryHomeDirectory() {
     auto userdir = getHomeDirectory();
     if (userdir.is_initialized() && isWritable(*userdir).ok()) {
       auto osquery_dir = (fs::path(*userdir) / ".osquery");
+      // This directory holds the shell database and the shell's extensions
+      // socket, so create it without group or other access rather than
+      // whatever the umask happens to allow.
       if (isWritable(osquery_dir) ||
-          boost::filesystem::create_directories(osquery_dir, ec)) {
+          platformCreatePrivateDir(osquery_dir).ok()) {
         homedir = osquery_dir.make_preferred().string();
         return homedir;
       }
     }
 
-    // Fail over to a temporary directory (used for the shell).
-    auto temp =
-        fs::temp_directory_path(ec) /
-        (std::string("osquery-") + std::to_string((rand() % 10000) + 20000));
-    boost::filesystem::create_directories(temp, ec);
-    homedir = temp.make_preferred().string();
+    // Fail over to a temporary directory (used for the shell). The parent is
+    // writable by every local user, so the name must be unpredictable and the
+    // directory must be a new one: platformCreatePrivateDir fails instead of
+    // adopting a path, or a symlink to a path, that somebody else created.
+    auto temp_root = fs::temp_directory_path(ec);
+    if (!ec) {
+      auto temp = temp_root / fs::unique_path("osquery-%%%%-%%%%-%%%%", ec);
+      if (!ec && platformCreatePrivateDir(temp).ok()) {
+        homedir = temp.make_preferred().string();
+      }
+    }
+
+    // Leaving homedir empty when none of that worked lets initShell() report
+    // it and carry on with the database and extensions disabled.
   }
 
   return homedir;

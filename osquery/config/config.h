@@ -312,6 +312,17 @@ class Config : private boost::noncopyable {
                     bool pack = false);
 
   /**
+   * @brief Call afterUpdate() on the parsers updated by applyParsers.
+   *
+   * Callers must hold the update mutex, so the deferred changes cannot
+   * interleave with another update, and must not hold the schedule or files
+   * locks, since the deferred changes run SQL and attach tables. applyParsers
+   * calls it for the top-level configuration, and addPack calls it for pack
+   * content, which is parsed while the schedule lock is held.
+   */
+  void applyParserChanges();
+
+  /**
    * @brief When config sources are updated the config will 'purge'.
    *
    * The general 'purge' action applies to searching for outdated query results,
@@ -370,6 +381,8 @@ class Config : private boost::noncopyable {
   FRIEND_TEST(ConfigTests, test_config_backup);
   FRIEND_TEST(ConfigTests, test_config_backup_integrate);
   FRIEND_TEST(ConfigTests, test_config_refresh);
+  FRIEND_TEST(ConfigTests, test_refresh_unchanged_config);
+  FRIEND_TEST(ConfigTests, test_config_applied_notification);
   FRIEND_TEST(ConfigTests, test_get_scheduled_queries);
   FRIEND_TEST(ConfigTests, test_nondenylist_query);
   FRIEND_TEST(ConfigTests, test_queryname_validation);
@@ -377,6 +390,8 @@ class Config : private boost::noncopyable {
   FRIEND_TEST(ConfigTests, test_pack_stats);
   FRIEND_TEST(OptionsConfigParserPluginTests, test_get_option);
   FRIEND_TEST(OptionsConfigParserPluginTests, test_get_option_first);
+  FRIEND_TEST(OptionsConfigParserPluginTests,
+              test_concurrent_custom_option_update_and_extension_snapshot);
   FRIEND_TEST(ViewsConfigParserPluginTests, test_add_view);
   FRIEND_TEST(ViewsConfigParserPluginTests, test_swap_view);
   FRIEND_TEST(ViewsConfigParserPluginTests, test_update_view);
@@ -483,6 +498,17 @@ class ConfigPlugin : public Plugin {
                          const std::string& value,
                          std::string& pack);
 
+  /**
+   * @brief Virtual method called after a generated config was applied.
+   *
+   * The config refresh path calls this after the source map returned by
+   * genConfig has been successfully applied. A plugin that needs to know
+   * whether its last generated config took effect (for example to
+   * acknowledge a server-supplied validator) may override this; the default
+   * is a no-op.
+   */
+  virtual Status configApplied();
+
   /// Main entrypoint for config plugin requests
   Status call(const PluginRequest& request, PluginResponse& response) override;
 };
@@ -542,6 +568,20 @@ class ConfigParserPlugin : public Plugin {
    */
   virtual Status update(const std::string& source,
                         const ParserConfig& config) = 0;
+
+  /**
+   * @brief Apply changes from update() that must not run under config locks.
+   *
+   * Called after update(), once the Config instance has released the locks
+   * that queries also take (the update mutex is still held, so the changes
+   * cannot interleave with another update). A parser that attaches or
+   * detaches tables must do it here, not in update(): update() runs while
+   * the config schedule lock is held, attaching takes the primary SQLite
+   * connection's attach lock, and a query holds that lock while tables such
+   * as osquery_schedule take the schedule lock, so attaching in update() can
+   * deadlock.
+   */
+  virtual void afterUpdate() {}
 
   /// Allow parsers to perform some setup before the configuration is loaded.
   Status setUp() override;
