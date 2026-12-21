@@ -49,15 +49,13 @@ TEST_F(curlCertificate, test_connect_timeout) {
       0);
   socklen_t length = sizeof(address);
   ASSERT_EQ(
-      getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length),
-      0);
+      getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length), 0);
   ASSERT_EQ(listen(listener, 0), 0);
 
   const auto filler = socket(AF_INET, SOCK_STREAM, 0);
   ASSERT_GE(filler, 0);
   auto const filler_guard = scope_guard::create([filler]() { close(filler); });
-  ASSERT_EQ(connect(filler, reinterpret_cast<sockaddr*>(&address), length),
-            0);
+  ASSERT_EQ(connect(filler, reinterpret_cast<sockaddr*>(&address), length), 0);
 
   const auto probe = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
   ASSERT_GE(probe, 0);

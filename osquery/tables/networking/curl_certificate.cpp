@@ -39,8 +39,8 @@
 
 #include <algorithm>
 #include <chrono>
-#include <limits>
 #include <iomanip>
+#include <limits>
 #include <string>
 
 namespace osquery {
@@ -296,7 +296,8 @@ static bool connectWithTimeout(CertificateSocket sock,
                                const addrinfo& address,
                                int timeout) {
   if (timeout == 0) {
-    return connect(sock, address.ai_addr,
+    return connect(sock,
+                   address.ai_addr,
                    static_cast<int>(address.ai_addrlen)) == 0;
   }
 
@@ -312,8 +313,8 @@ static bool connectWithTimeout(CertificateSocket sock,
   }
 #endif
 
-  if (connect(sock, address.ai_addr,
-              static_cast<int>(address.ai_addrlen)) != 0) {
+  if (connect(sock, address.ai_addr, static_cast<int>(address.ai_addrlen)) !=
+      0) {
 #ifdef WIN32
     if (WSAGetLastError() != WSAEWOULDBLOCK) {
       return false;
@@ -337,8 +338,8 @@ static bool connectWithTimeout(CertificateSocket sock,
       return false;
     }
 
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::seconds(timeout);
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(timeout);
     pollfd descriptor{sock, POLLOUT, 0};
     while (true) {
       const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
@@ -364,8 +365,11 @@ static bool connectWithTimeout(CertificateSocket sock,
 
     // Readiness alone does not establish that connect succeeded.
     int error = 0;
-    if (getsockopt(sock, SOL_SOCKET, SO_ERROR,
-                   reinterpret_cast<char*>(&error), &error_length) != 0 ||
+    if (getsockopt(sock,
+                   SOL_SOCKET,
+                   SO_ERROR,
+                   reinterpret_cast<char*>(&error),
+                   &error_length) != 0 ||
         error != 0) {
       return false;
     }
@@ -473,9 +477,8 @@ Status getTLSCertificate(const std::string& hostname,
 #ifdef WIN32
     const auto milliseconds = static_cast<unsigned long long>(timeout) * 1000;
     const auto max_timeout = (std::numeric_limits<DWORD>::max)();
-    DWORD tv = milliseconds > max_timeout
-                   ? max_timeout
-                   : static_cast<DWORD>(milliseconds);
+    DWORD tv = milliseconds > max_timeout ? max_timeout
+                                          : static_cast<DWORD>(milliseconds);
 #else
     struct timeval tv;
     tv.tv_sec = timeout;
