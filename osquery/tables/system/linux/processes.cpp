@@ -205,12 +205,19 @@ std::vector<std::pair<std::string, std::string>> parseProcessEnvironment(
   const char* variable = content.c_str();
   const char* end = variable + content.size();
 
-  // Walk the nul-delimited entries. Comparing against the nul byte rather than
-  // > 0 keeps the walk going past an entry whose first byte has the high bit
-  // set, which is negative where char is signed; otherwise every later entry
-  // is dropped. The end bound keeps the read in range for a block that has no
-  // trailing nul.
-  while (variable < end && *variable != '\0') {
+  // Walk the nul-delimited entries to the end of the block. An empty entry
+  // is skipped, not taken as the end: a process can start with an empty
+  // environment string, or zero a byte of its own environ region, and every
+  // entry after it would otherwise be dropped. Comparing against the nul byte
+  // rather than > 0 also keeps the walk going past an entry whose first byte
+  // has the high bit set, which is negative where char is signed. The end
+  // bound keeps the read in range for a block that has no trailing nul.
+  while (variable < end) {
+    if (*variable == '\0') {
+      ++variable;
+      continue;
+    }
+
     auto buf = std::string(variable);
     size_t idx = buf.find_first_of("=");
 

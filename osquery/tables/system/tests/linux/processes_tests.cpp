@@ -114,6 +114,31 @@ TEST_F(ProcEnvironTest, high_bit_name_does_not_truncate) {
   EXPECT_EQ("/tmp/x.so", got[2].second);
 }
 
+TEST_F(ProcEnvironTest, empty_entries_do_not_end_the_walk) {
+  // A process can be started with an empty environment string, or zero a
+  // byte of its own environ region. Either way the block has an empty entry,
+  // and the entries after it must still be reported.
+  auto got =
+      parseProcessEnvironment(environBlock({"", "LD_PRELOAD=/tmp/x.so"}));
+  ASSERT_EQ(1u, got.size());
+  EXPECT_EQ("LD_PRELOAD", got[0].first);
+  EXPECT_EQ("/tmp/x.so", got[0].second);
+
+  got = parseProcessEnvironment(
+      environBlock({"PATH=/usr/bin", "", "", "LD_PRELOAD=/tmp/x.so"}));
+  ASSERT_EQ(2u, got.size());
+  EXPECT_EQ("PATH", got[0].first);
+  EXPECT_EQ("LD_PRELOAD", got[1].first);
+
+  // Trailing padding adds nothing.
+  got = parseProcessEnvironment(environBlock({"PATH=/usr/bin", "", "", ""}));
+  ASSERT_EQ(1u, got.size());
+  EXPECT_EQ("PATH", got[0].first);
+
+  EXPECT_TRUE(parseProcessEnvironment(std::string(8, '\0')).empty());
+  EXPECT_TRUE(parseProcessEnvironment("").empty());
+}
+
 TEST_F(ProcEnvironTest, no_trailing_nul) {
   // A block with no nul anywhere, as seen from a process that overwrote its
   // own environ region, must be read within bounds and still yield its entry.
