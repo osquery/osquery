@@ -60,14 +60,27 @@ namespace tables {
  *
  * @return The string representation of the tag type.
  */
-static std::string getRpmAttribute(const Header& header,
-                                   rpmTag tag,
-                                   const rpmtd& td,
-                                   Logger& logger) {
+std::string getRpmAttribute(const Header& header,
+                            rpmTag tag,
+                            const rpmtd& td,
+                            Logger& logger) {
   std::string result;
-  if (headerGet(header, tag, td, HEADERGET_DEFAULT) == 0) {
-    // Intentional check for a 0 = failure.
-    logger.vlog(1, "Could not get RPM header flag.");
+  const bool read_failed = headerGet(header, tag, td, HEADERGET_DEFAULT) == 0;
+  // Epoch is optional, but a failed read alone does not establish absence.
+  if (read_failed && header != nullptr && td != nullptr &&
+      tag == RPMTAG_EPOCH && headerIsEntry(header, tag) == 0) {
+    return result;
+  }
+
+  if (read_failed) {
+    const auto* tag_name = rpmTagGetName(tag);
+    const auto* package_name =
+        header != nullptr ? headerGetString(header, RPMTAG_NAME) : nullptr;
+    logger.vlog(1,
+                std::string("Could not get RPM header tag ") +
+                    (tag_name != nullptr ? tag_name : "<unknown>") + " (" +
+                    std::to_string(tag) + ") for package " +
+                    (package_name != nullptr ? package_name : "<unknown>"));
     return result;
   }
 
@@ -195,96 +208,6 @@ bool RpmSession::ok_ = false;
 rpmlogCallback RpmSession::prev_callback_ = nullptr;
 boost::optional<std::string> RpmSession::prev_config_;
 
-// Core rpm_packages scan. Privileges must already be dropped by the caller; see
-// genRpmPackagesImpl (namespace worker) and genRpmPackages (direct path).
-static QueryData genRpmPackagesCore(QueryContext& context, Logger& logger) {
-  QueryData results;
-
-  // The following implementation uses http://rpm.org/api/4.11.1/
-  RpmSession rpm_session(logger);
-  if (!rpm_session.ok()) {
-    logger.vlog(1, "Cannot read RPM configuration files");
-    return results;
-  }
-
-  rpmts ts = rpmtsCreate();
-  rpmdbMatchIterator matches = rpmtsInitIterator(ts, RPMTAG_NAME, nullptr, 0);
-
-  if (context.constraints["name"].exists(EQUALS)) {
-    auto names = context.constraints["name"].getAll(EQUALS);
-    for (const auto& name : names) {
-      // Limit RPM iterator to constraint values
-      if (rpmdbSetIteratorRE(
-              matches, RPMTAG_NAME, RPMMIRE_STRCMP, name.c_str()) != 0) {
-        logger.vlog(
-            1, "Cannot add pattern: (" + name + ") to RPM iterator selector");
-      }
-    }
-  }
-
-  Header header;
-  while ((header = rpmdbNextIterator(matches)) != nullptr) {
-    Row r;
-    rpmtd td = rpmtdNew();
-    r["name"] = getRpmAttribute(header, RPMTAG_NAME, td, logger);
-    r["version"] = getRpmAttribute(header, RPMTAG_VERSION, td, logger);
-    r["release"] = getRpmAttribute(header, RPMTAG_RELEASE, td, logger);
-    r["source"] = getRpmAttribute(header, RPMTAG_SOURCERPM, td, logger);
-    r["size"] = getRpmAttribute(header, RPMTAG_SIZE, td, logger);
-    r["sha1"] = getRpmAttribute(header, RPMTAG_SHA1HEADER, td, logger);
-    r["arch"] = getRpmAttribute(header, RPMTAG_ARCH, td, logger);
-    r["epoch"] = INTEGER(getRpmAttribute(header, RPMTAG_EPOCH, td, logger));
-    r["install_time"] =
-        INTEGER(getRpmAttribute(header, RPMTAG_INSTALLTIME, td, logger));
-    r["vendor"] = getRpmAttribute(header, RPMTAG_VENDOR, td, logger);
-    r["package_group"] = getRpmAttribute(header, RPMTAG_GROUP, td, logger);
-    r["pid_with_namespace"] = "0";
-
-    rpmtdFree(td);
-    results.push_back(r);
-  }
-
-  rpmdbFreeIterator(matches);
-  rpmtsFree(ts);
-
-  return results;
-}
-
-// Namespace-worker entry point. generateInNamespace takes a plain function
-// pointer (so this can't be a lambda): the forked child keeps privileges to
-// enter the namespace, then drops here before touching the rpmdb.
-QueryData genRpmPackagesImpl(QueryContext& context, Logger& logger) {
-  auto dropper = DropPrivileges::get();
-  if (!dropper->dropTo("nobody") && isUserAdmin()) {
-    logger.log(google::GLOG_WARNING, "Cannot drop privileges for rpm_packages");
-    return {};
-  }
-
-  return genRpmPackagesCore(context, logger);
-}
-
-QueryData genRpmPackages(QueryContext& context) {
-  if (hasNamespaceConstraint(context)) {
-    // Lock in the parent, not the worker: the child would inherit it locked by
-    // an absent thread. The worker keeps privileges to enter the namespace and
-    // drops inside genRpmPackagesImpl.
-    auto rpm_lock = RpmSession::lock();
-    return generateInNamespace(context, "rpm_packages", genRpmPackagesImpl);
-  }
-
-  // Drop before locking (mirrors genRpmPackageFiles) so the drop's `users`
-  // sub-query does not run inside the global rpm critical section.
-  auto& logger = GLOGLogger::instance();
-  auto dropper = DropPrivileges::get();
-  if (!dropper->dropTo("nobody") && isUserAdmin()) {
-    logger.log(google::GLOG_WARNING, "Cannot drop privileges for rpm_packages");
-    return {};
-  }
-
-  auto rpm_lock = RpmSession::lock();
-  return genRpmPackagesCore(context, logger);
-}
-
 namespace {
 
 // librpm C handles owned via RAII. genRpmPackageFiles yields inside its loops;
@@ -322,17 +245,138 @@ using RpmtdPtr = std::unique_ptr<std::remove_pointer_t<rpmtd>, RpmtdDeleter>;
 
 } // namespace
 
-void genRpmPackageFiles(RowYield& yield, QueryContext& context) {
-  auto& logger = GLOGLogger::instance();
-  auto dropper = DropPrivileges::get();
-  if (!dropper->dropTo("nobody") && isUserAdmin()) {
-    logger.log(google::GLOG_WARNING,
-               "Cannot drop privileges for rpm_packages_files");
-    return;
+// Caller opens the rpmdb and `all_names` (every package) while privileged, so a
+// root-only /var/lib/rpm stays readable after the drop. A constrained query
+// frees it and does an indexed Name lookup per value instead of scanning.
+static QueryData scanRpmPackages(QueryContext& context,
+                                 Logger& logger,
+                                 rpmts ts,
+                                 RpmdbIteratorPtr all_names) {
+  QueryData results;
+
+  auto emitPackage = [&](Header header) {
+    Row r;
+    RpmtdPtr td(rpmtdNew());
+    r["name"] = getRpmAttribute(header, RPMTAG_NAME, td.get(), logger);
+    r["version"] = getRpmAttribute(header, RPMTAG_VERSION, td.get(), logger);
+    r["release"] = getRpmAttribute(header, RPMTAG_RELEASE, td.get(), logger);
+    r["source"] = getRpmAttribute(header, RPMTAG_SOURCERPM, td.get(), logger);
+    r["size"] = getRpmAttribute(header, RPMTAG_SIZE, td.get(), logger);
+    r["sha1"] = getRpmAttribute(header, RPMTAG_SHA1HEADER, td.get(), logger);
+    r["arch"] = getRpmAttribute(header, RPMTAG_ARCH, td.get(), logger);
+    r["epoch"] =
+        INTEGER(getRpmAttribute(header, RPMTAG_EPOCH, td.get(), logger));
+    r["install_time"] =
+        INTEGER(getRpmAttribute(header, RPMTAG_INSTALLTIME, td.get(), logger));
+    r["vendor"] = getRpmAttribute(header, RPMTAG_VENDOR, td.get(), logger);
+    r["package_group"] =
+        getRpmAttribute(header, RPMTAG_GROUP, td.get(), logger);
+    r["pid_with_namespace"] = "0";
+
+    results.push_back(r);
+  };
+
+  auto scan = [&](RpmdbIteratorPtr matches) {
+    Header header;
+    while ((header = rpmdbNextIterator(matches.get())) != nullptr) {
+      emitPackage(header);
+    }
+  };
+
+  if (context.constraints["name"].exists(EQUALS)) {
+    all_names.reset();
+    for (const auto& name : context.constraints["name"].getAll(EQUALS)) {
+      scan(RpmdbIteratorPtr(
+          rpmtsInitIterator(ts, RPMTAG_NAME, name.c_str(), name.size())));
+    }
+  } else {
+    scan(std::move(all_names));
   }
 
-  auto rpm_lock = RpmSession::lock();
+  return results;
+}
 
+// Core rpm_packages scan, opening the database itself. Privileges must
+// already be dropped by the caller; see genRpmPackagesImpl (namespace
+// worker). The host path in genRpmPackages opens the database before
+// dropping privileges instead.
+static QueryData genRpmPackagesCore(QueryContext& context, Logger& logger) {
+  // The following implementation uses http://rpm.org/api/4.11.1/
+  RpmSession rpm_session(logger);
+  if (!rpm_session.ok()) {
+    logger.vlog(1, "Cannot read RPM configuration files");
+    return {};
+  }
+
+  RpmtsPtr ts(rpmtsCreate());
+  RpmdbIteratorPtr all_names(
+      rpmtsInitIterator(ts.get(), RPMTAG_NAME, nullptr, 0));
+  return scanRpmPackages(context, logger, ts.get(), std::move(all_names));
+}
+
+// Namespace-worker entry point. generateInNamespace takes a plain function
+// pointer (so this can't be a lambda): the forked child keeps privileges to
+// enter the namespace, then drops here before touching the rpmdb.
+QueryData genRpmPackagesImpl(QueryContext& context, Logger& logger) {
+  auto dropper = DropPrivileges::get();
+  if (!dropper->dropToNobodyOrOverflow() && isUserAdmin()) {
+    logger.log(google::GLOG_WARNING, "Cannot drop privileges for rpm_packages");
+    return {};
+  }
+
+  return genRpmPackagesCore(context, logger);
+}
+
+QueryData genRpmPackages(QueryContext& context) {
+  if (hasNamespaceConstraint(context)) {
+    // Lock in the parent, not the worker: the child would inherit it locked by
+    // an absent thread. The worker keeps privileges to enter the namespace and
+    // drops inside genRpmPackagesImpl.
+    auto rpm_lock = RpmSession::lock();
+    return generateInNamespace(context, "rpm_packages", genRpmPackagesImpl);
+  }
+
+  auto& logger = GLOGLogger::instance();
+  auto rpm_lock = RpmSession::lock();
+  // The handle is declared first so that privileges are restored only after
+  // the librpm objects below are freed.
+  auto dropper = DropPrivileges::get();
+
+  // On the host, the RPM configuration and database are root-owned: open
+  // them before dropping privileges. The drop's `users` sub-query does not
+  // touch librpm, so it can run inside the global rpm critical section.
+  RpmSession rpm_session(logger);
+  if (!rpm_session.ok()) {
+    logger.vlog(1, "Cannot read RPM configuration files");
+    return {};
+  }
+
+  RpmtsPtr ts(rpmtsCreate());
+  // Open the rpmdb and Name index while privileged (this all-packages iterator
+  // primes both), so post-drop lookups read a root-only /var/lib/rpm;
+  // rpmtsOpenDB(O_RDONLY) alone leaves the index unprimed on Berkeley DB.
+  RpmdbIteratorPtr all_names(
+      rpmtsInitIterator(ts.get(), RPMTAG_NAME, nullptr, 0));
+
+  // The database is now open; parse it without privileges.
+  if (!dropper->dropToNobodyOrOverflow() && isUserAdmin()) {
+    logger.log(google::GLOG_WARNING, "Cannot drop privileges for rpm_packages");
+    return {};
+  }
+
+  return scanRpmPackages(context, logger, ts.get(), std::move(all_names));
+}
+
+void genRpmPackageFiles(RowYield& yield, QueryContext& context) {
+  auto& logger = GLOGLogger::instance();
+  auto rpm_lock = RpmSession::lock();
+  // The handle is declared first so that privileges are restored only after
+  // the librpm objects below are freed.
+  auto dropper = DropPrivileges::get();
+
+  // This table only reads the host's root-owned database. It is opened
+  // before dropping privileges so that databases only root can open are
+  // read, and is then parsed without privileges.
   RpmSession rpm_session(logger);
   if (!rpm_session.ok()) {
     logger.vlog(1, "Cannot read RPM configuration files");
@@ -340,25 +384,19 @@ void genRpmPackageFiles(RowYield& yield, QueryContext& context) {
   }
 
   RpmtsPtr ts(rpmtsCreate());
-  RpmdbIteratorPtr matches(
+  // Open the rpmdb and Name index while privileged (see scanRpmPackages): keeps
+  // a root-only /var/lib/rpm readable after the drop and primes the lookups.
+  RpmdbIteratorPtr all_names(
       rpmtsInitIterator(ts.get(), RPMTAG_NAME, nullptr, 0));
 
-  if (context.constraints["package"].exists(EQUALS)) {
-    auto packages = context.constraints["package"].getAll(EQUALS);
-    for (const auto& package : packages) {
-      // Limit RPM iterator to constraint values
-      if (rpmdbSetIteratorRE(
-              matches.get(), RPMTAG_NAME, RPMMIRE_STRCMP, package.c_str()) !=
-          0) {
-        logger.vlog(
-            1,
-            "Cannot add pattern: (" + package + ") to RPM iterator selector");
-      }
-    }
+  // The database is now open; parse it without privileges.
+  if (!dropper->dropToNobodyOrOverflow() && isUserAdmin()) {
+    logger.log(google::GLOG_WARNING,
+               "Cannot drop privileges for rpm_packages_files");
+    return;
   }
 
-  Header header;
-  while ((header = rpmdbNextIterator(matches.get())) != nullptr) {
+  auto emitFiles = [&](Header header) {
     RpmtdPtr td(rpmtdNew());
     RpmfiPtr fi(rpmfiNew(ts.get(), header, RPMTAG_BASENAMES, RPMFI_NOHEADER));
     std::string package_name =
@@ -367,12 +405,12 @@ void genRpmPackageFiles(RowYield& yield, QueryContext& context) {
     auto file_count = rpmfiFC(fi.get());
     if (file_count <= 0) {
       logger.vlog(1, "RPM package " + package_name + " contains 0 files");
-      continue;
+      return;
     } else if (file_count > MAX_RPM_FILES) {
       logger.vlog(1,
                   "RPM package " + package_name + " contains over " +
                       std::to_string(MAX_RPM_FILES) + " files");
-      continue;
+      return;
     }
 
     // Iterate over every file in this package.
@@ -399,6 +437,26 @@ void genRpmPackageFiles(RowYield& yield, QueryContext& context) {
 
       yield(std::move(r));
     }
+  };
+
+  auto scan = [&](RpmdbIteratorPtr matches) {
+    Header header;
+    while ((header = rpmdbNextIterator(matches.get())) != nullptr) {
+      emitFiles(header);
+    }
+  };
+
+  // `package` is `optimized`, so the whole IN list arrives in one call: an
+  // indexed Name lookup per value reads only matching headers, versus scanning
+  // every header and comparing.
+  if (context.constraints["package"].exists(EQUALS)) {
+    all_names.reset();
+    for (const auto& package : context.constraints["package"].getAll(EQUALS)) {
+      scan(RpmdbIteratorPtr(rpmtsInitIterator(
+          ts.get(), RPMTAG_NAME, package.c_str(), package.size())));
+    }
+  } else {
+    scan(std::move(all_names));
   }
 }
 } // namespace tables

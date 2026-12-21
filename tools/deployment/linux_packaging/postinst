@@ -8,9 +8,10 @@
 
 # Could be called by DPKG or RPM.
 # Handle the cases we want to hook or silently claim success.
+# DPKG passes "configure"; RPM passes 1 on install and 2 on upgrade.
 case "$1" in
-  configure|2)
-    : # Fall through to systemctl handle.
+  configure|1|2)
+    : # Fall through to install-time setup.
     ;;
   *)
     exit 0
