@@ -187,7 +187,11 @@ bool validateSocketDirectory(const std::string& socket_path,
              ++remainder) {
           target /= components[remainder].filename();
         }
-        path = target.lexically_normal();
+        // Keep ".." components: collapsing them before the symlinks that
+        // precede them are resolved would validate a different directory
+        // than the one bind() reaches. The walk lstat()s each prefix, so the
+        // kernel resolves any ".." against the real directory.
+        path = target;
         followed_symlink = true;
         break;
       }

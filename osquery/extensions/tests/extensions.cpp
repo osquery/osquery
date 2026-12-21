@@ -34,6 +34,7 @@
 #ifndef WIN32
 #include <grp.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #endif
 
@@ -343,6 +344,25 @@ TEST_F(ExtensionsTest, test_manager_socket_group_requires_safe_directory) {
   EXPECT_FALSE(pathExists(two_hop_socket).ok());
 
   resetExtensionManager(two_hop_socket);
+  // A ".." after a symlink must be resolved against the symlink's target:
+  // l -> safe_parent/h/../actual, with h pointing into the unsafe directory,
+  // binds in unsafe_hop_parent/actual. Short names keep the path within
+  // sun_path, so bind() cannot fail for an unrelated reason.
+  ASSERT_TRUE(fs::create_directory(safe_parent / "actual"));
+  ASSERT_TRUE(fs::create_directory(unsafe_hop_parent / "child"));
+  ASSERT_TRUE(fs::create_directory(unsafe_hop_parent / "actual"));
+  fs::create_directory_symlink(unsafe_hop_parent / "child", safe_parent / "h");
+  auto dotdot_link = safe_parent / "l";
+  fs::create_directory_symlink(safe_parent / "h" / ".." / "actual",
+                               dotdot_link);
+  auto dotdot_socket = (dotdot_link / "s").string();
+  ASSERT_LT(dotdot_socket.size(), sizeof(sockaddr_un::sun_path));
+  ASSERT_TRUE(startExtensionManager(dotdot_socket).ok());
+  ASSERT_TRUE(waitTimeoutOrShutdown(std::chrono::milliseconds(kTimeout)));
+  EXPECT_EQ(getShutdownExitCode(), EXIT_CATASTROPHIC);
+  EXPECT_FALSE(pathExists(unsafe_hop_parent / "actual" / "s").ok());
+
+  resetExtensionManager(dotdot_socket);
   ASSERT_EQ(::chmod(directory.c_str(), 01777), 0);
   ASSERT_TRUE(startExtensionManager(directory_socket).ok());
   ASSERT_TRUE(waitTimeoutOrShutdown(std::chrono::milliseconds(kTimeout)));
