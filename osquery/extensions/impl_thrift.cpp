@@ -17,8 +17,9 @@
 #include <thrift/server/TThreadedServer.h>
 #include <thrift/transport/TBufferTransports.h>
 
-#ifdef WIN32
 #include <osquery/filesystem/fileops.h>
+
+#ifdef WIN32
 #include <osquery/utils/system/windows/users_groups_helpers.h>
 #include <thrift/transport/TPipe.h>
 #include <thrift/transport/TPipeServer.h>
@@ -65,23 +66,9 @@ using TPlatformSocket = TSocket;
 class ThriftServerEventHandler : public TServerEventHandler,
                                  boost::noncopyable {
  public:
-  explicit ThriftServerEventHandler(const std::string& socket_path)
-      : server_is_listening_{false}, socket_path_{socket_path} {}
+  ThriftServerEventHandler() : server_is_listening_{false} {}
 
   void preServe() override {
-#ifndef WIN32
-    // The Thrift server socket was created by listen() just before this
-    // callback, with permissions derived from the process umask. Restrict it
-    // to the owner, like the Windows named pipe SDDL restricts access to
-    // SYSTEM and Administrators, so that only processes running as the
-    // daemon's user can speak to the extension manager.
-    if (!socket_path_.empty() &&
-        !platformChmod(socket_path_, S_IRUSR | S_IWUSR)) {
-      LOG(ERROR) << "Failed to restrict permissions on the extension socket: "
-                 << socket_path_;
-    }
-#endif
-
     boost::unique_lock<boost::mutex> lock(m_);
     server_is_listening_ = true;
     server_is_listening_cv_.notify_all();
@@ -114,7 +101,6 @@ class ThriftServerEventHandler : public TServerEventHandler,
   boost::condition_variable server_is_listening_cv_;
   boost::mutex m_;
   bool server_is_listening_;
-  std::string socket_path_;
 };
 
 class ExtensionHandler : virtual public extensions::ExtensionIf,
@@ -367,7 +353,22 @@ void ExtensionRunnerInterface::connect() {
   server_->transport = std::make_shared<TPlatformServerSocket>(
       path_, bufsize, TPIPE_SERVER_MAX_CONNS_DEFAULT, securityDescriptor);
 #else
-  server_->transport = std::make_shared<TPlatformServerSocket>(path_);
+  auto server_socket = std::make_shared<TPlatformServerSocket>(path_);
+
+  // bind() creates the socket with permissions derived from the process
+  // umask. Restrict it to the owner, as the Windows named pipe's SDDL
+  // restricts access to SYSTEM and Administrators, so that only processes
+  // running as the daemon's user can speak to the extension manager. Thrift
+  // runs this callback after bind() and before listen(), so the socket never
+  // accepts a connection with the wider permissions.
+  server_socket->setListenCallback([path = path_](THRIFT_SOCKET) {
+    if (!platformChmodSocket(path, S_IRUSR | S_IWUSR)) {
+      LOG(ERROR) << "Failed to restrict permissions on the extension socket: "
+                 << path;
+    }
+  });
+
+  server_->transport = server_socket;
 #endif
 
   // Construct the service's transport, protocol, thread pool.
@@ -378,8 +379,7 @@ void ExtensionRunnerInterface::connect() {
   server_->server = std::make_shared<TThreadedServer>(
       server_->processor, server_->transport, transport_fac, protocol_fac);
 
-  server_->server_event_handler =
-      std::make_shared<ThriftServerEventHandler>(path_);
+  server_->server_event_handler = std::make_shared<ThriftServerEventHandler>();
   server_->server->setServerEventHandler(server_->server_event_handler);
 }
 

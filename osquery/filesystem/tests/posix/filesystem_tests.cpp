@@ -7,12 +7,17 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <cerrno>
+#include <cstring>
+
 #include <boost/filesystem.hpp>
 
 #include <gtest/gtest.h>
 
 #include <fcntl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <osquery/filesystem/fileops.h>
@@ -177,4 +182,63 @@ TEST_F(PosixFilesystemTests, test_regular_only_refuses_device_and_directory) {
     EXPECT_FALSE(file.isValid()) << path;
   }
 }
+namespace {
+
+mode_t permissionsOf(const fs::path& path) {
+  struct stat path_stat{};
+  EXPECT_EQ(::lstat(path.c_str(), &path_stat), 0) << path;
+  return path_stat.st_mode & 07777;
+}
+
+} // namespace
+
+TEST_F(PosixFilesystemTests, test_chmod_socket_changes_a_socket) {
+  auto dir = fs::temp_directory_path() /
+             fs::unique_path("osquery.chmod_socket.%%%%-%%%%");
+  ASSERT_TRUE(fs::create_directories(dir));
+  auto socket_path = dir / "s";
+
+  struct sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  ASSERT_LT(socket_path.string().size(), sizeof(address.sun_path));
+  std::strncpy(
+      address.sun_path, socket_path.c_str(), sizeof(address.sun_path) - 1);
+
+  int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  ASSERT_GE(fd, 0);
+  auto old_mask = ::umask(0);
+  int bound =
+      ::bind(fd, reinterpret_cast<struct sockaddr*>(&address), sizeof(address));
+  ::umask(old_mask);
+  ASSERT_EQ(bound, 0) << std::strerror(errno);
+  EXPECT_NE(permissionsOf(socket_path), 0600);
+
+  EXPECT_TRUE(platformChmodSocket(socket_path.string(), S_IRUSR | S_IWUSR));
+  EXPECT_EQ(permissionsOf(socket_path), 0600);
+
+  ::close(fd);
+  fs::remove_all(dir);
+}
+
+TEST_F(PosixFilesystemTests, test_chmod_socket_refuses_other_files) {
+  auto dir = fs::temp_directory_path() /
+             fs::unique_path("osquery.chmod_socket.%%%%-%%%%");
+  ASSERT_TRUE(fs::create_directories(dir));
+
+  // A regular file, and a symlink to it where the socket should be.
+  auto file_path = dir / "file";
+  ASSERT_TRUE(writeTextFile(file_path, "content", 0644).ok());
+  ASSERT_EQ(::chmod(file_path.c_str(), 0644), 0);
+  auto link_path = dir / "link";
+  fs::create_symlink(file_path, link_path);
+
+  EXPECT_FALSE(platformChmodSocket(link_path.string(), S_IRUSR | S_IWUSR));
+  EXPECT_FALSE(platformChmodSocket(file_path.string(), S_IRUSR | S_IWUSR));
+  EXPECT_FALSE(
+      platformChmodSocket((dir / "missing").string(), S_IRUSR | S_IWUSR));
+  EXPECT_EQ(permissionsOf(file_path), 0644);
+
+  fs::remove_all(dir);
+}
+
 } // namespace osquery
