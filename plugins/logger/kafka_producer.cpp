@@ -196,8 +196,15 @@ void KafkaProducerPlugin::logDeliveryIssues() {
 }
 
 void KafkaProducerPlugin::flushMessages() {
-  WriteLock lock(producerMutex_);
-  rd_kafka_flush(producer_.get(), 3 * 1000);
+  {
+    WriteLock lock(producerMutex_);
+    rd_kafka_flush(producer_.get(), 3 * 1000);
+  }
+
+  // rd_kafka_flush invokes the delivery callback under the mutex, the same
+  // as rd_kafka_poll. Report what it recorded after releasing it, so the
+  // final flush's failures are logged too.
+  logDeliveryIssues();
 }
 
 void KafkaProducerPlugin::pollKafka() {
