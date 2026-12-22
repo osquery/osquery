@@ -431,6 +431,7 @@ function(generateTestsIntegrationTablesTestsTest)
       "memoryDevices.test_sanity"
       "Secureboot.test_sanity"
       "cpuInfo.test_sanity"
+      "FileTests.test_namespace_constraint"
     )
 
     set(gtest_filter "")
