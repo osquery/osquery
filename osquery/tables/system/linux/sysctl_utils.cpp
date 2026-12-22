@@ -7,46 +7,91 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <algorithm>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include <boost/algorithm/string/trim.hpp>
+#include <boost/filesystem.hpp>
 
 #include <osquery/core/tables.h>
 #include <osquery/filesystem/filesystem.h>
 #include <osquery/tables/system/posix/sysctl_utils.h>
 #include <osquery/utils/conversions/split.h>
-#include <osquery/utils/mutex.h>
 
 namespace fs = boost::filesystem;
 
 namespace osquery {
 namespace tables {
 
-const std::string kSystemControlPath = "/proc/sys/";
+namespace {
 
-void genControlInfo(const std::string& mib_path,
-                    QueryData& results,
-                    const std::map<std::string, std::string>& config) {
+const std::string kSystemControlPath = "/proc/sys";
+
+bool isValidControlName(const std::string& name) {
+  if (name.empty() || name.front() == '.' || name.back() == '.') {
+    return false;
+  }
+
+  if (name.find("..") != std::string::npos) {
+    return false;
+  }
+
+  for (const auto c : name) {
+    if (c == '/' || c == '\\' || static_cast<unsigned char>(c) < 0x20) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string controlNameFromPath(const fs::path& root, const fs::path& path) {
+  auto relative = path.lexically_relative(root);
+  auto name = relative.generic_string();
+  if (name.empty() || name == "." || name == ".." ||
+      name.rfind("../", 0) == 0) {
+    return {};
+  }
+
+  std::replace(name.begin(), name.end(), '/', '.');
+  return name;
+}
+
+} // namespace
+
+void genControlInfoUnder(const std::string& root,
+                         const std::string& mib_path,
+                         QueryData& results,
+                         const std::map<std::string, std::string>& config) {
   if (isDirectory(mib_path).ok()) {
-    // Iterate through the subitems and items.
-    std::vector<std::string> items;
-    if (listDirectoriesInDirectory(mib_path, items).ok()) {
-      for (const auto& item : items) {
-        genControlInfo(item, results, config);
+    // List directories and files separately; reusing one vector would make
+    // the second loop recurse into every subdirectory again.
+    std::vector<std::string> subdirectories;
+    if (listDirectoriesInDirectory(mib_path, subdirectories).ok()) {
+      for (const auto& subdirectory : subdirectories) {
+        genControlInfoUnder(root, subdirectory, results, config);
       }
     }
 
-    if (listFilesInDirectory(mib_path, items).ok()) {
-      for (const auto& item : items) {
-        genControlInfo(item, results, config);
+    std::vector<std::string> files;
+    if (listFilesInDirectory(mib_path, files).ok()) {
+      for (const auto& file : files) {
+        genControlInfoUnder(root, file, results, config);
       }
     }
     return;
   }
 
   // This is a file (leaf-control).
-  Row r;
-  r["name"] = mib_path.substr(kSystemControlPath.size());
+  auto name = controlNameFromPath(fs::path(root), fs::path(mib_path));
+  if (name.empty()) {
+    return;
+  }
 
-  std::replace(r["name"].begin(), r["name"].end(), '/', '.');
+  Row r;
+  r["name"] = std::move(name);
   // No known way to convert name MIB to int array.
   r["subsystem"] = osquery::split(r.at("name"), ".")[0];
 
@@ -61,7 +106,13 @@ void genControlInfo(const std::string& mib_path,
     r["config_value"] = config.at(r.at("name"));
   }
   r["type"] = "string";
-  results.push_back(r);
+  results.push_back(std::move(r));
+}
+
+void genControlInfo(const std::string& mib_path,
+                    QueryData& results,
+                    const std::map<std::string, std::string>& config) {
+  genControlInfoUnder(kSystemControlPath, mib_path, results, config);
 }
 
 void genControlInfo(int* oid,
@@ -78,7 +129,7 @@ void genAllControls(QueryData& results,
                     const std::string& subsystem) {
   // Linux sysctl subsystems are directories in /proc
   std::vector<std::string> subsystems;
-  if (!listDirectoriesInDirectory("/proc/sys", subsystems).ok()) {
+  if (!listDirectoriesInDirectory(kSystemControlPath, subsystems).ok()) {
     return;
   }
 
@@ -88,19 +139,31 @@ void genAllControls(QueryData& results,
       // Request is limiting subsystem.
       continue;
     }
-    genControlInfo(sub, results, config);
+    genControlInfoUnder(kSystemControlPath, sub, results, config);
   }
+}
+
+void genControlInfoFromNameUnder(
+    const std::string& root,
+    const std::string& name,
+    QueryData& results,
+    const std::map<std::string, std::string>& config) {
+  if (!isValidControlName(name)) {
+    return;
+  }
+
+  // Convert '.'-tokenized name to path.
+  std::string name_path = name;
+  std::replace(name_path.begin(), name_path.end(), '.', '/');
+  auto mib_path = fs::path(root) / name_path;
+
+  genControlInfoUnder(root, mib_path.string(), results, config);
 }
 
 void genControlInfoFromName(const std::string& name,
                             QueryData& results,
                             const std::map<std::string, std::string>& config) {
-  // Convert '.'-tokenized name to path.
-  std::string name_path = name;
-  std::replace(name_path.begin(), name_path.end(), '.', '/');
-  auto mib_path = fs::path(kSystemControlPath) / name_path;
-
-  genControlInfo(mib_path.string(), results, config);
+  genControlInfoFromNameUnder(kSystemControlPath, name, results, config);
 }
 }
 }
