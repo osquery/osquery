@@ -29,6 +29,21 @@
 namespace osquery {
 namespace tables {
 
+// Append the part of the list file name that comes from the suite. APT treats a
+// suite as an exact path, outside of "dists", only when it ends with a slash
+// (see sources.list(5)). Others can hold slashes, as "buster/updates" does.
+static void addSuiteToCacheFile(const std::string& suite,
+                                AptSource& apt_source) {
+  if (suite.back() != '/') {
+    apt_source.cache_file.push_back("dists");
+  }
+
+  auto path = boost::trim_right_copy_if(suite, boost::is_any_of("/"));
+  if (!path.empty()) {
+    apt_source.cache_file.push_back(path);
+  }
+}
+
 Status parseAptSourceLine(const std::string& input_line,
                           AptSource& apt_source) {
   // attempts to follow conventions in this doc
@@ -107,14 +122,7 @@ Status parseAptSourceLine(const std::string& input_line,
   // Construct the source 'name' from uri and suite.
   apt_source.name += ' ' + suite;
 
-  auto suite_parts = osquery::split(suite, "/");
-  if (suite_parts.size() == 1) { // this means it is a dists format
-    apt_source.cache_file.push_back(suite);
-    apt_source.cache_file.insert(apt_source.cache_file.begin() + 1, "dists");
-  } else {
-    apt_source.cache_file.insert(
-        apt_source.cache_file.end(), suite_parts.begin(), suite_parts.end());
-  }
+  addSuiteToCacheFile(suite, apt_source);
 
   return Status::success();
 }
@@ -314,21 +322,12 @@ Status parseDeb822Block(const std::string& input_block,
     auto proto_end = uri.find("://");
     auto name = uri.substr(proto_end + 3);
     for (const auto& suite : suites) {
-      auto suite_parts = osquery::split(suite, "/");
       AptSource apt_source;
 
       apt_source.base_uri = uri;
       apt_source.name = name + ' ' + suite;
       apt_source.cache_file.push_back(name);
-
-      if (suite_parts.size() == 1) {
-        apt_source.cache_file.push_back("dists");
-        apt_source.cache_file.push_back(suite);
-      } else {
-        apt_source.cache_file.insert(apt_source.cache_file.end(),
-                                     suite_parts.begin(),
-                                     suite_parts.end());
-      }
+      addSuiteToCacheFile(suite, apt_source);
 
       apt_sources.push_back(apt_source);
     }
