@@ -7,9 +7,11 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <boost/algorithm/string/trim.hpp>
 #include <boost/property_tree/ini_parser.hpp>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 
 #include <osquery/core/tables.h>
 #include <osquery/filesystem/filesystem.h>
@@ -25,12 +27,44 @@ const std::string kYumConf{"/etc/yum.conf"};
 const std::string kYumReposDir{"/etc/yum.repos.d"};
 const std::string kYumConfigFileExtension{".repo"};
 
+// An indented line after an option continues its value, as in a baseurl or
+// gpgkey with one URL per line, and dnf reads it. Boost's INI parser rejects
+// such a line, and the whole file with it, so join it to the option first.
+static std::string joinContinuationLines(std::istream& source) {
+  std::string content;
+  std::string line;
+  bool in_option = false;
+
+  while (std::getline(source, line)) {
+    auto start = line.find_first_not_of(" \t\r");
+    if (in_option && start != std::string::npos && start > 0 &&
+        line[start] != '[') {
+      auto end = line.find_last_not_of(" \t\r");
+      content += " " + line.substr(start, end - start + 1);
+      continue;
+    }
+
+    if (!line.empty() && start == std::string::npos) {
+      // A line of only whitespace does not end the option.
+      continue;
+    }
+
+    in_option =
+        start == 0 && line[0] != '#' && line[0] != ';' && line[0] != '[';
+    boost::algorithm::trim_right(line);
+    content += "\n" + line;
+  }
+
+  return content;
+}
+
 void parseYumConf(const std::string& source_filename,
                   std::istream& source,
                   QueryData& results,
                   std::string& repos_dir) {
   boost::property_tree::ptree tree;
-  boost::property_tree::ini_parser::read_ini(source, tree);
+  std::istringstream joined(joinContinuationLines(source));
+  boost::property_tree::ini_parser::read_ini(joined, tree);
   repos_dir = tree.get("main.reposdir", kYumReposDir);
 
   for (auto it1 : tree) {
