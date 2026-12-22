@@ -22,6 +22,8 @@
 #include <osquery/filesystem/filesystem.h>
 #include <osquery/logger/logger.h>
 #include <osquery/process/process.h>
+#include <osquery/utils/scope_guard.h>
+#include <osquery/utils/system/env.h>
 
 #include "osquery/filesystem/fileops.h"
 #include "osquery/tests/test_util.h"
@@ -160,6 +162,40 @@ TEST_F(PermissionsTests, test_nobody_drop) {
   // Now that the dropper is gone, the effective user/group should be restored.
   EXPECT_EQ(geteuid(), getuid());
   EXPECT_EQ(getegid(), getgid());
+}
+
+TEST_F(PermissionsTests, test_osquery_home_directory_not_owned) {
+  if (getuid() != 0) {
+    LOG(WARNING) << "Not root, skipping osquery home directory testing";
+    return;
+  }
+
+  // sudo can keep the user's HOME, and root must not use a ~/.osquery there,
+  // not even one that root owns, since that user can replace it.
+  // osqueryHomeDirectory() caches its answer, so this is the only test here
+  // that calls it.
+  auto nobody = getpwnam("nobody");
+  ASSERT_NE(nobody, nullptr);
+  ASSERT_EQ(0, chown(perm_path_.c_str(), nobody->pw_uid, nobody->pw_gid));
+  auto osquery_dir = perm_path_ / ".osquery";
+  ASSERT_TRUE(fs::create_directory(osquery_dir));
+
+  auto saved_home = getEnvVar("HOME");
+  ASSERT_TRUE(setEnvVar("HOME", perm_path_.string()));
+  auto const restore_home = scope_guard::create([&saved_home]() {
+    if (saved_home.is_initialized()) {
+      setEnvVar("HOME", *saved_home);
+    } else {
+      unsetEnvVar("HOME");
+    }
+  });
+
+  auto home = osqueryHomeDirectory();
+  EXPECT_NE(home, osquery_dir.string());
+
+  // Remove the private temporary directory it falls back to.
+  boost::system::error_code ec;
+  fs::remove_all(home, ec);
 }
 
 std::string kMultiThreadPermissionPath;

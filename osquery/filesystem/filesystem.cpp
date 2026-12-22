@@ -765,11 +765,33 @@ const std::string& osqueryHomeDirectory() {
       // This directory holds the shell database and the shell's extensions
       // socket, so create it without group or other access rather than
       // whatever the umask happens to allow.
+#ifdef WIN32
       if (isWritable(osquery_dir) ||
           platformCreatePrivateDir(osquery_dir).ok()) {
         homedir = osquery_dir.make_preferred().string();
         return homedir;
       }
+#else
+      // sudo can keep the user's HOME, and whoever owns HOME can replace
+      // ~/.osquery. So only use it when the effective user owns HOME, and
+      // ~/.osquery is a real directory that user owns. Keep it private.
+      struct stat sb;
+      if (::stat(userdir->c_str(), &sb) == 0 && S_ISDIR(sb.st_mode) &&
+          sb.st_uid == ::geteuid()) {
+        if (::lstat(osquery_dir.c_str(), &sb) == 0) {
+          if (S_ISDIR(sb.st_mode) && sb.st_uid == ::geteuid() &&
+              ((sb.st_mode & 0777) == S_IRWXU ||
+               ::chmod(osquery_dir.c_str(), S_IRWXU) == 0)) {
+            homedir = osquery_dir.make_preferred().string();
+            return homedir;
+          }
+          // Not ours, or not a directory: use the private temp fallback below.
+        } else if (platformCreatePrivateDir(osquery_dir).ok()) {
+          homedir = osquery_dir.make_preferred().string();
+          return homedir;
+        }
+      }
+#endif
     }
 
     // Fail over to a temporary directory (used for the shell). The parent is

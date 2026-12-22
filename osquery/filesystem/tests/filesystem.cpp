@@ -1316,6 +1316,9 @@ TEST_F(FilesystemTests, test_osquery_home_directory_is_private) {
   // first call.
   auto home = test_working_dir_ / "home";
   ASSERT_TRUE(fs::create_directories(home));
+  // A symlinked ~/.osquery is not used, even one to a directory this user owns.
+  ASSERT_TRUE(fs::create_directory(test_working_dir_ / "elsewhere"));
+  fs::create_symlink(test_working_dir_ / "elsewhere", home / ".osquery");
 
   auto saved_home = getEnvVar("HOME");
   ASSERT_TRUE(setEnvVar("HOME", home.string()));
@@ -1328,7 +1331,12 @@ TEST_F(FilesystemTests, test_osquery_home_directory_is_private) {
   });
 
   auto osquery_home = osqueryHomeDirectory();
-  ASSERT_EQ(osquery_home, (home / ".osquery").string());
+  ASSERT_NE(osquery_home, (home / ".osquery").string());
+  // It falls back to a new private directory under the temp directory.
+  auto const remove_home = scope_guard::create([&osquery_home]() {
+    boost::system::error_code ec;
+    fs::remove_all(osquery_home, ec);
+  });
 
   struct stat sb;
   ASSERT_EQ(0, ::stat(osquery_home.c_str(), &sb));
