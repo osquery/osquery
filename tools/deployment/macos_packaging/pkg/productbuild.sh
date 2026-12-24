@@ -72,9 +72,18 @@ function parse_args() {
 }
 
 function root_build() {
+  local script_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+  # --component-plist disables BundleIsRelocatable for osquery.app: pkgbuild
+  # otherwise emits a <relocate> element, letting the installer redirect the
+  # install to wherever a bundle with a matching identifier already exists.
+  # The LaunchDaemon plist and the osqueryctl/osqueryi symlinks all hardcode
+  # /opt/osquery/lib, so a relocated install is always a broken install.
   pkgbuild \
     --root "$PKG_ROOT" \
     --identifier "$PKG_IDENTIFIER" \
+    --component-plist "${script_dir}/components.plist" \
     --scripts "$PKG_SCRIPTS" \
     --version "$PKG_VERSION" \
     --install-location "$PKG_INSTALL_LOCATION" \
