@@ -24,9 +24,12 @@ target_link_libraries(osquery_experiments_loader PUBLIC
   thirdparty_boost
 )
 
-if(PLATFORM_LINUX)
+if(PLATFORM_LINUX AND OSQUERY_BUILD_BPF)
   target_link_libraries(osquery_experiments_loader PUBLIC
     osquery_experiments_linuxevents
+  )
+  target_compile_definitions(osquery_experiments_loader PRIVATE
+    OSQUERY_BUILD_LINUXEVENTS=1
   )
 endif()
 
