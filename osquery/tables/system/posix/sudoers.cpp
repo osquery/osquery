@@ -8,6 +8,7 @@
  */
 
 #include <locale>
+#include <set>
 #include <vector>
 
 #include <boost/algorithm/string.hpp>
@@ -54,11 +55,24 @@ static std::string::size_type findHeaderEnd(const std::string& line) {
   return std::string::npos;
 }
 
-void genSudoersFile(const std::string& filename,
-                    unsigned int level,
-                    QueryData& results) {
+static void genSudoersFile(const std::string& filename,
+                           unsigned int level,
+                           std::set<std::string>& visited,
+                           QueryData& results) {
   if (level > kMaxNest) {
     TLOG << "sudoers file recursion maximum reached";
+    return;
+  }
+
+  // A file that is reached again, through a loop or a second include of the
+  // same file, would otherwise be walked once per path to it. Two include
+  // edges back to the same file make that exponential, and kMaxNest only
+  // bounds the depth, so read each file once per query.
+  boost::system::error_code ec;
+  auto canonical = fs::weakly_canonical(fs::path(filename), ec);
+  auto key = ec ? filename : canonical.string();
+  if (!visited.insert(key).second) {
+    TLOG << "sudoers file already read, skipping: " << filename;
     return;
   }
 
@@ -158,7 +172,7 @@ void genSudoersFile(const std::string& filename,
           continue;
         }
 
-        genSudoersFile(inc_file, ++level, results);
+        genSudoersFile(inc_file, level + 1, visited, results);
       }
     }
     if (is_include) {
@@ -168,9 +182,16 @@ void genSudoersFile(const std::string& filename,
         rule_details = path.string();
       }
 
-      genSudoersFile(rule_details, ++level, results);
+      genSudoersFile(rule_details, level + 1, visited, results);
     }
   }
+}
+
+void genSudoersFile(const std::string& filename,
+                    unsigned int level,
+                    QueryData& results) {
+  std::set<std::string> visited;
+  genSudoersFile(filename, level, visited, results);
 }
 
 QueryData genSudoers(QueryContext& context) {
