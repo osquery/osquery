@@ -10,6 +10,7 @@
 #include <osquery/filesystem/fileops.h>
 #include <osquery/filesystem/filesystem.h>
 
+#include <errno.h>
 #include <glob.h>
 #include <pwd.h>
 #include <stdio.h>
@@ -425,6 +426,45 @@ bool platformSetSafeDbPerms(const std::string& path) {
 
 bool platformChmod(const std::string& path, mode_t perms) {
   return (::chmod(path.c_str(), perms) == 0);
+}
+
+bool platformChmodSocket(const std::string& path, mode_t perms) {
+#ifdef __linux__
+  // An O_PATH descriptor refers to whatever is at the path, a symlink
+  // included, without opening it. Changing the permissions through its
+  // /proc/self/fd entry then applies to that same file, whatever the path
+  // names by then. Linux has no chmod that takes a path and does not follow
+  // symlinks.
+  int fd = ::open(path.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (fd >= 0) {
+    struct stat fd_stat;
+    bool is_socket = ::fstat(fd, &fd_stat) == 0 && S_ISSOCK(fd_stat.st_mode);
+    auto fd_path = "/proc/self/fd/" + std::to_string(fd);
+    bool changed = is_socket && ::chmod(fd_path.c_str(), perms) == 0;
+    int chmod_errno = errno;
+    ::close(fd);
+
+    // Without /proc, fall through to the check below.
+    if (changed || !is_socket || chmod_errno != ENOENT) {
+      return changed;
+    }
+  }
+
+  struct stat path_stat;
+  if (::lstat(path.c_str(), &path_stat) != 0 || !S_ISSOCK(path_stat.st_mode)) {
+    return false;
+  }
+  return ::chmod(path.c_str(), perms) == 0;
+#else
+  struct stat path_stat;
+  if (::lstat(path.c_str(), &path_stat) != 0 || !S_ISSOCK(path_stat.st_mode)) {
+    return false;
+  }
+
+  // If a symlink replaces the socket after the check, this changes the
+  // symlink's own permissions, not those of the file it points to.
+  return ::fchmodat(AT_FDCWD, path.c_str(), perms, AT_SYMLINK_NOFOLLOW) == 0;
+#endif
 }
 
 Status platformCreatePrivateDir(const fs::path& path) {
