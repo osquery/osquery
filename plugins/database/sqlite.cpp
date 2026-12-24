@@ -272,24 +272,30 @@ Status SQLiteDatabasePlugin::scan(const std::string& domain,
                                   std::vector<std::string>& results,
                                   const std::string& prefix,
                                   uint64_t max) const {
-  QueryData _results;
-  char* err = nullptr;
-
+  // The prefix is bound rather than pasted into a LIKE pattern, which failed on
+  // a quote, ignored case and treated '%' and '_' as wildcards.
   std::string q =
-      "select key from " + domain + " where key LIKE '" + prefix + "%'";
+      "select key from " + domain + " where substr(key, 1, length(?1)) = ?1";
   if (max > 0) {
     q += " limit " + std::to_string(max);
   }
-  sqlite3_exec(db_, q.c_str(), getData, &_results, &err);
-  if (err != nullptr) {
-    sqlite3_free(err);
+  sqlite3_stmt* stmt = nullptr;
+  if (sqlite3_prepare_v2(db_, q.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+    sqlite3_finalize(stmt);
+    return Status::failure(sqlite3_errmsg(db_));
   }
+  sqlite3_bind_text(
+      stmt, 1, prefix.data(), static_cast<int>(prefix.size()), SQLITE_STATIC);
 
-  // Only assign value if the query found a result.
-  for (auto& r : _results) {
-    results.push_back(std::move(r["key"]));
+  int rc;
+  while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    auto key = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+    if (key != nullptr) {
+      results.emplace_back(key, sqlite3_column_bytes(stmt, 0));
+    }
   }
-
-  return Status::success();
+  sqlite3_finalize(stmt);
+  return rc == SQLITE_DONE ? Status::success()
+                           : Status::failure("Failed to scan " + domain);
 }
 } // namespace osquery
