@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <boost/algorithm/hex.hpp>
+#include <boost/endian/conversion.hpp>
 #include <gtest/gtest.h>
 
 #include <osquery/tables/system/linux/tpm_info.h>
@@ -23,9 +24,9 @@ namespace tables {
 namespace {
 
 void putUint32(std::string& out, std::uint32_t value) {
-  for (int shift = 24; shift >= 0; shift -= 8) {
-    out.push_back(static_cast<char>(value >> shift));
-  }
+  unsigned char bytes[4];
+  boost::endian::store_big_u32(bytes, value);
+  out.append(reinterpret_cast<const char*>(bytes), sizeof(bytes));
 }
 
 /// A TPM2_GetCapability(TPM_CAP_TPM_PROPERTIES) response holding `properties`.

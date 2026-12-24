@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include <boost/algorithm/string/trim.hpp>
+#include <boost/endian/conversion.hpp>
 #include <boost/filesystem.hpp>
 
 #include <osquery/core/tables.h>
@@ -37,6 +38,7 @@ constexpr std::uint16_t kTpmStNoSessions{0x8001};
 constexpr std::uint32_t kTpmCcGetCapability{0x0000017A};
 constexpr std::uint32_t kTpmCapTpmProperties{0x00000006};
 constexpr std::size_t kTpmHeaderSize{10};
+// The kernel's TPM_BUFSIZE: no TPM device returns a larger response.
 constexpr std::size_t kTpmMaxResponseSize{4096};
 
 // Fixed properties.
@@ -61,29 +63,27 @@ constexpr std::uint32_t kStartupClearEhEnable{1u << 2};
 // one property per response for every property the table uses.
 constexpr int kMaxCapabilityRequests{16};
 
+// TPM commands and responses are big-endian.
 void putUint16(std::string& out, std::uint16_t value) {
-  out.push_back(static_cast<char>(value >> 8));
-  out.push_back(static_cast<char>(value));
+  unsigned char bytes[2];
+  boost::endian::store_big_u16(bytes, value);
+  out.append(reinterpret_cast<const char*>(bytes), sizeof(bytes));
 }
 
 void putUint32(std::string& out, std::uint32_t value) {
-  for (int shift = 24; shift >= 0; shift -= 8) {
-    out.push_back(static_cast<char>(value >> shift));
-  }
+  unsigned char bytes[4];
+  boost::endian::store_big_u32(bytes, value);
+  out.append(reinterpret_cast<const char*>(bytes), sizeof(bytes));
 }
 
 std::uint16_t getUint16(const std::string& in, std::size_t offset) {
-  return static_cast<std::uint16_t>(
-      (static_cast<unsigned char>(in[offset]) << 8) |
-      static_cast<unsigned char>(in[offset + 1]));
+  return boost::endian::load_big_u16(
+      reinterpret_cast<const unsigned char*>(in.data()) + offset);
 }
 
 std::uint32_t getUint32(const std::string& in, std::size_t offset) {
-  std::uint32_t value = 0;
-  for (std::size_t i = 0; i < 4; ++i) {
-    value = (value << 8) | static_cast<unsigned char>(in[offset + i]);
-  }
-  return value;
+  return boost::endian::load_big_u32(
+      reinterpret_cast<const unsigned char*>(in.data()) + offset);
 }
 
 /// The four bytes of a TPM 2.0 string property, without NULs and padding.
@@ -138,8 +138,12 @@ Status transmitToDevice(int fd,
   do {
     written = ::write(fd, command.data(), command.size());
   } while (written < 0 && errno == EINTR);
-  if (written != static_cast<ssize_t>(command.size())) {
+  if (written < 0) {
     return Status::failure("write failed: errno " + std::to_string(errno));
+  }
+  if (written != static_cast<ssize_t>(command.size())) {
+    return Status::failure("short write: " + std::to_string(written) + " of " +
+                           std::to_string(command.size()) + " bytes");
   }
 
   response.resize(kTpmMaxResponseSize);
@@ -170,6 +174,8 @@ void genTpm2Info(const std::string& name, Row& row) {
   Tpm2Properties properties;
   auto status =
       tpm2ReadProperties(send, kTpm2PtFixed, kTpm2PtFixedCount, properties);
+  // A TPM that just failed a request, or sent a malformed response, isn't
+  // sent another; the state columns then stay empty.
   if (status.ok()) {
     status = tpm2ReadProperties(send, kTpm2PtVar, 2, properties);
   }
@@ -443,6 +449,8 @@ QueryData genTpmInfo(QueryContext& context) {
       // Only TPM 1.2 devices have a caps attribute.
       genTpm12Info(dir, caps, row);
     } else {
+      // The fallback for when /dev/tpmrmN can't be read. genTpm2Info replaces
+      // it with the full version (e.g. "2.0, 0, 1.83") when it can.
       if (readAttribute(dir / "tpm_version_major") == "2") {
         row["spec_version"] = "2.0";
       }
