@@ -8,6 +8,7 @@
  */
 
 #include <gflags/gflags.h>
+#include <glog/logging.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -23,6 +24,7 @@
 #include <osquery/core/system.h>
 #include <osquery/database/database.h>
 #include <osquery/registry/registry_interface.h>
+#include <osquery/utils/json/json.h>
 #include <osquery/utils/status/status.h>
 
 #include "plugins/logger/kafka_producer.h"
@@ -43,9 +45,16 @@ class MockKafkaProducerPlugin : public KafkaProducerPlugin {
     queryToTopics_ = m;
   }
 
+  void setStatusTopic(rd_kafka_topic_t* topic) {
+    statusTopic_ = topic;
+  }
+
  protected:
   Status publishMsg(rd_kafka_topic_t* topic,
                     const std::string& payload) override {
+    if (failPublish_) {
+      return Status(1, "Kafka unreachable");
+    }
     if (publishedMsgs_.find(topic) == publishedMsgs_.end()) {
       std::vector<std::string> msgs;
       publishedMsgs_[topic] = msgs;
@@ -67,6 +76,7 @@ class MockKafkaProducerPlugin : public KafkaProducerPlugin {
  public:
   std::map<rd_kafka_topic_t*, std::vector<std::string>> publishedMsgs_;
 
+  bool failPublish_{false};
   std::atomic<int> timesFlushed_;
 
   std::atomic<int> timesPolled_;
@@ -353,6 +363,190 @@ TEST_F(KafkaProducerPluginTest, logString_multi_topic_happy_path) {
   EXPECT_EQ(expected, mkpp.publishedMsgs_[topic3]);
 
   EXPECT_TRUE(mkpp.timesPolled_.load() == 8);
+}
+
+TEST_F(KafkaProducerPluginTest, usesLogStatus_reflects_status_topic) {
+  MockKafkaProducerPlugin mkpp;
+
+  // No status topic configured: statuses are not forwarded to Kafka.
+  EXPECT_FALSE(mkpp.usesLogStatus());
+
+  rd_kafka_topic_t* statusTopic = reinterpret_cast<rd_kafka_topic_t*>(0x692880);
+  mkpp.setStatusTopic(statusTopic);
+
+  // Status topic configured and producer running: statuses are forwarded.
+  EXPECT_TRUE(mkpp.usesLogStatus());
+}
+
+TEST_F(KafkaProducerPluginTest, logStatus_publishes_to_status_topic) {
+  MockKafkaProducerPlugin mkpp;
+
+  rd_kafka_topic_t* statusTopic = reinterpret_cast<rd_kafka_topic_t*>(0x692880);
+  mkpp.setStatusTopic(statusTopic);
+
+  std::vector<StatusLogLine> log;
+
+  StatusLogLine line1;
+  line1.severity = O_INFO;
+  line1.filename = "foo.cpp";
+  line1.line = 42;
+  line1.message = "first status";
+  line1.calendar_time = "Wed Jul 26 19:29:22 2017 UTC";
+  line1.time = 1501097362;
+  line1.identifier = "node151";
+  log.push_back(line1);
+
+  StatusLogLine line2;
+  line2.severity = O_ERROR;
+  line2.filename = "bar.cpp";
+  line2.line = 7;
+  line2.message = "second status";
+  line2.calendar_time = "Wed Jul 26 19:29:23 2017 UTC";
+  line2.time = 1501097363;
+  line2.identifier = "node151";
+  log.push_back(line2);
+
+  Status s = mkpp.logStatus(log);
+  EXPECT_TRUE(s.ok());
+
+  // Both status lines are published to the status topic.
+  ASSERT_EQ(mkpp.publishedMsgs_[statusTopic].size(), 2U);
+
+  // Each published payload is valid JSON carrying the expected message.
+  auto doc = JSON::newObject();
+  ASSERT_TRUE(doc.fromString(mkpp.publishedMsgs_[statusTopic][0]).ok());
+  ASSERT_TRUE(doc.doc().HasMember("message"));
+  EXPECT_STREQ(doc.doc()["message"].GetString(), "first status");
+
+  // logStatus polls once for the batch.
+  EXPECT_EQ(mkpp.timesPolled_.load(), 1);
+}
+
+TEST_F(KafkaProducerPluginTest, logStatus_no_topic_is_noop) {
+  MockKafkaProducerPlugin mkpp;
+
+  std::vector<StatusLogLine> log;
+  StatusLogLine line;
+  line.severity = O_INFO;
+  line.filename = "foo.cpp";
+  line.line = 1;
+  line.message = "status";
+  line.calendar_time = "Wed Jul 26 19:29:22 2017 UTC";
+  line.time = 1501097362;
+  line.identifier = "node151";
+  log.push_back(line);
+
+  // Without a configured status topic logStatus fails and publishes nothing.
+  Status s = mkpp.logStatus(log);
+  EXPECT_FALSE(s.ok());
+  EXPECT_TRUE(mkpp.publishedMsgs_.empty());
+}
+
+/// Counts the ERROR lines Glog writes that hold a given substring.
+class StatusPublishErrorCounter : public google::LogSink {
+ public:
+  explicit StatusPublishErrorCounter(const std::string& needle)
+      : needle_(needle) {}
+
+  void send(google::LogSeverity severity,
+            const char* full_filename,
+            const char* base_filename,
+            int line,
+            const struct ::tm* tm_time,
+            const char* message,
+            size_t message_len) override {
+    if (severity == google::GLOG_ERROR &&
+        std::string(message, message_len).find(needle_) != std::string::npos) {
+      ++count;
+    }
+  }
+
+  std::atomic<int> count{0};
+
+ private:
+  std::string needle_;
+};
+
+TEST_F(KafkaProducerPluginTest, logStatus_logs_a_failing_topic_once) {
+  MockKafkaProducerPlugin mkpp;
+  mkpp.setStatusTopic(reinterpret_cast<rd_kafka_topic_t*>(0x692880));
+
+  std::vector<StatusLogLine> log(2);
+  for (auto& line : log) {
+    line.severity = O_INFO;
+    line.message = "status";
+  }
+
+  StatusPublishErrorCounter counter("status messages to Kafka");
+  google::AddLogSink(&counter);
+
+  // Every batch fails while Kafka is unreachable, but only the first failure
+  // is logged: each logged error is itself a status line for this logger.
+  mkpp.failPublish_ = true;
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_FALSE(mkpp.logStatus(log).ok());
+  }
+  auto const during_outage = counter.count.load();
+
+  // A batch that publishes re-arms the message for the next outage.
+  mkpp.failPublish_ = false;
+  EXPECT_TRUE(mkpp.logStatus(log).ok());
+  mkpp.failPublish_ = true;
+  EXPECT_FALSE(mkpp.logStatus(log).ok());
+
+  google::RemoveLogSink(&counter);
+  EXPECT_EQ(during_outage, 1);
+  EXPECT_EQ(counter.count.load(), 2);
+}
+
+TEST_F(KafkaProducerPluginTest, status_delivery_failures_log_once) {
+  MockKafkaProducerPlugin mkpp;
+  auto* status_topic = reinterpret_cast<rd_kafka_topic_t*>(0x692880);
+  auto* query_topic = reinterpret_cast<rd_kafka_topic_t*>(0x692900);
+  mkpp.setStatusTopic(status_topic);
+
+  rd_kafka_message_t message{};
+  message.rkt = status_topic;
+  message.err = RD_KAFKA_RESP_ERR__FAIL;
+
+  StatusPublishErrorCounter counter("status message delivery failed");
+  google::AddLogSink(&counter);
+
+  // Every status message delivery fails while Kafka is unreachable, but the
+  // outage is logged once, like a publish outage: each logged error is
+  // itself a status line for this topic, and its delivery fails in turn.
+  // The callback only records outcomes; the logging happens in
+  // logDeliveryIssues, as pollKafka calls it after releasing the mutex.
+  for (int i = 0; i < 3; ++i) {
+    onMsgDelivery(nullptr, &message, &mkpp);
+    mkpp.logDeliveryIssues();
+  }
+  auto const during_outage = counter.count.load();
+
+  // A delivered message re-arms the message for the next outage.
+  message.err = RD_KAFKA_RESP_ERR_NO_ERROR;
+  onMsgDelivery(nullptr, &message, &mkpp);
+  message.err = RD_KAFKA_RESP_ERR__FAIL;
+  onMsgDelivery(nullptr, &message, &mkpp);
+  mkpp.logDeliveryIssues();
+
+  google::RemoveLogSink(&counter);
+  EXPECT_EQ(during_outage, 1);
+  EXPECT_EQ(counter.count.load(), 2);
+
+  // Query-result failures are still logged, as one summary per poll.
+  StatusPublishErrorCounter query_counter("Kafka message delivery failed");
+  google::AddLogSink(&query_counter);
+  message.rkt = query_topic;
+  for (int i = 0; i < 2; ++i) {
+    onMsgDelivery(nullptr, &message, &mkpp);
+  }
+  mkpp.logDeliveryIssues();
+  // Already reported, so this poll logs nothing.
+  mkpp.logDeliveryIssues();
+
+  google::RemoveLogSink(&query_counter);
+  EXPECT_EQ(query_counter.count.load(), 1);
 }
 
 TEST_F(KafkaProducerPluginTest, flush_on_stop) {
