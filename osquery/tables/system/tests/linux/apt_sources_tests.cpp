@@ -47,6 +47,23 @@ TEST_F(AptSourcesImplTests, parse_apt_source_line) {
        "https://pkg.osquery.io",
        "pkg.osquery.io apt/source/",
        "pkg.osquery.io_apt_source"},
+      {"deb https://pkg.osquery.io source/",
+       "https://pkg.osquery.io",
+       "pkg.osquery.io source/",
+       "pkg.osquery.io_source"},
+      {"deb https://pkg.osquery.io ./",
+       "https://pkg.osquery.io",
+       "pkg.osquery.io ./",
+       "pkg.osquery.io_."},
+      {"deb https://pkg.osquery.io /",
+       "https://pkg.osquery.io",
+       "pkg.osquery.io /",
+       "pkg.osquery.io"},
+      // a suite with slashes is still under "dists"
+      {"deb https://repo.mongodb.org/apt/ubuntu jammy/mongodb-org/7.0 main",
+       "https://repo.mongodb.org/apt/ubuntu",
+       "repo.mongodb.org/apt/ubuntu jammy/mongodb-org/7.0",
+       "repo.mongodb.org_apt_ubuntu_dists_jammy_mongodb-org_7.0"},
       // trailing slashes are stripped from URIs
       {"deb https://pkg.osquery.io/// apt/source/",
        "https://pkg.osquery.io",
@@ -171,12 +188,27 @@ Signed-By: /usr/share/keyrings/osquery-archive-keyring.gpg",
       // "dists" is not used in the cache name
       {"Types: deb \n\
 URIs: https://pkg.osquery.io \n\
+Suites: noble/other/ \n\
+Signed-By: /usr/share/keyrings/osquery-archive-keyring.gpg",
+       "https://pkg.osquery.io",
+       "pkg.osquery.io noble/other/",
+       "pkg.osquery.io_noble_other"},
+      {"Types: deb \n\
+URIs: https://pkg.osquery.io \n\
+Suites: ./ \n\
+Signed-By: /usr/share/keyrings/osquery-archive-keyring.gpg",
+       "https://pkg.osquery.io",
+       "pkg.osquery.io ./",
+       "pkg.osquery.io_."},
+      // a suite with slashes is still under "dists"
+      {"Types: deb \n\
+URIs: https://pkg.osquery.io \n\
 Suites: noble/other \n\
 Components: main \n\
 Signed-By: /usr/share/keyrings/osquery-archive-keyring.gpg",
        "https://pkg.osquery.io",
        "pkg.osquery.io noble/other",
-       "pkg.osquery.io_noble_other"},
+       "pkg.osquery.io_dists_noble_other"},
       // trailing slashes are stripped from URIs
       {"Types: deb \n\
 URIs: https://pkg.osquery.io//// \n\
