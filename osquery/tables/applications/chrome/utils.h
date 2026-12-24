@@ -17,6 +17,7 @@
 #include <osquery/utils/conversions/tryto.h>
 #include <osquery/utils/expected/expected.h>
 
+#include <optional>
 #include <unordered_map>
 
 namespace fs = boost::filesystem;
@@ -185,6 +186,34 @@ Status getExtensionProperties(ChromeProfile::Extension::Properties& properties,
 
 /// Returns a list of all profiles for Chrome-based browsers
 ChromeProfileList getChromeProfiles(const QueryContext& context);
+
+/**
+ * @brief Reads the profile at the given path into a snapshot: its Preferences
+ * files, and the manifest of each extension in or referenced by it.
+ *
+ * The profile's user can write everything in it, so each file and folder is
+ * resolved before it is read, and skipped if reading it could reach another
+ * machine (see resolveLocalPath).
+ *
+ * @return false if the profile's Preferences cannot be read or parsed.
+ */
+bool captureProfileSnapshot(ChromeProfileSnapshot& snapshot,
+                            ChromeBrowserType type,
+                            const std::string& path,
+                            std::int64_t uid);
+
+/**
+ * @brief The path of an extension that a profile's Preferences refer to.
+ *
+ * A relative `path` value names a folder in the profile's Extensions folder;
+ * an absolute one, an unpacked extension anywhere. Preferences can be written
+ * by the profile's user, so the path is refused if opening it could reach
+ * another machine (see resolveLocalPath).
+ *
+ * @return the resolved path, or nothing if it must not be read.
+ */
+std::optional<std::string> getExtensionPathFromPreferences(
+    const std::string& profile_path, const std::string& path_value);
 
 /// Returns the extension's profile settings
 Status getExtensionProfileSettings(

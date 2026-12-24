@@ -7,10 +7,15 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <fstream>
+#include <memory>
+
 #include <gtest/gtest.h>
 
+#include <boost/filesystem.hpp>
 #include <boost/property_tree/json_parser.hpp>
 
+#include <osquery/filesystem/local_path.h>
 #include <osquery/hashing/hashing.h>
 #include <osquery/tables/applications/chrome/utils.h>
 
@@ -19,6 +24,8 @@ namespace osquery {
 namespace tables {
 
 namespace {
+
+namespace fs = boost::filesystem;
 
 #ifdef WIN32
 constexpr auto kTestProfilePath =
@@ -55,10 +62,14 @@ constexpr auto kOutOfProfileTestExtensionPath =
 constexpr auto kTestExtensionPreferencesPath = "extension\\\\1.00.0_0";
 
 #else
-constexpr auto kTestProfilePath = "/home/user/.config/google-chrome/Default";
+// A root that does not exist anywhere: on macOS /home is an automount point,
+// where the extension paths would be refused.
+constexpr auto kTestProfilePath =
+    "/osquery-tests/home/user/.config/google-chrome/Default";
 
 constexpr auto kTestExtensionPath =
-    "/home/user/.config/google-chrome/Default/Extensions/extension/1.00.0_0";
+    "/osquery-tests/home/user/.config/google-chrome/Default/Extensions/"
+    "extension/1.00.0_0";
 
 constexpr auto kTestProfilePreferences = R"PREFERENCES(
 {
@@ -436,6 +447,213 @@ TEST_F(ChromeUtilsTests, getExtensionProfileSettings) {
   EXPECT_EQ(install_time, "13251308956895242");
   EXPECT_EQ(ref_identifier, "extension_identifier2");
 }
+
+TEST_F(ChromeUtilsTests, getExtensionPathFromPreferences) {
+#ifdef WIN32
+  const std::string relative_path = "extension\\1.00.0_0";
+#else
+  const std::string relative_path = "extension/1.00.0_0";
+#endif
+
+  // A relative path is in the profile's Extensions folder; an absolute one,
+  // an unpacked extension, is used as is.
+  EXPECT_EQ(getExtensionPathFromPreferences(kTestProfilePath, relative_path),
+            std::string(kTestExtensionPath));
+  EXPECT_EQ(getExtensionPathFromPreferences(kTestProfilePath,
+                                            kOutOfProfileTestExtensionPath),
+            std::string(kOutOfProfileTestExtensionPath));
+
+#ifdef WIN32
+  // Opening these as SYSTEM would authenticate to the named server, or open a
+  // device.
+  for (const auto& path : {"\\\\attacker\\share\\ext",
+                           "//attacker/share/ext",
+                           "\\\\attacker@SSL@443\\dav\\ext",
+                           "\\\\?\\UNC\\attacker\\share\\ext",
+                           "C:\\ext\\NUL"}) {
+    EXPECT_FALSE(getExtensionPathFromPreferences(kTestProfilePath, path))
+        << path;
+  }
+#endif
+}
+
+#ifndef WIN32
+TEST_F(ChromeUtilsTests, getExtensionPathFromPreferences_resolvesSymlinks) {
+  auto base = fs::canonical(fs::temp_directory_path()) /
+              fs::unique_path("osquery.chrome_paths.%%%%-%%%%");
+  fs::create_directories(base / "unpacked");
+  fs::create_symlink(base / "unpacked", base / "link");
+
+  EXPECT_EQ(getExtensionPathFromPreferences(kTestProfilePath,
+                                            (base / "link").string()),
+            (base / "unpacked").string());
+
+  fs::remove_all(base);
+}
+
+TEST_F(ChromeUtilsTests, getExtensionPathFromPreferences_refusesAutomounts) {
+  // Looking up a name inside an automount point mounts the server it names
+  // (autofs -hosts on /net), so an extension path there is never read.
+  auto mounts = getMountTable();
+  std::string automount_point;
+  for (const auto& point : mounts.automount_points) {
+    automount_point = point;
+    break;
+  }
+  if (automount_point.empty()) {
+    GTEST_SKIP() << "no automount point on this machine";
+  }
+
+  auto path = automount_point + "/osquery-test-not-mounted/extension";
+  EXPECT_FALSE(getExtensionPathFromPreferences(kTestProfilePath, path)) << path;
+
+  // getExtensionProfileSettings does not match an extension to it either.
+  auto preferences = R"({"extensions": {"settings": {"id": {"path": ")" + path +
+                     R"(", "state": 1}}}})";
+  pt::iptree parsed_preferences;
+  std::stringstream json_stream(preferences);
+  pt::read_json(json_stream, parsed_preferences);
+
+  ChromeProfile::Extension extension;
+  EXPECT_FALSE(getExtensionProfileSettings(extension.profile_settings,
+                                           parsed_preferences,
+                                           path,
+                                           kTestProfilePath)
+                   .ok());
+}
+
+/// A real profile in a temporary directory, next to a directory that the
+/// mount table used by these tests calls an automount point. Nothing is
+/// mounted on "remote/host", so reading anything in it stands for reaching
+/// another machine. The files there exist, so a read that is not refused
+/// succeeds and shows up in the results.
+class ChromeProfileSnapshotTests : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    base_ = fs::canonical(fs::temp_directory_path()) /
+            fs::unique_path("osquery.chrome_profile.%%%%-%%%%");
+    profile_ = base_ / "profile";
+    remote_ = base_ / "remote" / "host";
+
+    writeFile(profile_ / "Preferences", kTestPreferencesWithoutExtension);
+    writeFile(profile_ / "Secure Preferences", "{}");
+    writeExtension(profile_ / "Extensions" / "local" / "1.0_0");
+
+    writeFile(remote_ / "Preferences", kTestPreferencesWithoutExtension);
+    writeExtension(remote_ / "1.0_0");
+
+    auto mounts = std::make_shared<MountTable>();
+    mounts->automount_points = {(base_ / "remote").string()};
+    mounts->mount_points = {"/", (base_ / "remote").string()};
+    setMountTableForTesting(mounts);
+  }
+
+  void TearDown() override {
+    setMountTableForTesting(nullptr);
+    fs::remove_all(base_);
+  }
+
+  static void writeFile(const fs::path& path, const std::string& content) {
+    fs::create_directories(path.parent_path());
+    std::ofstream file(path.string());
+    file << content;
+  }
+
+  /// An extension whose name comes from its localization data.
+  static void writeExtension(const fs::path& path) {
+    writeFile(path / "manifest.json",
+              R"({"name": "__MSG_appName__", "default_locale": "en"})");
+    writeFile(path / "_locales" / "en" / "messages.json",
+              R"({"appName": {"message": "Localized name"}})");
+  }
+
+  bool capture(ChromeProfileSnapshot& snapshot) {
+    return captureProfileSnapshot(
+        snapshot, ChromeBrowserType::GoogleChrome, profile_.string(), 1000);
+  }
+
+  std::string extensionName(const fs::path& path) {
+    ChromeProfileSnapshot::Extension snapshot;
+    snapshot.path = path.string();
+    snapshot.manifest =
+        R"({"name": "__MSG_appName__", "default_locale": "en"})";
+
+    ChromeProfile::Extension extension;
+    EXPECT_TRUE(getExtensionFromSnapshot(extension, snapshot).ok());
+    return getExtensionProperty(extension, "name", false);
+  }
+
+  fs::path base_;
+  fs::path profile_;
+  fs::path remote_;
+};
+
+TEST_F(ChromeProfileSnapshotTests, reads_a_local_profile) {
+  // An extension folder that is a symlink to a local folder is still read.
+  writeExtension(base_ / "elsewhere" / "1.0_0");
+  fs::create_symlink(base_ / "elsewhere", profile_ / "Extensions" / "linked");
+
+  ChromeProfileSnapshot snapshot;
+  ASSERT_TRUE(capture(snapshot));
+
+  EXPECT_EQ(snapshot.preferences, kTestPreferencesWithoutExtension);
+  ASSERT_EQ(snapshot.unreferenced_extensions.size(), 2U);
+  EXPECT_EQ(snapshot.unreferenced_extensions.count(
+                (profile_ / "Extensions/local/1.0_0").string()),
+            1U);
+  EXPECT_EQ(snapshot.unreferenced_extensions.count(
+                (base_ / "elsewhere/1.0_0").string()),
+            1U);
+}
+
+TEST_F(ChromeProfileSnapshotTests, skips_extension_folders_on_other_machines) {
+  // At either level of Extensions/<identifier>/<version>.
+  fs::create_symlink(remote_, profile_ / "Extensions" / "identifier-link");
+  fs::create_directories(profile_ / "Extensions" / "version-link");
+  fs::create_symlink(remote_ / "1.0_0",
+                     profile_ / "Extensions" / "version-link" / "1.0_0");
+
+  ChromeProfileSnapshot snapshot;
+  ASSERT_TRUE(capture(snapshot));
+
+  ASSERT_EQ(snapshot.unreferenced_extensions.size(), 1U);
+  EXPECT_EQ(snapshot.unreferenced_extensions.count(
+                (profile_ / "Extensions/local/1.0_0").string()),
+            1U);
+}
+
+TEST_F(ChromeProfileSnapshotTests, skips_a_manifest_on_another_machine) {
+  auto extension = profile_ / "Extensions" / "manifest-link" / "1.0_0";
+  fs::create_directories(extension);
+  fs::create_symlink(remote_ / "1.0_0" / "manifest.json",
+                     extension / "manifest.json");
+
+  ChromeProfileSnapshot snapshot;
+  ASSERT_TRUE(capture(snapshot));
+
+  EXPECT_EQ(snapshot.unreferenced_extensions.size(), 1U);
+  EXPECT_EQ(snapshot.unreferenced_extensions.count(extension.string()), 0U);
+}
+
+TEST_F(ChromeProfileSnapshotTests, refuses_preferences_on_another_machine) {
+  fs::remove(profile_ / "Preferences");
+  fs::create_symlink(remote_ / "Preferences", profile_ / "Preferences");
+
+  ChromeProfileSnapshot snapshot;
+  EXPECT_FALSE(capture(snapshot));
+}
+
+TEST_F(ChromeProfileSnapshotTests, skips_localization_on_another_machine) {
+  auto extension = profile_ / "Extensions" / "local" / "1.0_0";
+  EXPECT_EQ(extensionName(extension), "Localized name");
+
+  // The same extension with its _locales folder on another machine keeps
+  // the name its manifest gives.
+  fs::remove_all(extension / "_locales");
+  fs::create_symlink(remote_ / "1.0_0" / "_locales", extension / "_locales");
+  EXPECT_EQ(extensionName(extension), "__MSG_appName__");
+}
+#endif
 
 TEST_F(ChromeUtilsTests, getExtensionFromSnapshot) {
   ChromeProfileSnapshot::Extension snapshot;

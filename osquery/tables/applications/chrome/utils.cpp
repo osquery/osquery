@@ -11,6 +11,7 @@
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/property_tree/json_parser.hpp>
 
+#include <osquery/filesystem/local_path.h>
 #include <osquery/hashing/hashing.h>
 #include <osquery/logger/logger.h>
 #include <osquery/tables/applications/chrome/utils.h>
@@ -408,13 +409,88 @@ std::vector<UserInformation> getUserInformationList(
   return user_info_list;
 }
 
+/// A profile is written by its user, so any file or folder in it can be a
+/// symlink to another machine. Resolve a path in it before it is looked up.
+std::optional<std::string> resolveLocalFile(const fs::path& path) {
+  auto local_path = resolveLocalPath(path.string());
+  if (!local_path) {
+    VLOG(1) << "Not reading " << path.string()
+            << ": the path is not on a local file system";
+  }
+  return local_path;
+}
+
+/// The same for a folder, in the canonical form that profile and extension
+/// paths are compared in.
+std::optional<fs::path> resolveLocalFolder(const fs::path& path) {
+  auto local_path = resolveLocalFile(path);
+  if (!local_path) {
+    return std::nullopt;
+  }
+
+  fs::path folder = *local_path;
+
+#ifdef WIN32
+  // resolveLocalPath only checks the text on Windows, so canonicalize here.
+  boost::system::error_code error_code;
+  auto canonical_path = fs::canonical(folder, error_code);
+  if (!error_code) {
+    folder = canonical_path;
+  }
+#endif
+
+  folder.make_preferred();
+  return folder;
+}
+
+/// Lists the folders in a folder of a profile, each resolved. Reading the
+/// folder's entries does not follow them, so an entry that is a symlink to
+/// another machine is skipped before anything looks it up.
+std::vector<std::string> listLocalSubfolders(const fs::path& path) {
+  std::vector<std::string> subfolders;
+
+  auto folder = resolveLocalFolder(path);
+  if (!folder) {
+    return subfolders;
+  }
+
+  boost::system::error_code error_code;
+  fs::directory_iterator it(*folder, error_code);
+  const fs::directory_iterator end;
+  for (; !error_code && it != end; it.increment(error_code)) {
+#ifndef WIN32
+    // The glob this replaces did not match hidden entries.
+    if (it->path().filename().string().front() == '.') {
+      continue;
+    }
+#endif
+
+    auto subfolder = resolveLocalFolder(it->path());
+    if (!subfolder) {
+      continue;
+    }
+
+    boost::system::error_code type_error;
+    if (fs::is_directory(*subfolder, type_error)) {
+      subfolders.push_back(subfolder->string());
+    }
+  }
+
+  std::sort(subfolders.begin(), subfolders.end());
+  return subfolders;
+}
+
 /// Returns true if the given path contains either the Preferences
 /// or the Secure Preferences file
 bool isValidChromeProfile(const fs::path& path) {
   for (const auto& config_file_name_ref : kPossibleConfigFileNames) {
-    auto preferences_file_path = path / config_file_name_ref.get();
+    auto preferences_file_path =
+        resolveLocalFile(path / config_file_name_ref.get());
+    if (!preferences_file_path) {
+      continue;
+    }
 
-    auto status = isReadable(preferences_file_path.string());
+    auto status = isReadable(*preferences_file_path);
     if (status.ok()) {
       return true;
     }
@@ -439,42 +515,26 @@ ChromeProfilePathList getChromeProfilePathList(const QueryContext& context) {
 
       chrome_profile.type = browser_type;
 
-      auto path = fs::path(user_info.path) / path_suffix;
-
-      boost::system::error_code error_code;
-      auto absolute_chrome_path = fs::canonical(path, error_code);
-      if (error_code) {
-        absolute_chrome_path = path;
+      // The user owns everything below the home directory, so the browser
+      // folder and the profiles in it are resolved before they are read.
+      auto absolute_chrome_path =
+          resolveLocalFolder(fs::path(user_info.path) / path_suffix);
+      if (!absolute_chrome_path) {
+        continue;
       }
 
-      absolute_chrome_path.make_preferred();
-
       // Attempt to use the folder as a profile first
-      if (isValidChromeProfile(absolute_chrome_path)) {
-        chrome_profile.value = absolute_chrome_path.string();
+      if (isValidChromeProfile(*absolute_chrome_path)) {
+        chrome_profile.value = absolute_chrome_path->string();
         output.push_back(chrome_profile);
 
         continue;
       }
 
       // Attempt to find profiles inside the subdirectories
-      std::vector<std::string> chrome_subfolder_list;
-      auto status = listDirectoriesInDirectory(absolute_chrome_path.string(),
-                                               chrome_subfolder_list);
-      if (!status.ok()) {
-        continue;
-      }
-
-      for (const auto& chrome_subfolder : chrome_subfolder_list) {
-        auto subfolder = fs::canonical(chrome_subfolder, error_code);
-        if (error_code) {
-          subfolder = chrome_subfolder;
-        }
-
-        subfolder.make_preferred();
-
+      for (const auto& subfolder : listLocalSubfolders(*absolute_chrome_path)) {
         if (isValidChromeProfile(subfolder)) {
-          chrome_profile.value = subfolder.string();
+          chrome_profile.value = subfolder;
           output.push_back(chrome_profile);
 
           continue;
@@ -525,20 +585,13 @@ bool getExtensionPathListFromPreferences(std::vector<std::string>& path_list,
       continue;
     }
 
-    auto absolute_path = fs::path(opt_path.get());
-    if (!absolute_path.is_absolute()) {
-      absolute_path =
-          fs::path(profile_path) / kExtensionsFolderName / opt_path.get();
+    auto extension_path =
+        getExtensionPathFromPreferences(profile_path, opt_path.get());
+    if (!extension_path) {
+      continue;
     }
 
-    boost::system::error_code error_code;
-    auto canonical_path = fs::canonical(absolute_path, error_code);
-    if (error_code) {
-      canonical_path = absolute_path;
-    }
-
-    canonical_path.make_preferred();
-    path_list.push_back(canonical_path.string());
+    path_list.push_back(std::move(*extension_path));
   }
 
   return true;
@@ -560,15 +613,19 @@ bool captureProfileSnapshotSettingsFromPath(
   auto secure_prefs_file_path =
       fs::path(profile_path.value) / kSecureProfilePreferencesFile;
 
-  auto status =
-      readFile(preferences_file_path.string(), snapshot.preferences, 0);
+  auto local_preferences = resolveLocalFile(preferences_file_path);
+  auto local_secure_prefs = resolveLocalFile(secure_prefs_file_path);
+  if (!local_preferences || !local_secure_prefs) {
+    return false;
+  }
+
+  auto status = readFile(*local_preferences, snapshot.preferences, 0);
 
   if (!status.ok()) {
     return false;
   }
 
-  status =
-      readFile(secure_prefs_file_path.string(), snapshot.secure_preferences, 0);
+  status = readFile(*local_secure_prefs, snapshot.secure_preferences, 0);
 
   if (!status.ok()) {
     return false;
@@ -624,35 +681,16 @@ bool captureProfileSnapshotExtensionsFromPath(
   auto extensions_folder_path =
       fs::path(profile_path.value) / kExtensionsFolderName;
 
+  // Extensions/<identifier>/<version>: both levels are resolved as they are
+  // listed, so neither can lead to another machine.
   std::vector<std::string> extension_path_list = {};
 
-  {
-    std::vector<std::string> base_path_list;
-    auto status = listDirectoriesInDirectory(extensions_folder_path.string(),
-                                             base_path_list);
+  for (const auto& base_path : listLocalSubfolders(extensions_folder_path)) {
+    auto new_path_list = listLocalSubfolders(base_path);
 
-    static_cast<void>(status);
-
-    for (const auto& base_path : base_path_list) {
-      std::vector<std::string> new_path_list = {};
-      status = listDirectoriesInDirectory(base_path, new_path_list);
-      static_cast<void>(status);
-
-      for (auto& new_path : new_path_list) {
-        boost::system::error_code error_code;
-        auto canonical_path = fs::canonical(new_path, error_code);
-        if (!error_code) {
-          canonical_path = canonical_path.string();
-        }
-
-        canonical_path.make_preferred();
-        new_path = canonical_path.string();
-      }
-
-      extension_path_list.insert(extension_path_list.end(),
-                                 std::make_move_iterator(new_path_list.begin()),
-                                 std::make_move_iterator(new_path_list.end()));
-    }
+    extension_path_list.insert(extension_path_list.end(),
+                               std::make_move_iterator(new_path_list.begin()),
+                               std::make_move_iterator(new_path_list.end()));
   }
 
   for (const auto& extension_path : extension_path_list) {
@@ -660,7 +698,11 @@ bool captureProfileSnapshotExtensionsFromPath(
     extension.path = extension_path;
 
     auto manifest_path = fs::path(extension_path) / kExtensionManifestName;
-    auto status = readFile(manifest_path.string(), extension.manifest, 0);
+    auto local_manifest = resolveLocalFile(manifest_path);
+    if (!local_manifest) {
+      continue;
+    }
+    auto status = readFile(*local_manifest, extension.manifest, 0);
 
     if (!status.ok()) {
       if (!isBuiltInChromeExtension(extension_path)) {
@@ -728,8 +770,12 @@ bool captureProfileSnapshotExtensionsFromPath(
 
       auto manifest_path =
           fs::path(referenced_ext_path) / kExtensionManifestName;
+      auto local_manifest = resolveLocalFile(manifest_path);
+      if (!local_manifest) {
+        continue;
+      }
 
-      auto status = readFile(manifest_path.string(), extension.manifest, 0);
+      auto status = readFile(*local_manifest, extension.manifest, 0);
 
       if (!status.ok()) {
         if (!isBuiltInChromeExtension(referenced_ext_path)) {
@@ -750,6 +796,26 @@ bool captureProfileSnapshotExtensionsFromPath(
   return true;
 }
 
+} // namespace
+
+bool captureProfileSnapshot(ChromeProfileSnapshot& snapshot,
+                            ChromeBrowserType type,
+                            const std::string& path,
+                            std::int64_t uid) {
+  ChromeProfilePath profile_path = {};
+  profile_path.type = type;
+  profile_path.value = path;
+  profile_path.uid = uid;
+
+  // Save path and type, so we can add all the chrome-based
+  // extensions in the same table
+  snapshot = {};
+  return captureProfileSnapshotSettingsFromPath(snapshot, profile_path) &&
+         captureProfileSnapshotExtensionsFromPath(snapshot, profile_path);
+}
+
+namespace {
+
 /// Retrieves a list of profiles and extensions with as few parsing
 /// as possible
 ChromeProfileSnapshotList getChromeProfileSnapshotList(
@@ -758,14 +824,11 @@ ChromeProfileSnapshotList getChromeProfileSnapshotList(
 
   // Go through each profile we have found thanks to the constraints
   for (const auto& profile_path : getChromeProfilePathList(context)) {
-    // Save path and type, so we can add all the chrome-based
-    // extensions in the same table
     ChromeProfileSnapshot snapshot = {};
-    if (!captureProfileSnapshotSettingsFromPath(snapshot, profile_path)) {
-      continue;
-    }
-
-    if (!captureProfileSnapshotExtensionsFromPath(snapshot, profile_path)) {
+    if (!captureProfileSnapshot(snapshot,
+                                profile_path.type,
+                                profile_path.value,
+                                profile_path.uid)) {
       continue;
     }
 
@@ -783,8 +846,15 @@ Status getLocalizationData(pt::iptree& parsed_localization,
   auto messages_file_path =
       fs::path(extension_path) / "_locales" / locale / "messages.json";
 
+  auto local_messages = resolveLocalFile(messages_file_path);
+  if (!local_messages) {
+    return Status::failure(
+        "Failed to read the localization data for the following locale: " +
+        locale);
+  }
+
   std::string messages_json;
-  auto status = readFile(messages_file_path.string(), messages_json, 0);
+  auto status = readFile(*local_messages, messages_json, 0);
 
   if (!status.ok()) {
     return Status::failure(
@@ -1060,6 +1130,40 @@ ChromeProfileList getChromeProfilesFromSnapshotList(
   return profile_list;
 }
 
+std::optional<std::string> getExtensionPathFromPreferences(
+    const std::string& profile_path, const std::string& path_value) {
+  auto path = fs::path(path_value);
+  if (!path.is_absolute()) {
+    path = fs::path(profile_path) / kExtensionsFolderName / path;
+  }
+
+  // Refuse what the profile's user could point at another machine (a UNC or
+  // WebDAV path on Windows, a name inside an automount point elsewhere)
+  // before anything looks the path up.
+  auto local_path = resolveLocalPath(path.string());
+  if (!local_path) {
+    VLOG(1) << "Not reading the extension at " << path_value
+            << ", referenced by the profile " << profile_path
+            << ": the path is not on a local file system";
+    return std::nullopt;
+  }
+
+  path = *local_path;
+
+#ifdef WIN32
+  // resolveLocalPath only checks the text on Windows, so canonicalize here,
+  // as before, to match the folders found in the Extensions folder.
+  boost::system::error_code error_code;
+  auto canonical_path = fs::canonical(path, error_code);
+  if (!error_code) {
+    path = canonical_path;
+  }
+#endif
+
+  path.make_preferred();
+  return path.string();
+}
+
 Status getExtensionProfileSettings(
     ChromeProfile::Extension::Properties& profile_settings,
     const pt::iptree& parsed_preferences,
@@ -1093,18 +1197,10 @@ Status getExtensionProfileSettings(
       continue;
     }
 
-    auto ext_path = fs::path(opt_ext_path.get());
-    if (!ext_path.is_absolute()) {
-      ext_path = fs::path(profile_path) / kExtensionsFolderName / ext_path;
-    }
-
-    boost::system::error_code error_code;
-    auto canonical_path = fs::canonical(ext_path, error_code);
-    if (error_code) {
-      canonical_path = ext_path;
-    }
-
-    if (extension_path == canonical_path) {
+    auto candidate_path =
+        getExtensionPathFromPreferences(profile_path, opt_ext_path.get());
+    if (candidate_path &&
+        fs::path(extension_path) == fs::path(*candidate_path)) {
       extension_id = key_name;
       extension_obj = obj;
 
