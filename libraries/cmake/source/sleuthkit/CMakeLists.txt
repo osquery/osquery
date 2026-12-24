@@ -172,6 +172,10 @@ function(sleuthkitMain)
 
     PUBLIC
       thirdparty_sleuthkit_base
+      # raw.c calls into tsk/util/file_system_utils.c. The util library
+      # links this one, so link it back: a build that resolves img after
+      # util otherwise fails with an undefined reference.
+      thirdparty_sleuthkit_util
   )
 
   # util library
