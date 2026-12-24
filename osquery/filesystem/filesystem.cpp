@@ -8,6 +8,7 @@
  */
 
 #include <codecvt>
+#include <cstdio>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -753,6 +754,52 @@ bool safePermissions(const fs::path& dir,
   return fail("file is not owned by root or the current user");
 }
 
+#ifndef WIN32
+Status selectOsqueryHome(const fs::path& home, std::string& osquery_home) {
+  // sudo can keep the user's HOME, and whoever can rename entries in HOME can
+  // replace ~/.osquery, so check both.
+  struct stat sb;
+  if (::stat(home.c_str(), &sb) != 0 || !S_ISDIR(sb.st_mode) ||
+      !isWritable(home).ok()) {
+    return Status::failure(home.string() + " is not a writable directory");
+  }
+  if (sb.st_uid != ::geteuid()) {
+    return Status::failure(home.string() +
+                           " is not owned by the effective user");
+  }
+  if ((sb.st_mode & (S_IWOTH | S_ISVTX)) == S_IWOTH) {
+    return Status::failure(home.string() + " is writable by other users");
+  }
+
+  auto osquery_dir = home / ".osquery";
+  if (::lstat(osquery_dir.c_str(), &sb) == 0) {
+    if (S_ISLNK(sb.st_mode)) {
+      return Status::failure(osquery_dir.string() + " is a symlink");
+    }
+    if (!S_ISDIR(sb.st_mode)) {
+      return Status::failure(osquery_dir.string() + " is not a directory");
+    }
+    if (sb.st_uid != ::geteuid()) {
+      return Status::failure(osquery_dir.string() +
+                             " is not owned by the effective user");
+    }
+    if ((sb.st_mode & 0777) != S_IRWXU &&
+        ::chmod(osquery_dir.c_str(), S_IRWXU) != 0) {
+      return Status::failure(osquery_dir.string() +
+                             " could not be made private");
+    }
+  } else {
+    auto status = platformCreatePrivateDir(osquery_dir);
+    if (!status.ok()) {
+      return status;
+    }
+  }
+
+  osquery_home = osquery_dir.make_preferred().string();
+  return Status::success();
+}
+#endif
+
 const std::string& osqueryHomeDirectory() {
   static std::string homedir;
 
@@ -760,39 +807,43 @@ const std::string& osqueryHomeDirectory() {
     // Try to get the caller's home directory
     boost::system::error_code ec;
     auto userdir = getHomeDirectory();
+    // This directory holds the shell database and the shell's extensions
+    // socket, so create it without group or other access rather than
+    // whatever the umask happens to allow.
+#ifdef WIN32
     if (userdir.is_initialized() && isWritable(*userdir).ok()) {
       auto osquery_dir = (fs::path(*userdir) / ".osquery");
-      // This directory holds the shell database and the shell's extensions
-      // socket, so create it without group or other access rather than
-      // whatever the umask happens to allow.
-#ifdef WIN32
       if (isWritable(osquery_dir) ||
           platformCreatePrivateDir(osquery_dir).ok()) {
         homedir = osquery_dir.make_preferred().string();
         return homedir;
       }
-#else
-      // sudo can keep the user's HOME, and whoever owns HOME can replace
-      // ~/.osquery. So only use it when the effective user owns HOME, and
-      // ~/.osquery is a real directory that user owns. Keep it private.
-      struct stat sb;
-      if (::stat(userdir->c_str(), &sb) == 0 && S_ISDIR(sb.st_mode) &&
-          sb.st_uid == ::geteuid()) {
-        if (::lstat(osquery_dir.c_str(), &sb) == 0) {
-          if (S_ISDIR(sb.st_mode) && sb.st_uid == ::geteuid() &&
-              ((sb.st_mode & 0777) == S_IRWXU ||
-               ::chmod(osquery_dir.c_str(), S_IRWXU) == 0)) {
-            homedir = osquery_dir.make_preferred().string();
-            return homedir;
-          }
-          // Not ours, or not a directory: use the private temp fallback below.
-        } else if (platformCreatePrivateDir(osquery_dir).ok()) {
-          homedir = osquery_dir.make_preferred().string();
-          return homedir;
-        }
-      }
-#endif
     }
+#else
+    std::vector<std::string> homes;
+    if (userdir.is_initialized()) {
+      homes.push_back(*userdir);
+    }
+    // Under sudo, HOME can be another user's: try the effective user's own.
+    auto user = ::getpwuid(::geteuid());
+    if (user != nullptr && user->pw_dir != nullptr &&
+        userdir != std::string(user->pw_dir)) {
+      homes.push_back(user->pw_dir);
+    }
+    for (const auto& home : homes) {
+      auto status = selectOsqueryHome(home, homedir);
+      if (status.ok()) {
+        return homedir;
+      }
+      // The shell gets here before initStatusLogger(), when VLOG is still off.
+      if (Flag::getValue("verbose") == "true") {
+        fprintf(stderr,
+                "Not using %s/.osquery: %s\n",
+                home.c_str(),
+                status.getMessage().c_str());
+      }
+    }
+#endif
 
     // Fail over to a temporary directory (used for the shell). The parent is
     // writable by every local user, so the name must be unpredictable and the
