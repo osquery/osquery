@@ -10,6 +10,7 @@
 #include <osquery/filesystem/fileops.h>
 #include <osquery/filesystem/filesystem.h>
 
+#include <errno.h>
 #include <glob.h>
 #include <pwd.h>
 #include <stdio.h>
@@ -427,6 +428,74 @@ bool platformChmod(const std::string& path, mode_t perms) {
   return (::chmod(path.c_str(), perms) == 0);
 }
 
+bool platformChmodSocket(const std::string& path,
+                         mode_t perms,
+                         const gid_t* group) {
+#ifdef __linux__
+  // An O_PATH descriptor refers to whatever is at the path, a symlink
+  // included, without opening it. Changing the permissions and group through
+  // its /proc/self/fd entry then applies to that same file, whatever the path
+  // names by then. Linux has no chmod that takes a path and does not follow
+  // symlinks.
+  int fd = ::open(path.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) {
+    return false;
+  }
+
+  struct stat fd_stat {};
+  if (::fstat(fd, &fd_stat) != 0) {
+    int err = errno;
+    ::close(fd);
+    errno = err;
+    return false;
+  }
+  if (!S_ISSOCK(fd_stat.st_mode)) {
+    ::close(fd);
+    errno = ENOTSOCK;
+    return false;
+  }
+  if (fd_stat.st_uid != ::geteuid()) {
+    ::close(fd);
+    errno = EPERM;
+    return false;
+  }
+
+  auto fd_path = "/proc/self/fd/" + std::to_string(fd);
+  bool changed = ::chmod(fd_path.c_str(), perms) == 0;
+  if (changed && group != nullptr) {
+    changed = ::chown(fd_path.c_str(), static_cast<uid_t>(-1), *group) == 0;
+  }
+  int err = errno;
+  ::close(fd);
+  errno = err;
+  return changed;
+#else
+  struct stat path_stat {};
+  if (::lstat(path.c_str(), &path_stat) != 0) {
+    return false;
+  }
+  if (!S_ISSOCK(path_stat.st_mode)) {
+    errno = ENOTSOCK;
+    return false;
+  }
+  if (path_stat.st_uid != ::geteuid()) {
+    errno = EPERM;
+    return false;
+  }
+
+  // If a symlink replaces the socket after the check, this changes the
+  // symlink's own permissions and group, not those of the file it points to.
+  if (::fchmodat(AT_FDCWD, path.c_str(), perms, AT_SYMLINK_NOFOLLOW) != 0) {
+    return false;
+  }
+  return group == nullptr || ::fchownat(AT_FDCWD,
+                                        path.c_str(),
+                                        static_cast<uid_t>(-1),
+                                        *group,
+                                        AT_SYMLINK_NOFOLLOW) == 0;
+#endif
+}
+
 Status platformCreatePrivateDir(const fs::path& path) {
   // Create the directory with no group/other permissions to avoid a window
   // where it is accessible by other users.
@@ -512,7 +581,8 @@ Status socketExists(const fs::path& path, bool remove_socket) {
     }
     if (!isWritable(path).ok()) {
       return Status(1, "Cannot write extension socket: " + path.string());
-    } else if (remove_socket && !removePath(path).ok()) {
+    } else if (remove_socket && ::unlink(path.c_str()) != 0 &&
+               errno != ENOENT) {
       return Status(1, "Cannot remove extension socket: " + path.string());
     }
   } else {

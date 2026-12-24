@@ -12,6 +12,10 @@
 #include <string>
 #include <vector>
 
+#ifndef WIN32
+#include <unistd.h>
+#endif
+
 #include <osquery/core/core.h>
 #include <osquery/core/shutdown.h>
 #include <osquery/core/system.h>
@@ -221,9 +225,13 @@ void removeStalePaths(const std::string& manager) {
   // Attempt to remove all stale extension sockets.
   resolveFilePattern(manager + ".*", paths);
   for (const auto& path : paths) {
-    // Removal is recursive; never remove a directory (#8090).
     if (!isDirectory(path).ok()) {
+#ifndef WIN32
+      (void)::unlink(path.c_str());
+#else
+      // Removal is recursive; never remove a directory (#8090).
       removePath(path);
+#endif
     }
   }
 }
@@ -303,6 +311,16 @@ void ExtensionManagerRunner::start() {
   try {
     startServer();
   } catch (const std::exception& e) {
+#ifndef WIN32
+    if (!FLAGS_extensions_socket_group.empty()) {
+      if (!shutdownRequested()) {
+        requestShutdown(EXIT_CATASTROPHIC,
+                        "Cannot start extension manager (" + path_ + ") (" +
+                            e.what() + ")");
+      }
+      return;
+    }
+#endif
     LOG(WARNING) << "Extensions disabled: cannot start extension manager ("
                  << path_ << ") (" << e.what() << ")";
   }

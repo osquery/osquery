@@ -357,6 +357,23 @@ boost::optional<std::string> getHomeDirectory();
  */
 bool platformChmod(const std::string& path, mode_t perms);
 
+#ifndef WIN32
+/**
+ * @brief Changes the permissions of the UNIX domain socket at a path.
+ *
+ * Unlike platformChmod, this does not follow a symlink, and it changes
+ * nothing unless the path is a socket owned by the effective user. Use it for
+ * a socket in a directory that another user may be able to write to, where the
+ * socket could be replaced by a symlink to a file of that user's choosing.
+ *
+ * @return true if the path is an owned socket and all requested attributes
+ * changed.
+ */
+bool platformChmodSocket(const std::string& path,
+                         mode_t perms,
+                         const gid_t* group = nullptr);
+#endif
+
 /**
  * @brief Sets 'safe' permissions for the database backing osquery
  *

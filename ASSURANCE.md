@@ -126,7 +126,7 @@ out-of-cycle "point release").
 The recommended, and default, way to run the osquery daemon is as root (or Administrator, on Windows).
 
 - Its files are owned as root (config, RocksDB) to resist tampering
-- Extensions must also run as root, and communicate over an IPC restricted to root
+- By default, extensions must also run as root, and communicate over an IPC restricted to root (`0600`). Deployments can set `--extensions_socket_group` on POSIX to grant a dedicated group `0660` access to the extension manager socket. Membership in that group does not provide isolation from osquery: a group member can execute SQL with the daemon's read privileges, read options, register plugins, and reach the root daemon's Thrift parser.
 - When osquery runs as root, it enforces additional file permission checks on the osquery core executable file and that
   of any extensions. For example, a user-controlled directory or binary should not be run as root, since osquery will
   fork and exec itself, which may lead to TOCTOU bugs. To prevent this, osquery checks for the secure set of file

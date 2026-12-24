@@ -17,13 +17,15 @@
 #include <thrift/server/TThreadedServer.h>
 #include <thrift/transport/TBufferTransports.h>
 
-#ifdef WIN32
 #include <osquery/filesystem/fileops.h>
+
+#ifdef WIN32
 #include <osquery/utils/system/windows/users_groups_helpers.h>
 #include <thrift/transport/TPipe.h>
 #include <thrift/transport/TPipeServer.h>
 
 #else
+#include <grp.h>
 #include <thrift/transport/TServerSocket.h>
 #include <thrift/transport/TSocket.h>
 #endif
@@ -33,8 +35,27 @@
 
 #include "osquery/extensions/interface.h"
 
+#include <osquery/core/shutdown.h>
+#include <osquery/extensions/extensions.h>
+#include <osquery/utils/conversions/tryto.h>
+
 #include <boost/chrono/include.hpp>
+#include <boost/filesystem.hpp>
+#include <boost/optional.hpp>
 #include <boost/thread/condition_variable.hpp>
+
+#ifndef WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cerrno>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <vector>
+#endif
 #include <boost/thread/lock_types.hpp>
 #include <boost/thread/locks.hpp>
 
@@ -62,6 +83,157 @@ using TPlatformServerSocket = TServerSocket;
 using TPlatformSocket = TSocket;
 #endif
 
+#ifndef WIN32
+namespace {
+
+constexpr std::size_t kMaxGroupBufferSize = 16 * 1024 * 1024;
+
+bool resolveGroup(const std::string& group_str, gid_t& out_gid) {
+  if (group_str.empty()) {
+    return false;
+  }
+
+  std::vector<char> buf(16384);
+  struct group grp {};
+  struct group* result = nullptr;
+  int rc = 0;
+  do {
+    rc = ::getgrnam_r(group_str.c_str(), &grp, buf.data(), buf.size(), &result);
+    if (rc == ERANGE) {
+      if (buf.size() >= kMaxGroupBufferSize) {
+        return false;
+      }
+      buf.resize(buf.size() * 2);
+    }
+  } while (rc == ERANGE);
+  if (rc == 0 && result != nullptr) {
+    out_gid = result->gr_gid;
+    return true;
+  }
+
+  if (!std::all_of(group_str.begin(), group_str.end(), [](unsigned char c) {
+        return std::isdigit(c) != 0;
+      })) {
+    return false;
+  }
+
+  auto gid_exp = osquery::tryTo<std::uint64_t>(group_str, 10);
+  if (gid_exp.isError() ||
+      gid_exp.get() >=
+          static_cast<std::uint64_t>(std::numeric_limits<gid_t>::max())) {
+    return false;
+  }
+  out_gid = static_cast<gid_t>(gid_exp.get());
+  return true;
+}
+
+bool validateSocketDirectory(const std::string& socket_path,
+                             std::string& error) {
+  auto parent = boost::filesystem::path(socket_path).parent_path();
+  if (parent.empty()) {
+    parent = ".";
+  }
+
+  boost::system::error_code ec;
+  auto path = boost::filesystem::system_complete(parent, ec);
+  if (ec || path.empty()) {
+    error = "Invalid extension socket directory: " + parent.string();
+    return false;
+  }
+
+  const uid_t euid = ::geteuid();
+  size_t symlinks = 0;
+  while (true) {
+    std::vector<boost::filesystem::path> components;
+    auto cursor = path;
+    while (!cursor.empty() && cursor != cursor.root_path()) {
+      components.push_back(cursor);
+      cursor = cursor.parent_path();
+    }
+    std::reverse(components.begin(), components.end());
+    bool followed_symlink = false;
+
+    for (size_t index = 0; index < components.size(); ++index) {
+      auto current = components[index];
+
+      struct stat path_stat {};
+      if (::lstat(current.c_str(), &path_stat) != 0) {
+        error = "Cannot stat extension socket directory " + current.string() +
+                ": " + std::strerror(errno);
+        return false;
+      }
+      if (path_stat.st_uid != 0 && path_stat.st_uid != euid) {
+        error = "Refusing extension socket directory path not owned by root: " +
+                current.string();
+        return false;
+      }
+
+      if (S_ISLNK(path_stat.st_mode)) {
+        if (++symlinks > 40) {
+          error = "Too many symlinks in extension socket directory path: " +
+                  parent.string();
+          return false;
+        }
+        auto target = boost::filesystem::read_symlink(current, ec);
+        if (ec || target.empty()) {
+          error = "Cannot resolve extension socket directory symlink: " +
+                  current.string();
+          return false;
+        }
+        if (target.is_relative()) {
+          target = current.parent_path() / target;
+        }
+        for (size_t remainder = index + 1; remainder < components.size();
+             ++remainder) {
+          target /= components[remainder].filename();
+        }
+        // Keep ".." components: collapsing them before the symlinks that
+        // precede them are resolved would validate a different directory
+        // than the one bind() reaches. The walk lstat()s each prefix, so the
+        // kernel resolves any ".." against the real directory.
+        path = target;
+        followed_symlink = true;
+        break;
+      }
+
+      if (!S_ISDIR(path_stat.st_mode)) {
+        error = "Invalid extension socket directory: " + current.string();
+        return false;
+      }
+      if (index + 1 == components.size() &&
+          (path_stat.st_mode & S_IWOTH) != 0) {
+        error = "Refusing world-writable extension socket directory: " +
+                current.string();
+        return false;
+      }
+      if ((path_stat.st_mode & (S_IWGRP | S_IWOTH)) != 0 &&
+          (path_stat.st_mode & S_ISVTX) == 0) {
+        error =
+            "Refusing writable extension socket directory without sticky "
+            "bit: " +
+            current.string();
+        return false;
+      }
+    }
+
+    if (!followed_symlink) {
+      return true;
+    }
+  }
+}
+
+[[noreturn]] void failSocketSetup(const std::string& path,
+                                  const std::string& message) {
+  if (!path.empty()) {
+    (void)::unlink(path.c_str());
+  }
+  requestShutdown(EXIT_CATASTROPHIC, message);
+  throw TTransportException(TTransportException::NOT_OPEN, message);
+}
+
+} // namespace
+#endif
+
 class ThriftServerEventHandler : public TServerEventHandler,
                                  boost::noncopyable {
  public:
@@ -83,7 +255,7 @@ class ThriftServerEventHandler : public TServerEventHandler,
     boost::unique_lock<boost::mutex> lock(m_);
     if (!server_is_listening_cv_.wait_for(
             lock, boost::chrono::minutes(1), [this] {
-              return server_is_listening_;
+              return server_is_listening_ || server_start_failed_;
             })) {
       VLOG(1)
           << "Wait for Thrift server listen() has timed out. A tentative of "
@@ -91,15 +263,23 @@ class ThriftServerEventHandler : public TServerEventHandler,
     }
   }
 
+  void serverStartFailed() {
+    boost::unique_lock<boost::mutex> lock(m_);
+    server_start_failed_ = true;
+    server_is_listening_cv_.notify_all();
+  }
+
   void reset() {
     boost::unique_lock<boost::mutex> lock(m_);
     server_is_listening_ = false;
+    server_start_failed_ = false;
   }
 
  private:
   boost::condition_variable server_is_listening_cv_;
   boost::mutex m_;
   bool server_is_listening_;
+  bool server_start_failed_{false};
 };
 
 class ExtensionHandler : virtual public extensions::ExtensionIf,
@@ -315,19 +495,34 @@ void ExtensionManagerHandler::getQueryColumns(
 }
 
 ExtensionRunnerInterface::~ExtensionRunnerInterface() {
+#ifndef WIN32
+  if (!path_.empty()) {
+    (void)::unlink(path_.c_str());
+  }
+#else
   // Only remove the socket file; removal is recursive, so a directory
   // at this path must be left alone (#8090).
   if (!isDirectory(path_).ok()) {
     removePath(path_);
   }
+#endif
 };
 
 ExtensionRunnerInterface::ExtensionRunnerInterface()
     : server_{std::make_unique<ImplExtensionRunner>()} {}
 
 void ExtensionRunnerInterface::serve() {
-  // Start the Thrift server's run loop.
-  server_->server->serve();
+  try {
+    server_->server->serve();
+  } catch (...) {
+    if (server_->transport != nullptr) {
+      server_->transport->close();
+    }
+    if (server_->server_event_handler != nullptr) {
+      server_->server_event_handler->serverStartFailed();
+    }
+    throw;
+  }
 }
 
 void ExtensionRunnerInterface::connect() {
@@ -352,7 +547,46 @@ void ExtensionRunnerInterface::connect() {
   server_->transport = std::make_shared<TPlatformServerSocket>(
       path_, bufsize, TPIPE_SERVER_MAX_CONNS_DEFAULT, securityDescriptor);
 #else
-  server_->transport = std::make_shared<TPlatformServerSocket>(path_);
+  boost::optional<gid_t> socket_group;
+  if (manager_ && !osquery::FLAGS_extensions_socket_group.empty()) {
+    std::string error;
+    if (!validateSocketDirectory(path_, error)) {
+      failSocketSetup("", error);
+    }
+
+    gid_t gid = 0;
+    if (!resolveGroup(osquery::FLAGS_extensions_socket_group, gid)) {
+      failSocketSetup("",
+                      "Invalid extensions_socket_group: " +
+                          osquery::FLAGS_extensions_socket_group);
+    }
+    socket_group = gid;
+  }
+
+  auto transport_socket = std::make_shared<TPlatformServerSocket>(path_);
+
+  // bind() creates the socket with permissions derived from the process
+  // umask. Restrict it to the owner (or owner and configured group on the
+  // manager socket), as the Windows named pipe's SDDL restricts access to
+  // SYSTEM and Administrators. Thrift runs this callback after bind() and
+  // before listen(), so the socket never accepts a connection with wider
+  // permissions.
+  transport_socket->setListenCallback(
+      [path = path_, socket_group](THRIFT_SOCKET) {
+        const auto* group = socket_group ? &socket_group.get() : nullptr;
+        auto mode = socket_group ? (S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP)
+                                 : (S_IRUSR | S_IWUSR);
+        if (!platformChmodSocket(path, mode, group)) {
+          int err = errno;
+          auto message = "Failed to secure extension socket " + path + ": " +
+                         std::strerror(err);
+          if (socket_group) {
+            failSocketSetup(path, message);
+          }
+          LOG(ERROR) << message;
+        }
+      });
+  server_->transport = std::move(transport_socket);
 #endif
 
   // Construct the service's transport, protocol, thread pool.
