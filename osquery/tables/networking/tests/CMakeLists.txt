@@ -24,6 +24,10 @@ function(generateOsqueryTablesNetworkingTestsMergedtestsTest)
     list(APPEND source_files windows/windows_firewall_rules_tests.cpp)
   endif()
 
+  if(DEFINED PLATFORM_POSIX)
+    list(APPEND source_files posix/dns_resolvers_tests.cpp)
+  endif()
+
   add_osquery_executable(osquery_tables_networking_tests_mergedtests-test ${source_files})
 
   target_link_libraries(osquery_tables_networking_tests_mergedtests-test PRIVATE

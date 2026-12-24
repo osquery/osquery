@@ -8,8 +8,12 @@
  */
 
 #include <netinet/in.h>
+#include <sys/socket.h>
 
 #include <resolv.h>
+
+#include <cstring>
+#include <vector>
 
 #include <osquery/core/core.h>
 #include <osquery/core/tables.h>
@@ -21,59 +25,91 @@
 namespace osquery {
 namespace tables {
 
+// nsaddr_list only holds IPv4 servers. Each platform keeps IPv6 elsewhere.
+std::vector<sockaddr_storage> getNameservers(struct __res_state& state) {
+  std::vector<sockaddr_storage> servers;
+#ifdef __APPLE__
+  union res_sockaddr_union addresses[MAXNS] = {};
+  const int count = res_getservers(&state, addresses, MAXNS);
+  for (int i = 0; i < count && i < MAXNS; i++) {
+    sockaddr_storage server{};
+    const auto family = addresses[i].sin.sin_family;
+    std::memcpy(
+        &server,
+        &addresses[i],
+        family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in));
+    servers.push_back(server);
+  }
+#else
+  for (int i = 0; i < state.nscount && i < MAXNS; i++) {
+    sockaddr_storage server{};
+    // Check the extension first: glibc may leave AF_INET in an unused IPv4
+    // slot.
+    if (const auto* v6 = state._u._ext.nsaddrs[i]) {
+      std::memcpy(&server, v6, sizeof(*v6));
+    } else {
+      std::memcpy(&server, &state.nsaddr_list[i], sizeof(sockaddr_in));
+    }
+    servers.push_back(server);
+  }
+#endif
+  return servers;
+}
+
 QueryData genDNSResolversImpl(QueryContext& context, Logger& logger) {
   QueryData results;
 
-  // libresolv will populate a global structure with resolver information.
-  if (res_init() == -1) {
+  // Use a local state: on macOS _res is shared between threads, and the HTTP
+  // client's res_init() can free the IPv6 servers while we read them.
+  struct __res_state state {};
+  if (res_ninit(&state) != 0) {
     return {};
   }
 
-  // The global structure is called "_res" and is of the semi-opaque type
-  // struct __res_state from the same resolv.h. An application many communicate
-  // with the resolver discovery, but we are interested in the default state.
-  struct __res_state& rr = _res;
-  if (rr.nscount > 0) {
-    for (size_t i = 0; i < static_cast<size_t>(_res.nscount); i++) {
-      Row r;
-      r["id"] = INTEGER(i);
-      r["type"] = "nameserver";
-      r["address"] = ipAsString((const struct sockaddr*)&_res.nsaddr_list[i]);
-      r["netmask"] = "32";
-      // Options applies to every resolver.
-      r["options"] = BIGINT(_res.options);
-      r["pid_with_namespace"] = "0";
-      results.push_back(r);
-    }
+  const auto servers = getNameservers(state);
+  for (size_t i = 0; i < servers.size(); i++) {
+    Row r;
+    r["id"] = INTEGER(i);
+    r["type"] = "nameserver";
+    r["address"] = ipAsString(reinterpret_cast<const sockaddr*>(&servers[i]));
+    r["netmask"] = servers[i].ss_family == AF_INET6 ? "128" : "32";
+    // Options applies to every resolver.
+    r["options"] = BIGINT(state.options);
+    r["pid_with_namespace"] = "0";
+    results.push_back(r);
   }
 
-  if (_res.nsort > 0) {
-    for (size_t i = 0; i < static_cast<size_t>(_res.nsort); i++) {
+  if (state.nsort > 0) {
+    for (size_t i = 0; i < static_cast<size_t>(state.nsort); i++) {
       Row r;
       r["id"] = INTEGER(i);
       r["type"] = "sortlist";
       r["address"] =
-          ipAsString((const struct sockaddr*)&_res.sort_list[i].addr);
-      r["netmask"] = INTEGER(_res.sort_list[i].mask);
-      r["options"] = BIGINT(_res.options);
+          ipAsString((const struct sockaddr*)&state.sort_list[i].addr);
+      r["netmask"] = INTEGER(state.sort_list[i].mask);
+      r["options"] = BIGINT(state.options);
       r["pid_with_namespace"] = "0";
       results.push_back(r);
     }
   }
 
   for (size_t i = 0; i < MAXDNSRCH; i++) {
-    if (_res.dnsrch[i] != nullptr) {
+    if (state.dnsrch[i] != nullptr) {
       Row r;
       r["id"] = INTEGER(i);
       r["type"] = "search";
-      r["address"] = std::string(_res.dnsrch[i]);
-      r["options"] = BIGINT(_res.options);
+      r["address"] = std::string(state.dnsrch[i]);
+      r["options"] = BIGINT(state.options);
       r["pid_with_namespace"] = "0";
       results.push_back(r);
     }
   }
 
-  res_close();
+#ifdef __APPLE__
+  res_ndestroy(&state);
+#else
+  res_nclose(&state);
+#endif
   return results;
 }
 
@@ -85,5 +121,5 @@ QueryData genDNSResolvers(QueryContext& context) {
     return genDNSResolversImpl(context, logger);
   }
 }
-}
-}
+} // namespace tables
+} // namespace osquery
