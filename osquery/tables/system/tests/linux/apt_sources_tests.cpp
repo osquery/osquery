@@ -193,6 +193,13 @@ Signed-By: /usr/share/keyrings/osquery-archive-keyring.gpg",
        "https://pkg.osquery.io",
        "pkg.osquery.io noble/other/",
        "pkg.osquery.io_noble_other"},
+      {"Types: deb \n\
+URIs: https://pkg.osquery.io \n\
+Suites: ./ \n\
+Signed-By: /usr/share/keyrings/osquery-archive-keyring.gpg",
+       "https://pkg.osquery.io",
+       "pkg.osquery.io ./",
+       "pkg.osquery.io_."},
       // a suite with slashes is still under "dists"
       {"Types: deb \n\
 URIs: https://pkg.osquery.io \n\
