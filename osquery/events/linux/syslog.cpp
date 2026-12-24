@@ -94,6 +94,13 @@ Status NonBlockingFStream::getline(std::string& output) {
       return Status::failure("No data to read");
     }
 
+    // While discarding the remainder of an oversized record, refill the
+    // buffer from the start: the buffered bytes are part of the dropped
+    // record.
+    if (discard_oversized_record_) {
+      offset_ = 0;
+    }
+
     // Read starting where we left off (if there was a previous read).
     auto buffer_data = buffer_.data() + offset_;
     // Only read up to the capacity of the vector buffer.
@@ -108,9 +115,15 @@ Status NonBlockingFStream::getline(std::string& output) {
     buffer_end = static_cast<char*>(memchr(buffer_data, '\n', bytes_read));
     if (buffer_end == nullptr) {
       if (offset_ == buffer_.capacity()) {
-        // This is a problem we cannot handle.
+        // The record does not fit in the buffer: drop it and keep dropping
+        // until its terminating newline is read, so the remainder is not
+        // later parsed as one or more malformed records.
         offset_ = 0;
-        return Status::failure("Too much data");
+        if (!discard_oversized_record_) {
+          discard_oversized_record_ = true;
+          LOG(WARNING) << "Dropping oversized syslog record";
+        }
+        return Status::failure("Oversized syslog record dropped");
       }
       // Wait for the next read.
       return Status::success();
@@ -118,6 +131,18 @@ Status NonBlockingFStream::getline(std::string& output) {
   }
 
   size_t line_size = buffer_end - buffer_.data();
+  if (discard_oversized_record_) {
+    // The newline terminates the oversized record: skip everything up to
+    // it, resynchronize on the record boundary, and report no complete
+    // line for this call.
+    discard_oversized_record_ = false;
+    offset_ = offset_ - line_size - 1;
+    if (offset_ > 0) {
+      memmove(buffer_.data(), buffer_end + 1, offset_);
+    }
+    return Status::failure("Oversized syslog record dropped");
+  }
+
   output.reserve(line_size);
   std::copy(buffer_.data(), buffer_end, std::back_inserter(output));
   offset_ = offset_ - line_size - 1;

@@ -115,6 +115,16 @@ class NonBlockingFStream : public boost::noncopyable {
    */
   size_t offset_{0};
 
+  /**
+   * @brief Whether the remainder of an oversized record is being discarded.
+   *
+   * When a record does not fit in the buffer it is dropped, and everything
+   * up to its terminating newline is discarded as well. Without this, the
+   * remainder of an oversized record would be parsed as one or more
+   * malformed records, one of which could look valid.
+   */
+  bool discard_oversized_record_{false};
+
  private:
   FRIEND_TEST(SyslogTests, test_nonblockingfstream);
 };
