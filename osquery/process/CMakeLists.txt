@@ -34,7 +34,9 @@ function(generateOsqueryProcess)
     thirdparty_boost
   )
 
-  if(DEFINED PLATFORM_WINDOWS)
+  if(DEFINED PLATFORM_POSIX)
+    target_link_libraries(osquery_process PRIVATE osquery_utils_system_errno)
+  elseif(DEFINED PLATFORM_WINDOWS)
     target_link_libraries(osquery_process PRIVATE
       osquery_utils_system_usersgroupshelpers
     )

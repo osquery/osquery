@@ -13,9 +13,11 @@
 
 #include <osquery/config/config.h>
 #include <osquery/core/core.h>
+#include <osquery/core/shutdown.h>
 #include <osquery/core/system.h>
 #include <osquery/core/tables.h>
 #include <osquery/registry/registry.h>
+#include <osquery/utils/scope_guard.h>
 #include <osquery/utils/system/time.h>
 
 #include "osquery/core/watcher.h"
@@ -252,6 +254,40 @@ TEST_F(WatcherTests, test_watcherrunner_loop_disabled) {
 
   runner.start();
 }
+
+#ifndef WIN32
+TEST_F(WatcherTests, test_watcherrunner_loop_exec_failure) {
+  auto watcher = std::make_shared<Watcher>();
+  MockWithWatchWatcherRunner runner(0, nullptr, true, watcher);
+  runner.runOnce();
+
+  // watch() stores the exit status of a worker that has ended. 127 is what
+  // posix_spawn reports for a failed exec on some C libraries, and what the
+  // dynamic loader uses for a binary it cannot load.
+  EXPECT_CALL(runner, watch(_))
+      .WillOnce(Invoke([&watcher](const PlatformProcess&) {
+        watcher->worker_status_ = 127;
+        return false;
+      }));
+  // A worker that never ran is not respawned.
+  EXPECT_CALL(runner, createWorker()).Times(0);
+  // The loop stops before checking its own health.
+  EXPECT_CALL(runner, isWatcherHealthy(_, _)).Times(0);
+
+  const auto original_exit_code = getShutdownExitCode();
+  auto restore = scope_guard::create([original_exit_code] {
+    resetShutdown();
+    setShutdownExitCode(original_exit_code);
+  });
+
+  runner.start();
+
+  EXPECT_TRUE(shutdownRequested());
+  EXPECT_EQ(getShutdownExitCode(), EXIT_CATASTROPHIC);
+  // initWatcher() exits with the stored worker status.
+  EXPECT_EQ(watcher->getWorkerStatus(), EXIT_CATASTROPHIC);
+}
+#endif
 
 class FakeWatcherRunner : public WatcherRunner {
  public:

@@ -118,7 +118,7 @@ class Initializer : private boost::noncopyable {
   /**
    * @brief Check if a process is an osquery worker.
    *
-   * By default an osqueryd process will fork/exec then set an environment
+   * osqueryd will create a worker process then set an environment
    * variable: `OSQUERY_WORKER` while continually monitoring child I/O.
    * The environment variable causes subsequent child processes to skip several
    * initialization steps and jump into extension handling, registry setup,
