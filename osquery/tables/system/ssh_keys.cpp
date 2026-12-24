@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <algorithm>
 #include <set>
 #include <string>
 #include <vector>
@@ -16,6 +17,7 @@
 #endif
 
 #include <osquery/core/core.h>
+#include <osquery/core/flags.h>
 #include <osquery/core/tables.h>
 #include <osquery/filesystem/fileops.h>
 #include <osquery/filesystem/filesystem.h>
@@ -27,11 +29,15 @@
 #include <osquery/worker/logging/glog/glog_logger.h>
 
 #include <boost/algorithm/string.hpp>
+#include <boost/filesystem.hpp>
 #include <openssl/bio.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 
 namespace osquery {
+
+DECLARE_uint64(glob_max_files);
+
 namespace tables {
 
 extern const std::string kSSHUserKeysDir = ".ssh";
@@ -207,22 +213,108 @@ void genSSHkeyForFile(const std::string& uid,
   }
 }
 
+namespace {
+
+// ssh follows symlinked directories under ~/.ssh, so this walk does too. It
+// stays bounded: a directory is descended into only once, however many links
+// lead to it, the depth is capped, and --glob_max_files limits the number of
+// entries, as it does for a recursive glob.
+const size_t kMaxSshDirDepth = 64;
+
+struct SshKeyWalk {
+  // Canonical paths of the directories already descended into.
+  std::set<std::string> visited;
+
+  // Everything found that is not a directory.
+  std::vector<std::string> files;
+
+  // Files and directories seen so far, for --glob_max_files.
+  size_t entries{0};
+  bool truncated{false};
+};
+
+void listSshKeyFiles(const boost::filesystem::path& dir,
+                     size_t depth,
+                     SshKeyWalk& walk) {
+  // Read the directory's own entries: a name is a name here, never a glob
+  // pattern, and hidden entries are listed like any other.
+  std::vector<boost::filesystem::path> entries;
+  boost::system::error_code ec;
+  const boost::filesystem::directory_iterator end;
+  for (boost::filesystem::directory_iterator it(dir, ec); !ec && it != end;
+       it.increment(ec)) {
+    entries.push_back(it->path());
+  }
+  std::sort(entries.begin(), entries.end());
+
+  for (const auto& entry : entries) {
+#ifndef WIN32
+    // Directly in ~/.ssh, hidden entries have never been listed: that level
+    // used to be a glob, which does not match them.
+    if (depth == 0 && entry.filename().string().front() == '.') {
+      continue;
+    }
+#endif
+
+    if (FLAGS_glob_max_files > 0 && walk.entries >= FLAGS_glob_max_files) {
+      walk.truncated = true;
+      return;
+    }
+    ++walk.entries;
+
+    // A path whose type cannot be read is not descended into.
+    boost::system::error_code entry_ec;
+    if (!boost::filesystem::is_directory(entry, entry_ec)) {
+      walk.files.push_back(entry.string());
+      continue;
+    }
+
+    if (depth >= kMaxSshDirDepth) {
+      continue;
+    }
+
+    // The canonical path only identifies the directory. The walk goes on
+    // through the entry as it is named, so a key behind a symlinked directory
+    // is reported under ~/.ssh, where ssh finds it.
+    auto canonical = boost::filesystem::canonical(entry, entry_ec);
+    if (entry_ec || !walk.visited.insert(canonical.string()).second) {
+      continue;
+    }
+
+    listSshKeyFiles(entry, depth + 1, walk);
+    if (walk.truncated) {
+      return;
+    }
+  }
+}
+
+} // namespace
+
 void genSSHkeyForHosts(const std::string& uid,
                        const std::string& gid,
                        const std::string& directory,
                        QueryData& results,
                        Logger& logger) {
   // Get list of files in directory
-  boost::filesystem::path keys_dir = directory;
-  keys_dir /= kSSHUserKeysDir;
-  std::vector<std::string> files_list;
-  auto status = listFilesInDirectory(keys_dir, files_list, true);
-  if (!status.ok()) {
+  boost::system::error_code ec;
+  auto keys_dir = boost::filesystem::canonical(
+      boost::filesystem::path(directory) / kSSHUserKeysDir, ec);
+  if (ec) {
     return;
   }
 
+  SshKeyWalk walk;
+  walk.visited.insert(keys_dir.string());
+  listSshKeyFiles(keys_dir, 0, walk);
+
+  if (walk.truncated) {
+    LOG(WARNING) << "Listing " << keys_dir.string()
+                 << " reached the glob_max_files limit of "
+                 << FLAGS_glob_max_files << " entries";
+  }
+
   // Go through each file
-  for (const auto& kfile : files_list) {
+  for (const auto& kfile : walk.files) {
     genSSHkeyForFile(uid, kfile, results, logger);
   }
 }
