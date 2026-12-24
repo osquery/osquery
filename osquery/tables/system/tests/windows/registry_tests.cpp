@@ -374,6 +374,15 @@ TEST_F(RegistryTablesTest, test_registry_maximum_length_names) {
   // The subkey enumeration runs first, so a name it stops on takes the values
   // with it.
   EXPECT_EQ(count_rows("short_value", "REG_SZ"), 1);
+
+  // The data is read with a second call that takes the value name, so check
+  // that it also copes with a name of the maximum length.
+  const auto max_value_row =
+      std::find_if(results.begin(), results.end(), [&](const Row& row) {
+        return row.at("name") == max_value_name;
+      });
+  ASSERT_NE(max_value_row, results.end());
+  EXPECT_EQ(max_value_row->at("data"), "data");
 }
 
 TEST_F(RegistryTablesTest, test_registry_hive_is_case_insensitive) {
