@@ -18,18 +18,6 @@ case "$1" in
     ;;
 esac
 
-# Install the SysV init script only when the system uses init.d and was not
-# booted with systemd (/run/systemd/system is the sd_booted() check). systemd
-# hosts use osqueryd.service; an init script there makes `systemctl enable`
-# go through systemd-sysv-install (#7689). The packages stage the script
-# under the /opt/osquery install prefix.
-initd_script=/opt/osquery/share/osquery/initd/osqueryd
-if [ -d /etc/init.d ] && [ ! -d /run/systemd/system ] && \
-   [ -f "$initd_script" ]; then
-  cp "$initd_script" /etc/init.d/osqueryd
-  chmod 0755 /etc/init.d/osqueryd
-fi
-
 # If we have a systemd, daemon-reload away now
 if [ -x /bin/systemctl ] && pidof systemd ; then
   /bin/systemctl daemon-reload 2>/dev/null 2>&1
