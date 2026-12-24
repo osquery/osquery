@@ -359,6 +359,16 @@ bool parseProcCmdline(std::string& args, size_t len) {
     return false;
   }
 
+  // A process can be started with no arguments at all, not even its own
+  // name. Its command line is empty: everything after the executable path is
+  // the environment. The loop below would not run, and the trim after it
+  // would use the offset of the executable path's terminator in a string
+  // that has since been shortened.
+  if (nargs <= 0) {
+    args.clear();
+    return nargs == 0;
+  }
+
   start = args.find_first_not_of('\0', nul);
   if (start == std::string::npos) {
     return false;
