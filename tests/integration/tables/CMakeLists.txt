@@ -357,6 +357,7 @@ function(generateTestsIntegrationTablesTestsTest)
       pipes.cpp
       powershell_events.cpp
       prefetch.cpp
+      process_open_handles.cpp
       programs.cpp
       registry.cpp
       scheduled_tasks.cpp

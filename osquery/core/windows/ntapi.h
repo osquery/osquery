@@ -41,6 +41,10 @@ namespace osquery {
 #define STATUS_INTEGER_OVERFLOW 0xC0000095L
 #endif
 
+#ifndef STATUS_DATA_ERROR
+#define STATUS_DATA_ERROR 0xC000003EL
+#endif
+
 #ifndef STATUS_INVALID_HANDLE
 #define STATUS_INVALID_HANDLE 0xC0000008L
 #endif
