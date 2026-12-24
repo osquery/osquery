@@ -1,0 +1,20 @@
+table_name("tpm_info")
+description("A table that lists the TPM related information.")
+schema([
+  Column("activated", INTEGER, "TPM is activated. On Linux with TPM 2.0, which has no separate activation step, the same as enabled"),
+  Column("enabled", INTEGER, "TPM is enabled. On Linux with TPM 2.0: its storage and endorsement hierarchies are enabled"),
+  Column("owned", INTEGER, "TPM is owned. On Linux with TPM 2.0: an owner authorization value is set"),
+  Column("manufacturer_version", TEXT, "TPM version", collate="version"),
+  Column("manufacturer_id", INTEGER, "TPM manufacturers ID"),
+  Column("manufacturer_name", TEXT, "TPM manufacturers name"),
+  Column("product_name", TEXT, "Product name of the TPM"),
+  Column("physical_presence_version", TEXT, "Version of the Physical Presence Interface", collate="version"),
+  Column("spec_version", TEXT, "Trusted Computing Group specification that the TPM supports", collate="version"),
+])
+extended_schema(LINUX, [
+  Column("device", TEXT, "Kernel name of the TPM device, such as tpm0"),
+])
+implementation("tpm_info@genTpmInfo")
+examples([
+  "select * from tpm_info",
+])
