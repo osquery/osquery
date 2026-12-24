@@ -292,6 +292,32 @@ TEST_F(TLSTransportsTests, test_tls12_cipher_suites) {
   EXPECT_EQ(tls12_suites, expected_suites);
 }
 
+TEST_F(TLSTransportsTests, test_invalid_cipher_list_fails) {
+  startServer();
+
+  // TLSTransport always passes kTLSCiphers, so drive http::Client directly:
+  // a cipher list with no matching suite must fail the request with a clear
+  // error, instead of silently connecting with TLS 1.3 only.
+  http::Client::Options options;
+  options.remote_hostname("localhost");
+  options.remote_port(port_);
+  options.ssl_connection(true);
+  options.openssl_ciphers("NO-SUCH-CIPHER");
+  // Bound the test if the local server stops answering: production uses 16s.
+  options.timeout(16);
+
+  http::Client client(options);
+  http::Request request("https://localhost:" + port_);
+  try {
+    client.get(request);
+    FAIL() << "Expected an invalid cipher list to fail the request";
+  } catch (const std::exception& e) {
+    EXPECT_NE(std::string(e.what()).find("Invalid TLS cipher list"),
+              std::string::npos)
+        << e.what();
+  }
+}
+
 TEST_F(TLSTransportsTests, test_call_server_cert_pinning) {
   startServer();
 
