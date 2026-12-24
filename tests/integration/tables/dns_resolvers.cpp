@@ -23,24 +23,23 @@ class dnsResolvers : public testing::Test {
 };
 
 TEST_F(dnsResolvers, test_sanity) {
-  // 1. Query data
   auto const data = execute_query("select * from dns_resolvers");
-  // 2. Check size before validation
-  // ASSERT_GE(data.size(), 0ul);
-  // ASSERT_EQ(data.size(), 1ul);
-  // ASSERT_EQ(data.size(), 0ul);
-  // 3. Build validation map
-  // See helper.h for available flags
-  // Or use custom DataCheck object
-  // ValidationMap row_map = {
-  //      {"id", IntType}
-  //      {"type", NormalType}
-  //      {"address", NormalType}
-  //      {"netmask", NormalType}
-  //      {"options", IntType}
-  //}
-  // 4. Perform validation
-  // validate_rows(data, row_map);
+  ValidationMap row_map = {
+      {"id", NonNegativeInt},
+      {"type", SpecificValuesCheck{"nameserver", "sortlist", "search"}},
+      {"address", NormalType},
+      {"netmask", IntOrEmpty},
+      {"options", IntOrEmpty},
+  };
+  validate_rows(data, row_map);
+
+  // IPv4 nameservers are /32 and IPv6 nameservers are /128.
+  for (const auto& row : data) {
+    if (row.at("type") == "nameserver") {
+      const bool is_ipv6 = row.at("address").find(':') != std::string::npos;
+      EXPECT_EQ(row.at("netmask"), is_ipv6 ? "128" : "32");
+    }
+  }
 }
 
 } // namespace table_tests
