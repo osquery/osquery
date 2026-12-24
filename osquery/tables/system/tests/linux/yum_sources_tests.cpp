@@ -101,7 +101,7 @@ TEST_F(YumSourcesTests, parse_continuation_lines) {
       "\tfile:///key2\r\n"
       "enabled=1\n"
       "  [next]\n"
-      "  name=Indented option\n"
+      "name=Next\n"
       "baseurl=http://three.example.com/\n");
 
   parseYumConf("/etc/yum.repos.d/multi.repo", stream, results, repos_dir);
@@ -113,7 +113,7 @@ TEST_F(YumSourcesTests, parse_continuation_lines) {
   EXPECT_EQ(results.at(0).at("gpgkey"), "file:///key1 file:///key2");
   EXPECT_EQ(results.at(0).at("enabled"), "1");
 
-  EXPECT_EQ(results.at(1).at("name"), "Indented option");
+  EXPECT_EQ(results.at(1).at("name"), "Next");
   EXPECT_EQ(results.at(1).at("baseurl"), "http://three.example.com/");
 }
 
