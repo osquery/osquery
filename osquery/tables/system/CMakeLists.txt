@@ -330,6 +330,7 @@ function(generateOsqueryTablesSystemSystemtable)
 
   set(public_header_files
     efi_misc.h
+    hash.h
     intel_me.hpp
     secureboot.hpp
     smbios_utils.h
@@ -368,6 +369,7 @@ function(generateOsqueryTablesSystemSystemtable)
       linux/pci_devices.h
       linux/processes.h
       linux/smbios_utils.h
+      linux/usb_devices.h
       linux/zfs_encryption.h
     )
 

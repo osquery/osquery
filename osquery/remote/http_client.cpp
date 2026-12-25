@@ -15,6 +15,9 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio/connect.hpp>
 #include <chrono>
+#include <stdexcept>
+
+#include <openssl/err.h>
 
 #ifndef WIN32
 #include <resolv.h>
@@ -261,9 +264,13 @@ void Client::encryptConnection() {
     ctx.add_verify_path(*client_options_.verify_path_);
   }
 
-  if (client_options_.ciphers_) {
-    ::SSL_CTX_set_cipher_list(ctx.native_handle(),
-                              client_options_.ciphers_->c_str());
+  if (client_options_.ciphers_ &&
+      ::SSL_CTX_set_cipher_list(ctx.native_handle(),
+                                client_options_.ciphers_->c_str()) != 1) {
+    // On failure OpenSSL leaves no TLS 1.2 cipher suites; don't connect.
+    ::ERR_clear_error();
+    throw std::runtime_error("Invalid TLS cipher list: " +
+                             *client_options_.ciphers_);
   }
 
   if (client_options_.ssl_options_) {

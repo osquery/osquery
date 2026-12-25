@@ -11,6 +11,7 @@
 #include <osquery/core/tables.h>
 #include <osquery/worker/logging/glog/glog_logger.h>
 
+#include <set>
 #include <string>
 
 namespace osquery {
@@ -23,6 +24,11 @@ void genSSHkeyForHosts(const std::string& uid,
                        const std::string& directory,
                        QueryData& results,
                        Logger& logger);
+
+// Reads the given key files instead of users' ~/.ssh; uid is each file's owner.
+void genSSHkeysForPaths(const std::set<std::string>& paths,
+                        QueryData& results,
+                        Logger& logger);
 
 QueryData getUserSshKeys(QueryContext& context);
 

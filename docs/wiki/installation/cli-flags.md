@@ -363,6 +363,19 @@ Comma-delimited list of table names to be disabled. This allows osquery to be la
 
 Maximum file read size. The daemon or shell will first 'stat' each file before reading. If the reported size is greater than `read_max` a "file too large" error will be returned. The same limit applies to `yara` scans: a file larger than `read_max` is skipped rather than scanned, since libyara maps the whole file into memory.
 
+`--glob_max_files=0`
+
+Maximum number of filesystem entries (files and directories) to expand during a recursive glob (`**` or `%%`). When set to a positive integer and reached during traversal, recursive walking stops and a warning is logged (`Recursive glob reached glob_max_files limit of <N> entries for: <path>`). The logged `<path>` is the normalized pattern, not the one as written: `%` is replaced with `*`, relative paths are made absolute, and some callers canonicalize the non-wildcard prefix, so `/var/%%` is logged as `/var/**` and a symlinked prefix may appear as its resolved path. Defaults to `0` (unbounded), meaning protection is opt-in.
+
+Too many expanded paths can cause osquery to exceed watchdog memory limits (each expanded path typically consumes ~2 KB to ~4 KB of memory depending on whether full rows or projections like `count(*)` are queried). As a general rule of thumb, `25000` to `35000` is recommended under the default 200 MB watchdog limit. Memory per expanded path varies by platform and query shape (~1.8 KB/path on Linux and macOS, ~3.9 KB/path on Windows), so deployments should monitor warning logs to tune appropriately.
+
+Notes:
+
+- The limit counts files and directories before `GLOB_FILES`/`GLOB_FOLDERS` filtering, so a files-only query can return fewer rows than the limit.
+- Flat directory expansions and single-wildcard patterns (e.g. `/dir/*`) are expanded by `glob()` up front before recursion begins and are not bounded by this limit. Operators should tune queries to avoid single directories with tens of thousands of immediate children.
+- The limit applies to every recursive glob osquery expands, not only queries. This includes recursive directory enumeration for inotify watches, `file_paths` expansion for Linux audit (`process_file_events`), and `file_paths`/`exclude_paths` expansion for EndpointSecurity, NTFS journal, and Windows YARA events. FSEvents subscriptions are not capped because their recursive wildcard is removed before path expansion; inotify and FSEvents exclusions are matched as patterns and are not truncated. Where expansion is capped, a truncated include list leaves paths unmonitored, and a truncated exclude list stops excluding paths, which can increase event volume.
+- Internal table helpers `listFilesInDirectory` and `listDirectoriesInDirectory` with `recursive=true` route through recursive glob expansion, so tables performing recursive directory scans (such as `python_packages`, `homebrew_packages`, `ssh_keys`, `selinux_settings`, `scheduled_tasks`, and extension autoload directories) are subject to the same cap. Because entries are counted before folder filtering, setting a low cap in environments with deeply nested directory trees (such as large Python virtual environments) could cause these tables to omit results.
+
 ## Linux-only runtime control flags
 
 `--malloc_trim_threshold=200`
@@ -686,6 +699,16 @@ Colon-separated list of magic databases the `magic` table loads when a query doe
 `--docker_socket=/var/run/docker.sock`
 
 Docker information for containers, networks, volumes, images etc is available in different tables. osquery uses docker's UNIX domain socket to invoke docker API calls. Provide the path to Docker's domain socket file. User running `osqueryd` / `osqueryi` should have permission to read the socket file.
+
+## Containerd flags
+
+`--containerd_socket=/run/containerd/containerd.sock`
+
+Containerd information for containers, images, snapshots, namespaces etc is available in the `containerd_*` tables on Linux. osquery talks to containerd over its gRPC UNIX domain socket; provide the path if containerd is configured to use a non-default one. The user running `osqueryd` / `osqueryi` must have permission to read the socket.
+
+`--containerd_namespace=`
+
+Containerd isolates containers into namespaces (for example `default` for `ctr` and `k8s.io` for Kubernetes). By default every namespace is queried; set this flag to restrict the `containerd_*` tables to a single namespace.
 
 ## Shell-only flags
 

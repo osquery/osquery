@@ -151,7 +151,7 @@ function(generateTables category)
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${generated_headers_folder}"
       COMMAND "${CMAKE_COMMAND}" -E env "PYTHONPATH=${OSQUERY_PYTHON_PATH}" "${OSQUERY_PYTHON_EXECUTABLE}" "${gentable_file_path}" --header --templates "${CMAKE_SOURCE_DIR}/tools/codegen/templates" ${optional_foreign_parameter} "${table_spec}" "${generated_header_code}"
       WORKING_DIRECTORY "${gentable_working_directory}"
-      DEPENDS codegen_gentable "${table_spec}"
+      DEPENDS codegen_gentable "${table_spec}" "${CMAKE_SOURCE_DIR}/tools/codegen/templates/typed_row.h.in"
       COMMENT "Generating header for table ${category}/${table_name}..."
       VERBATIM
     )

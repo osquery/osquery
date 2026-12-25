@@ -42,6 +42,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       linux/pacman_packages_tests.cpp
       linux/snap_packages_tests.cpp
       linux/startup_items_tests.cpp
+      linux/sysctl_utils_tests.cpp
       linux/pci_devices_tests.cpp
       linux/pcidb_tests.cpp
       linux/portage_tests.cpp
@@ -49,6 +50,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       linux/rpm_packages_tests.cpp
       linux/secureboot_certificates_tests.cpp
       linux/selinux_settings_tests.cpp
+      linux/usb_devices_tests.cpp
       linux/yum_sources_tests.cpp
       linux/zfs_encryption_tests.cpp
     )
@@ -66,10 +68,13 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       darwin/mdfind_tests.cpp
       darwin/packages_tests.cpp
       darwin/processes_tests.cpp
+      darwin/quicklook_cache_tests.cpp
       darwin/smc_tests.cpp
+      darwin/sysctl_utils_tests.cpp
       darwin/startup_items_tests.mm
       darwin/system_extensions_test.cpp
       darwin/signature_tests.mm
+      darwin/unified_log_tests.mm
       darwin/keychain_test.cpp
     )
   elseif(DEFINED PLATFORM_WINDOWS)

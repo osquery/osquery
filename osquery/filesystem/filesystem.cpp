@@ -8,6 +8,7 @@
  */
 
 #include <codecvt>
+#include <memory>
 #include <set>
 #include <sstream>
 
@@ -43,6 +44,11 @@ namespace errc = boost::system::errc;
 namespace osquery {
 
 FLAG(uint64, read_max, 50 * 1024 * 1024, "Maximum file read size");
+FLAG(uint64,
+     glob_max_files,
+     0,
+     "Maximum filesystem entries (files and directories) to expand during "
+     "recursive glob (0 for unbounded)");
 
 /// See reference #1382 for reasons why someone would allow unsafe.
 HIDDEN_FLAG(bool, allow_unsafe, false, "Allow unsafe executable permissions");
@@ -50,7 +56,25 @@ HIDDEN_FLAG(bool, allow_unsafe, false, "Allow unsafe executable permissions");
 namespace {
 const size_t kMaxRecursiveGlobs = 64;
 
+/// glibc glob() recurses once per path component (overflow at ~250 under ASan,
+/// ~310 on a 512 KB stack, #6346), so a length limit alone is not enough.
+const size_t kMaxGlobPatternDepth = 128;
+
+/// glob() with GLOB_BRACE recurses per brace group (overflow at ~300+). This
+/// bounds stack depth only, not the number of alternatives expanded.
+const size_t kMaxGlobPatternBraces = 16;
+
+/// glibc allocas a copy of the pattern per recursion level, so stack use is
+/// depth x length. Applied on POSIX only; Windows glob is iterative.
+const size_t kMaxGlobPatternLength = 4096;
+
 constexpr std::size_t kBlockSize = 16384;
+
+/// The streaming readFile (used for hashing) reads in larger blocks, for
+/// 4x fewer read() calls on multi-GB file_events traffic. Kept separate
+/// from kBlockSize: the string readFile sizes its unknown-size reads with
+/// it, and those /proc reads gain nothing from a bigger block.
+constexpr std::size_t kStreamingBlockSize = 65536;
 
 Status checkFileReadLimit(std::size_t file_size,
                           const fs::path& path,
@@ -137,10 +161,11 @@ Status readFile(const fs::path& path,
 
   ssize_t res = 0;
   std::size_t total_bytes = 0;
-  char buffer[kBlockSize];
+  // Heap allocated, to keep the large block off the stack and unzeroed.
+  const std::unique_ptr<char[]> buffer(new char[kStreamingBlockSize]);
 
   do {
-    res = file_handle.read(buffer, kBlockSize);
+    res = file_handle.read(buffer.get(), kStreamingBlockSize);
 
     // EOF
     if (res == 0) {
@@ -155,7 +180,7 @@ Status readFile(const fs::path& path,
         return status;
       }
 
-      predicate({buffer, static_cast<std::size_t>(res)});
+      predicate({buffer.get(), static_cast<std::size_t>(res)});
     }
   } while (res > 0 || (!isSpecialFile && file_handle.hasPendingIo()));
 
@@ -342,7 +367,9 @@ static bool isDirVisited(std::set<DirIdentifier>& dir_inos,
 static void dfsTraverseDirectories(const std::string& current_path,
                                    std::set<DirIdentifier>& visited_dirs,
                                    std::vector<std::string>& results,
-                                   size_t depth) {
+                                   size_t depth,
+                                   size_t initial_count,
+                                   bool& truncated) {
   if (depth >= kMaxRecursiveGlobs) {
     return;
   }
@@ -363,6 +390,11 @@ static void dfsTraverseDirectories(const std::string& current_path,
        end;
        entry != end;
        entry.increment(ec)) {
+    if (FLAGS_glob_max_files > 0 &&
+        (results.size() - initial_count) >= FLAGS_glob_max_files) {
+      truncated = true;
+      break;
+    }
     std::string entry_path = entry->path().string();
     bool is_dir = fs::is_directory(entry->status(ec));
 
@@ -375,7 +407,12 @@ static void dfsTraverseDirectories(const std::string& current_path,
     results.push_back(entry_path);
 
     if (is_dir) {
-      dfsTraverseDirectories(entry_path, visited_dirs, results, depth + 1);
+      dfsTraverseDirectories(entry_path,
+                             visited_dirs,
+                             results,
+                             depth + 1,
+                             initial_count,
+                             truncated);
     }
   }
 }
@@ -385,6 +422,38 @@ static void genGlobs(std::string path,
                      GlobLimits limits) {
   // Use our helped escape/replace for wildcards.
   replaceGlobWildcards(path, limits);
+
+  // A run of separators is one component. On POSIX a backslash escapes the next
+  // character, so it is not a separator and an escaped brace is not a group.
+  const bool posix = fs::path::preferred_separator != '\\';
+  size_t depth = 0, open_braces = 0, braces = 0;
+  bool prev_sep = false, escaped = false;
+  for (char c : path) {
+    bool sep = c == '/' || (!posix && c == '\\');
+    depth += sep && !prev_sep;
+    prev_sep = sep;
+    if (escaped) {
+      escaped = false;
+    } else if (posix && c == '\\') {
+      escaped = true;
+    } else {
+      open_braces += c == '{';
+      if (c == '}' && open_braces > 0) {
+        open_braces--;
+        braces++;
+      }
+    }
+  }
+  if (depth > kMaxGlobPatternDepth || braces > kMaxGlobPatternBraces ||
+      (posix && path.size() > kMaxGlobPatternLength)) {
+    LOG(WARNING) << "Glob pattern too complex (" << depth << " components, max "
+                 << kMaxGlobPatternDepth << "; " << braces
+                 << " brace groups, max " << kMaxGlobPatternBraces << "; "
+                 << path.size() << " bytes, max " << kMaxGlobPatternLength
+                 << " on POSIX): " << path.substr(0, 100)
+                 << (path.size() > 100 ? "..." : "");
+    return;
+  }
 
   // inodes of traversed directories to avoid loops from symlinks
   std::set<DirIdentifier> dir_inos;
@@ -397,13 +466,27 @@ static void genGlobs(std::string path,
     std::string glob_path = path.substr(0, path.size() - 1);
     auto initial_results = platformGlob(glob_path);
 
+    const size_t initial_count = results.size();
+    bool truncated = false;
+
     for (const auto& base_dir : initial_results) {
+      if (FLAGS_glob_max_files > 0 &&
+          (results.size() - initial_count) >= FLAGS_glob_max_files) {
+        truncated = true;
+        break;
+      }
       boost::system::error_code ec;
       results.push_back(base_dir);
       // A path whose type cannot be read is not descended into.
       if (fs::is_directory(base_dir, ec)) {
-        dfsTraverseDirectories(base_dir, dir_inos, results, 0);
+        dfsTraverseDirectories(
+            base_dir, dir_inos, results, 0, initial_count, truncated);
       }
+    }
+
+    if (truncated) {
+      LOG(WARNING) << "Recursive glob reached glob_max_files limit of "
+                   << FLAGS_glob_max_files << " entries for: " << path;
     }
   } else {
     auto glob_results = platformGlob(path);
@@ -679,21 +762,30 @@ const std::string& osqueryHomeDirectory() {
     auto userdir = getHomeDirectory();
     if (userdir.is_initialized() && isWritable(*userdir).ok()) {
       auto osquery_dir = (fs::path(*userdir) / ".osquery");
-      // create_directories() returns whether it created the directory, which
-      // is all that is needed here.
+      // This directory holds the shell database and the shell's extensions
+      // socket, so create it without group or other access rather than
+      // whatever the umask happens to allow.
       if (isWritable(osquery_dir) ||
-          boost::filesystem::create_directories(osquery_dir, ec)) {
+          platformCreatePrivateDir(osquery_dir).ok()) {
         homedir = osquery_dir.make_preferred().string();
         return homedir;
       }
     }
 
-    // Fail over to a temporary directory (used for the shell).
-    auto temp =
-        fs::temp_directory_path(ec) /
-        (std::string("osquery-") + std::to_string((rand() % 10000) + 20000));
-    boost::filesystem::create_directories(temp, ec);
-    homedir = temp.make_preferred().string();
+    // Fail over to a temporary directory (used for the shell). The parent is
+    // writable by every local user, so the name must be unpredictable and the
+    // directory must be a new one: platformCreatePrivateDir fails instead of
+    // adopting a path, or a symlink to a path, that somebody else created.
+    auto temp_root = fs::temp_directory_path(ec);
+    if (!ec) {
+      auto temp = temp_root / fs::unique_path("osquery-%%%%-%%%%-%%%%", ec);
+      if (!ec && platformCreatePrivateDir(temp).ok()) {
+        homedir = temp.make_preferred().string();
+      }
+    }
+
+    // Leaving homedir empty when none of that worked lets initShell() report
+    // it and carry on with the database and extensions disabled.
   }
 
   return homedir;

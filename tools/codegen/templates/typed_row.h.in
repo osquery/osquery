@@ -11,6 +11,10 @@
 ** This file is generated. Do not modify it manually!
 */
 
+#pragma once
+
+#include <cstdint>
+
 #include <osquery/core/tables.h>
 
 namespace osquery {
@@ -22,10 +26,10 @@ public:
   }
 
 ${ for column in schema: }$\
-  ${ write(column.type.type) }$ ${ write(column.name) }$_col;
+  ${ write(column.type.type) }$ ${ write(column.name) }$_col{};
 ${ :end-for }$\
 
-  enum Column {
+  enum Column : std::uint64_t {
 ${ for i, column in enumerate(schema): }$\
 ${   if i < 63: }$\
     ${ write(column.name.upper()) }$ = 1ULL << ${ i }$,
@@ -50,7 +54,7 @@ ${ :end-if }$\
 ${ for i, column in enumerate(schema): }$\
       case ${ i }$:
 ${   if column.type.affinity == "TEXT_TYPE": }$\
-        sqlite3_result_text(ctx, ${ write(column.name) }$_col.c_str(), static_cast<int>(${ write(column.name) }$_col.size()), SQLITE_STATIC);
+        sqlite3_result_text(ctx, ${ write(column.name) }$_col.c_str(), static_cast<int>(${ write(column.name) }$_col.size()), SQLITE_TRANSIENT);
 ${   :elif column.type.affinity == "INTEGER_TYPE": }$\
         sqlite3_result_int(ctx, ${ write(column.name) }$_col);
 ${   :elif column.type.affinity == "BIGINT_TYPE" or column.type.affinity == "UNSIGNED_BIGINT_TYPE": }$\
