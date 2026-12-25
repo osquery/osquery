@@ -11,9 +11,10 @@
 #include <array>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/regex.hpp>
-#include <boost/algorithm/string/replace.hpp>
 #include <boost/algorithm/string/trim.hpp>
+#include <boost/filesystem/path.hpp>
 #include <boost/regex/v5/regex_fwd.hpp>
+#include <cstddef>
 #include <filesystem>
 #include <osquery/core/tables.h>
 #include <osquery/filesystem/filesystem.h>
@@ -25,9 +26,122 @@
 #include <osquery/utils/system/system.h>
 #include <osquery/worker/ipc/platform_table_container_ipc.h>
 #include <osquery/worker/logging/glog/glog_logger.h>
+#include <string_view>
 
 namespace osquery {
 namespace tables {
+
+namespace {
+
+/**
+ * @brief Characters escaped by APT's URItoFileName() via QuoteString().
+ *
+ * Mirrors the bad-character set passed to QuoteString() in APT's
+ * apt-pkg/contrib/strutl.cc. QuoteString() additionally escapes '%',
+ * space/control bytes (<= 0x20), and DEL/non-ASCII bytes (>= 0x7F) as
+ * lowercase "%xx".
+ */
+constexpr std::string_view kAptUriEscapeChars = "\\|{}[]<>\"^~_=!@#$%^&*";
+
+/**
+ * @brief Locate the end of the authority component in a scheme-less URI.
+ *
+ * Mirrors APT's URI::CopyFrom() (apt-pkg/contrib/strutl.cc): scans for the
+ * first '/' outside RFC 2732 '[...]' host brackets.
+ */
+std::size_t findAuthorityEnd(std::string_view uri_no_scheme) {
+  bool in_bracket = false;
+  for (std::size_t i = 0; i < uri_no_scheme.size(); ++i) {
+    if (uri_no_scheme[i] == '[') {
+      in_bracket = true;
+    } else if (in_bracket && uri_no_scheme[i] == ']') {
+      in_bracket = false;
+    } else if (uri_no_scheme[i] == '/' && !in_bracket) {
+      return i;
+    }
+  }
+  return uri_no_scheme.size();
+}
+
+/**
+ * @brief Strip inline user[:password]@ credentials from a scheme-less URI.
+ *
+ * Mirrors APT's URI::CopyFrom() (apt-pkg/contrib/strutl.cc): searches backward
+ * for '@' within the authority component while ignoring a leading '@' at index
+ * 0. Any '@' in the path component is preserved.
+ */
+std::string_view stripAuthorityCredentials(std::string_view uri_no_scheme) {
+  const auto authority_end = findAuthorityEnd(uri_no_scheme);
+  const auto authority = uri_no_scheme.substr(0, authority_end);
+  const auto at_pos = authority.rfind('@');
+  if (at_pos != std::string_view::npos && at_pos > 0) {
+    return uri_no_scheme.substr(at_pos + 1);
+  }
+  return uri_no_scheme;
+}
+
+/**
+ * @brief Unwrap RFC 2732 '[...]' brackets from the authority host.
+ *
+ * Mirrors APT's URI::CopyFrom() + URI::operator string() when URItoFileName()
+ * clears U.Access (apt-pkg/contrib/strutl.cc), which omits brackets around IPv6
+ * hosts in the generated list filename while preserving brackets in the path.
+ */
+std::string stripHostBrackets(std::string_view uri_no_scheme) {
+  const auto authority_end = findAuthorityEnd(uri_no_scheme);
+  const auto authority = uri_no_scheme.substr(0, authority_end);
+  if (authority.find('[') == std::string_view::npos) {
+    return std::string(uri_no_scheme);
+  }
+
+  std::string host;
+  host.reserve(authority.size());
+  bool in_bracket = false;
+  for (char ch : authority) {
+    if (ch == '[') {
+      in_bracket = true;
+      continue;
+    }
+    if (in_bracket && ch == ']') {
+      in_bracket = false;
+      continue;
+    }
+    host.push_back(ch);
+  }
+  if (in_bracket) {
+    host.clear();
+  }
+
+  host.append(uri_no_scheme.substr(authority_end));
+  return host;
+}
+
+/**
+ * @brief Percent-encode a URI string using APT's QuoteString() rules.
+ *
+ * Escapes bytes <= 0x20, bytes >= 0x7F, '%', and characters in
+ * kAptUriEscapeChars as lowercase "%xx".
+ */
+std::string quoteAptUri(std::string_view input) {
+  static constexpr char kHexDigits[] = "0123456789abcdef";
+
+  std::string result;
+  result.reserve(input.size());
+  for (char ch : input) {
+    const auto byte = static_cast<unsigned char>(ch);
+    if (byte <= 0x20 || byte >= 0x7F || byte == '%' ||
+        kAptUriEscapeChars.find(ch) != std::string_view::npos) {
+      result.push_back('%');
+      result.push_back(kHexDigits[byte >> 4]);
+      result.push_back(kHexDigits[byte & 0x0F]);
+    } else {
+      result.push_back(ch);
+    }
+  }
+  return result;
+}
+
+} // namespace
 
 Status parseAptSourceLine(const std::string& input_line,
                           AptSource& apt_source) {
@@ -97,10 +211,16 @@ Status parseAptSourceLine(const std::string& input_line,
   std::string suite = tokens[offset];
 
   // get the target of the uri for the name
-  if (apt_source.base_uri.size() < host + 3) {
+  if (apt_source.base_uri.size() <= host + 3) {
     return Status::failure("empty uri");
   }
-  apt_source.name = apt_source.base_uri.substr(host + 3); // remove "://"
+  const auto uri_target = std::string(stripAuthorityCredentials(
+      std::string_view(apt_source.base_uri).substr(host + 3)));
+  if (uri_target.empty()) {
+    return Status::failure("empty uri");
+  }
+  apt_source.base_uri = apt_source.base_uri.substr(0, host + 3) + uri_target;
+  apt_source.name = uri_target;
   // include target uri in cache name
   apt_source.cache_file.push_back(apt_source.name);
 
@@ -120,10 +240,50 @@ Status parseAptSourceLine(const std::string& input_line,
 }
 
 std::string getCacheFilename(const std::vector<std::string>& cache_file) {
-  // The name is the full set of components.
-  auto filename = osquery::join(cache_file, "_");
-  boost::replace_all(filename, "/", "_");
+  if (cache_file.empty()) {
+    return {};
+  }
+
+  // Reconstruct the URI path before escaping so literal '_' characters are
+  // percent-encoded as "%5f" rather than confused with '/' path separators.
+  // Mirrors APT's URItoFileName() in apt-pkg/contrib/strutl.cc.
+  const auto uri = osquery::join(cache_file, "/");
+  std::string_view uri_view(uri);
+
+  // Drop scheme if a caller passed a full URI (e.g. "https://...").
+  const auto scheme_pos = uri_view.find("://");
+  if (scheme_pos != std::string_view::npos) {
+    const auto scheme = uri_view.substr(0, scheme_pos);
+    if (!scheme.empty() &&
+        scheme.find_first_of("/:@") == std::string_view::npos) {
+      uri_view.remove_prefix(scheme_pos + 3);
+    }
+  }
+
+  uri_view = stripAuthorityCredentials(uri_view);
+  const auto normalized = stripHostBrackets(uri_view);
+  auto filename = quoteAptUri(normalized);
+  std::replace(filename.begin(), filename.end(), '/', '_');
   return filename;
+}
+
+std::string getCacheFilePath(const std::string& cache_filename,
+                             const std::string& lists_dir) {
+  if (cache_filename.empty()) {
+    return {};
+  }
+
+  // Match APT's ReleaseFileName() (apt-pkg/deb/debmetaindex.cc) using exact
+  // path checks instead of resolveFilePattern(), which treats '%' in
+  // percent-encoded cache names (e.g. "%5f") as wildcards.
+  const boost::filesystem::path dir(lists_dir);
+  for (const auto* suffix : {"_InRelease", "_Release"}) {
+    const auto candidate = dir / (cache_filename + suffix);
+    if (pathExists(candidate).ok() && !isDirectory(candidate).ok()) {
+      return candidate.string();
+    }
+  }
+  return {};
 }
 
 void aptSourceToRow(const std::string& source,
@@ -135,17 +295,14 @@ void aptSourceToRow(const std::string& source,
   r["base_uri"] = std::move(apt_source.base_uri);
   r["name"] = std::move(apt_source.name);
 
-  std::vector<std::string> cache_files;
-  auto cache_filename = getCacheFilename(apt_source.cache_file);
-  resolveFilePattern("/var/lib/apt/lists/" + cache_filename + "_%Release",
-                     cache_files,
-                     GLOB_FILES);
-  if (cache_files.empty()) {
+  const auto cache_filename = getCacheFilename(apt_source.cache_file);
+  const auto cache_file_path = getCacheFilePath(cache_filename);
+  if (cache_file_path.empty()) {
     return;
   }
 
   std::string content;
-  auto s = readFile(cache_files[0], content);
+  auto s = readFile(cache_file_path, content);
   if (!s.ok()) {
     logger.log(google::GLOG_WARNING, s.getMessage());
     return;
@@ -283,14 +440,23 @@ Status parseDeb822Block(const std::string& input_block,
 
     if (key == "uris") {
       for (auto& uri : osquery::split(value)) {
-        if (uri.find("://") == std::string::npos) {
+        const auto proto_end = uri.find("://");
+        if (proto_end == std::string::npos) {
           continue;
         }
         // Cannot have trailing slashes
         while (!uri.empty() && uri.back() == '/') {
           uri.pop_back();
         }
-        uris.push_back(uri);
+        if (uri.size() <= proto_end + 3) {
+          continue;
+        }
+        const auto uri_target = std::string(stripAuthorityCredentials(
+            std::string_view(uri).substr(proto_end + 3)));
+        if (uri_target.empty()) {
+          continue;
+        }
+        uris.push_back(uri.substr(0, proto_end + 3) + uri_target);
       }
     }
 
