@@ -171,6 +171,15 @@ TEST_F(NetworkingTablesTests, test_address_details_join) {
 
   auto results = SQL(query);
   EXPECT_GT(results.rows().size(), 0U);
+
+#ifdef OSQUERY_WINDOWS
+  // The loopback MTU does not fit in a signed 32-bit integer, and its
+  // statistics are not available from the WMI performance counters.
+  for (const auto& row : results.rows()) {
+    EXPECT_FALSE(row.at("mtu").empty());
+    EXPECT_FALSE(row.at("ibytes").empty());
+  }
+#endif
 }
 } // namespace tables
 } // namespace osquery
