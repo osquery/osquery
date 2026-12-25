@@ -23,7 +23,6 @@
 #include <osquery/core/tables.h>
 
 #include <osquery/utils/conversions/join.h>
-#include <osquery/utils/conversions/tryto.h>
 
 #include <osquery/core/windows/wmi.h>
 #include <osquery/utils/conversions/windows/strings.h>
@@ -36,7 +35,7 @@ const auto kWorkingBufferSize = 15000;
 
 void genInterfaceDetail(const IP_ADAPTER_ADDRESSES* adapter, Row& r) {
   r["interface"] = INTEGER(adapter->IfIndex);
-  r["mtu"] = INTEGER(adapter->Mtu);
+  r["mtu"] = BIGINT(adapter->Mtu);
   r["type"] = INTEGER(adapter->IfType);
   r["description"] = wstringToString(adapter->Description);
 
@@ -59,52 +58,29 @@ void genInterfaceDetail(const IP_ADAPTER_ADDRESSES* adapter, Row& r) {
   r["last_change"] = BIGINT("-1");
   r["collisions"] = BIGINT("-1");
 
-  // Grab the remaining table values from WMI
-  auto query =
-      "SELECT * FROM Win32_PerfRawData_Tcpip_NetworkInterface WHERE "
-      "Name = \"" +
-      r["description"] + "\"";
+  // Use the adapter LUID rather than matching WMI performance counter names.
+  MIB_IF_ROW2 interface_row{};
+  interface_row.InterfaceLuid = adapter->Luid;
 
-  const auto req1 = WmiRequest::CreateWmiRequest(query);
-  if (req1 && req1->getStatus().ok()) {
-    const auto& results = req1->results();
-    if (!results.empty()) {
-      std::string sPlaceHolder;
-
-      results[0].GetString("PacketsReceivedPerSec", sPlaceHolder);
-      r["ipackets"] =
-          BIGINT(tryTo<unsigned long long>(sPlaceHolder).takeOr(0ull));
-      results[0].GetString("PacketsSentPerSec", sPlaceHolder);
-      r["opackets"] =
-          BIGINT(tryTo<unsigned long long>(sPlaceHolder).takeOr(0ull));
-
-      results[0].GetString("BytesReceivedPerSec", sPlaceHolder);
-      r["ibytes"] =
-          BIGINT(tryTo<unsigned long long>(sPlaceHolder).takeOr(0ull));
-      results[0].GetString("BytesSentPerSec", sPlaceHolder);
-      r["obytes"] =
-          BIGINT(tryTo<unsigned long long>(sPlaceHolder).takeOr(0ull));
-
-      results[0].GetString("PacketsReceivedErrors", sPlaceHolder);
-      r["ierrors"] =
-          BIGINT(tryTo<unsigned long long>(sPlaceHolder).takeOr(0ull));
-      results[0].GetString("PacketsOutboundErrors", sPlaceHolder);
-      r["oerrors"] =
-          BIGINT(tryTo<unsigned long long>(sPlaceHolder).takeOr(0ull));
-
-      results[0].GetString("PacketsReceivedDiscarded", sPlaceHolder);
-      r["idrops"] =
-          BIGINT(tryTo<unsigned long long>(sPlaceHolder).takeOr(0ull));
-      results[0].GetString("PacketsOutboundDiscarded", sPlaceHolder);
-      r["odrops"] =
-          BIGINT(tryTo<unsigned long long>(sPlaceHolder).takeOr(0ull));
-    } else {
-      LOG(INFO) << "Failed to retrieve network statistics for interface "
-                << r["interface"];
-    }
+  const auto status = GetIfEntry2(&interface_row);
+  if (status == NO_ERROR) {
+    r["ipackets"] =
+        BIGINT(interface_row.InUcastPkts + interface_row.InNUcastPkts);
+    r["opackets"] =
+        BIGINT(interface_row.OutUcastPkts + interface_row.OutNUcastPkts);
+    r["ibytes"] = BIGINT(interface_row.InOctets);
+    r["obytes"] = BIGINT(interface_row.OutOctets);
+    r["ierrors"] = BIGINT(interface_row.InErrors);
+    r["oerrors"] = BIGINT(interface_row.OutErrors);
+    r["idrops"] = BIGINT(interface_row.InDiscards);
+    r["odrops"] = BIGINT(interface_row.OutDiscards);
+  } else {
+    LOG(INFO) << "Failed to retrieve network statistics for interface "
+              << r["interface"] << ": " << status;
   }
 
-  query =
+  // Grab the remaining table values from WMI
+  auto query =
       "SELECT * FROM Win32_NetworkAdapter WHERE "
       "InterfaceIndex = " +
       r["interface"];
