@@ -117,23 +117,29 @@ void walkUdevDevices(const std::string& systemName,
   }
 }
 
+std::string resolveMDDevicePath(const std::string& devName,
+                                const std::string& name) {
+  if (name.empty() ||
+      (devName != name && !boost::ends_with(devName, "/" + name))) {
+    return "";
+  }
+
+  if (boost::starts_with(devName, "/")) {
+    return devName;
+  }
+
+  return "/dev/" + devName;
+}
+
 std::string MD::getPathByDevName(const std::string& name) {
   std::string devPath;
 
   walkUdevDevices("block", [&](udev_device* const& device) {
-    auto const devName = std::string(
-      udev_device_get_property_value(device, "DEVNAME")
-    );
-    if (boost::ends_with(devName, name)) {
-      if (!boost::starts_with(devPath, "/")) {
-        devPath = "/dev/" + devPath;
-      } else {
-        devPath = devName;
-      }
-      return true;
-    }
+    auto const devName =
+        std::string(udev_device_get_property_value(device, "DEVNAME"));
 
-    return false;
+    devPath = resolveMDDevicePath(devName, name);
+    return !devPath.empty();
   });
 
   return devPath;
