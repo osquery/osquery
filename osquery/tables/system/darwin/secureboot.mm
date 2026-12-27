@@ -63,6 +63,9 @@ const std::string kOptionsRegistryEntryPath{"IODeviceTree:/options"};
 const std::string kVariableName{
     "94b73556-2197-4702-82a8-3e1337dafbfb:AppleSecureBootPolicy"};
 
+NSString* const kSecureBootReporterPath =
+    @"/System/Library/SystemProfiler/SPiBridgeReporter.spreporter";
+
 bool openRegistryEntry(UniqueIoRegistryEntry& entry, const std::string& path) {
   static mach_port_t master_port{};
   if (master_port == 0 &&
@@ -178,7 +181,99 @@ Status getSecureBootModeFromValue(UniqueCFTypeRef& value,
   return Status::success();
 }
 
-Status getAarch64SecureBootSetting(Row& r) {
+} // namespace
+
+NSDictionary* loadSecureBootTranslations(NSString* bundle_path) {
+  NSBundle* bundle = [NSBundle bundleWithPath:bundle_path];
+  if (bundle == nil) {
+    return @{};
+  }
+
+  NSURL* loctable = [bundle URLForResource:@"Localizable"
+                             withExtension:@"loctable"];
+  if (loctable != nil) {
+    NSDictionary* translations =
+        [NSDictionary dictionaryWithContentsOfURL:loctable error:nil];
+    return translations != nil ? translations : @{};
+  }
+
+  // Without a loctable, each language has its own strings file.
+  NSMutableDictionary* translations = [NSMutableDictionary dictionary];
+  for (NSString* language in [bundle localizations]) {
+    NSURL* strings = [bundle URLForResource:@"Localizable"
+                              withExtension:@"strings"
+                               subdirectory:nil
+                               localization:language];
+    if (strings != nil) {
+      translations[language] = [NSDictionary dictionaryWithContentsOfURL:strings
+                                                                   error:nil];
+    }
+  }
+  return translations;
+}
+
+void parseAarch64SecureBootReport(NSDictionary* report,
+                                  NSDictionary* translations,
+                                  Row& r) {
+  // The values are in the language of the user, which this process cannot
+  // choose: an XPC service translates them. The translation's key is English.
+  auto english_value = [&](NSString* name,
+                           NSArray<NSString*>* keys) -> NSString* {
+    id value = report[name];
+    if (value == nil || [keys containsObject:value]) {
+      return value;
+    }
+
+    for (NSString* language in translations) {
+      id strings = translations[language];
+      if (![strings isKindOfClass:[NSDictionary class]]) {
+        continue;
+      }
+      for (NSString* key in keys) {
+        if ([strings[key] isEqual:value]) {
+          return key;
+        }
+      }
+    }
+
+    LOG(WARNING) << "secureboot: unknown value for " << [name UTF8String]
+                 << ": \"" << [[value description] UTF8String] << "\"";
+    return nil;
+  };
+
+  NSArray<NSString*>* policies =
+      @[ @"Full Security", @"Reduced Security", @"Permissive Security" ];
+  NSArray<NSString*>* flags = @[ @"Yes", @"No" ];
+
+  if (id raw_policy = report[@"ibridge_secure_boot"]) {
+    NSString* policy = english_value(@"ibridge_secure_boot", policies);
+    r["description"] = SQL_TEXT(
+        [[(policy != nil ? policy : raw_policy) description] UTF8String]);
+    if (policy != nil) {
+      r["secure_boot"] =
+          INTEGER([policy isEqualToString:@"Permissive Security"] ? 0 : 1);
+    }
+  }
+
+  if (NSString* kext = english_value(@"ibridge_sb_other_kext", flags)) {
+    r["kernel_extensions"] = INTEGER([kext isEqualToString:@"Yes"] ? 1 : 0);
+  }
+
+  // Combine both MDM values into a single column (since devices should be in
+  // *either* DEP or Manual enrollment)
+  NSString* manual_mdm = english_value(@"ibridge_sb_manual_mdm", flags);
+  NSString* device_mdm = english_value(@"ibridge_sb_device_mdm", flags);
+  if (manual_mdm != nil || device_mdm != nil) {
+    r["mdm_operations"] = INTEGER([manual_mdm isEqualToString:@"Yes"] ||
+                                          [device_mdm isEqualToString:@"Yes"]
+                                      ? 1
+                                      : 0);
+  }
+}
+
+namespace {
+
+[[maybe_unused]] Status getAarch64SecureBootSetting(Row& r) {
   @autoreleasepool {
     NSDictionary* __autoreleasing result;
     Status status = getSystemProfilerReport("SPiBridgeDataType", result);
@@ -187,51 +282,10 @@ Status getAarch64SecureBootSetting(Row& r) {
                              status.getMessage());
     }
 
-    NSDictionary* report = [[result objectForKey:@"_items"] lastObject];
-
-    if ([report valueForKey:@"ibridge_secure_boot"]) {
-      r["description"] =
-          SQL_TEXT([[report valueForKey:@"ibridge_secure_boot"] UTF8String]);
-      if (r["description"] == "Full Security" ||
-          r["description"] == "Reduced Security") {
-        r["secure_boot"] = INTEGER(1);
-      } else if (r["description"] == "Permissive Security") {
-        r["secure_boot"] = INTEGER(0);
-      }
-    }
-
-    if ([report valueForKey:@"ibridge_sb_other_kext"]) {
-      auto value = std::string(
-          [[report valueForKey:@"ibridge_sb_other_kext"] UTF8String]);
-      if (value == "Yes") {
-        r["kernel_extensions"] = INTEGER(1);
-      } else if (value == "No") {
-        r["kernel_extensions"] = INTEGER(0);
-      }
-    }
-
-    // Combine both MDM values into a single column (since devices should be in
-    // *either* DEP or Manual enrollment)
-    if ([report valueForKey:@"ibridge_sb_manual_mdm"] ||
-        [report valueForKey:@"ibridge_sb_device_mdm"]) {
-      r["mdm_operations"] = INTEGER(0);
-
-      if ([report valueForKey:@"ibridge_sb_manual_mdm"]) {
-        auto value = std::string(
-            [[report valueForKey:@"ibridge_sb_manual_mdm"] UTF8String]);
-        if (value == "Yes") {
-          r["mdm_operations"] = INTEGER(1);
-        }
-      }
-
-      if ([report valueForKey:@"ibridge_sb_device_mdm"]) {
-        auto value = std::string(
-            [[report valueForKey:@"ibridge_sb_device_mdm"] UTF8String]);
-        if (value == "Yes") {
-          r["mdm_operations"] = INTEGER(1);
-        }
-      }
-    }
+    parseAarch64SecureBootReport(
+        [[result objectForKey:@"_items"] lastObject],
+        loadSecureBootTranslations(kSecureBootReporterPath),
+        r);
   }
 
   return Status::success();

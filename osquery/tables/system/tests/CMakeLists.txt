@@ -68,6 +68,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       darwin/packages_tests.cpp
       darwin/processes_tests.cpp
       darwin/quicklook_cache_tests.cpp
+      darwin/secureboot_tests.mm
       darwin/smc_tests.cpp
       darwin/sysctl_utils_tests.cpp
       darwin/startup_items_tests.mm
