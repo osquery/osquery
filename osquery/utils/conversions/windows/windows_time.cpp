@@ -37,7 +37,9 @@ LONGLONG littleEndianToUnixTime(const std::string& time_data) {
   // swap endianess
   std::reverse(time_string.begin(), time_string.end());
 
-  for (std::size_t i = 0; i < time_string.length(); i += 2) {
+  // A truncated timestamp field leaves the last character without a pair;
+  // swapping it would reach index length(), which is the terminator.
+  for (std::size_t i = 0; i + 1 < time_string.length(); i += 2) {
     std::swap(time_string[i], time_string[i + 1]);
   }
 

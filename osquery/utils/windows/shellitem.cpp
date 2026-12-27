@@ -50,7 +50,7 @@ std::string guidParse(const std::string& guid_little) {
   // The first 16 GUID characters are in litte endian format
   for (auto& guid : guids) {
     std::reverse(guid.begin(), guid.end());
-    for (std::size_t i = 0; i < guid.length(); i += 2) {
+    for (std::size_t i = 0; i + 1 < guid.length(); i += 2) {
       std::swap(guid[i], guid[i + 1]);
     }
   }

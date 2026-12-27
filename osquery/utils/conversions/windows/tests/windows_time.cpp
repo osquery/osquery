@@ -41,6 +41,22 @@ TEST_F(ConversionsTests, test_long_int_to_unixtime) {
   EXPECT_EQ(converted, 1593277666);
 }
 
+TEST_F(ConversionsTests, test_little_endian_to_unixtime) {
+  std::string filetime = "8083a8b32d14d201";
+
+  auto converted = littleEndianToUnixTime(filetime);
+  EXPECT_EQ(converted, 1474478966);
+}
+
+TEST_F(ConversionsTests, test_little_endian_to_unixtime_odd_length) {
+  // The same field truncated by one character. Only the complete pairs are
+  // swapped, so the value keeps every character the record still has.
+  std::string filetime = "8083a8b32d14d20";
+
+  auto converted = littleEndianToUnixTime(filetime);
+  EXPECT_EQ(converted, 2903942633LL);
+}
+
 TEST_F(ConversionsTests, test_fattime_to_unixtime) {
   std::string fattime = "24450000";
 

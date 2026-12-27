@@ -72,4 +72,11 @@ TEST_F(ConversionsTests, test_swapendianiess) {
   EXPECT_EQ(swapendian, expected);
 }
 
+TEST_F(ConversionsTests, test_swapendianiess_odd_length) {
+  // A field read out of a record that ended early can have an odd length, and
+  // then its last character has no pair to swap with.
+  EXPECT_EQ(swapEndianess("ABC"), "BCA");
+  EXPECT_EQ(swapEndianess("A"), "A");
+}
+
 } // namespace osquery
