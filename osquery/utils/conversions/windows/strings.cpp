@@ -137,7 +137,9 @@ LONGLONG cimDatetimeToUnixtime(const std::string& src) {
 std::string swapEndianess(const std::string& endian_string) {
   std::string swap_string = endian_string;
   std::reverse(swap_string.begin(), swap_string.end());
-  for (std::size_t i = 0; i < swap_string.length(); i += 2) {
+  // A string of an odd length has a character left over at the end, and the
+  // pair of that one is the terminator, which must not be written to.
+  for (std::size_t i = 0; i + 1 < swap_string.length(); i += 2) {
     std::swap(swap_string[i], swap_string[i + 1]);
   }
   return swap_string;
