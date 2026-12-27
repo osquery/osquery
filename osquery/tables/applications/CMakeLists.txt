@@ -80,6 +80,7 @@ function(generateOsqueryTablesApplications)
   endif()
 
   set(public_header_files
+    ai_agent_skills.h
     chrome/utils.h
     jetbrains_plugins.h
     vscode_extensions.h

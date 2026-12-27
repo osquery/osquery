@@ -23,6 +23,7 @@
 #include <osquery/core/tables.h>
 #include <osquery/filesystem/filesystem.h>
 #include <osquery/logger/logger.h>
+#include <osquery/tables/applications/ai_agent_skills.h>
 #include <osquery/tables/system/system_utils.h>
 #include <osquery/utils/conversions/join.h>
 #include <osquery/utils/conversions/trim.h>
@@ -105,13 +106,15 @@ const size_t kMaxYamlCollectionDepth = 32;
 const int kMaxResourceScanDepth = 8;
 const size_t kMaxResourceScanDirs = 5000;
 
-// Claude Code plugin installs put active installed plugin copies under
+// Claude Code plugin installs put plugin copies under
 // ~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/, whereas
 // ~/.claude/plugins/marketplaces/ holds full marketplace clones (including
-// uninstalled plugins) and ~/.claude/plugins/.trash/ holds removed plugins.
-// Scanning cache/ avoids reporting uninstalled marketplace skills as installed
-// plugins while still walking bounded (pruning .git/node_modules) since
-// skill depth varies per plugin layout.
+// never-installed plugins) and ~/.claude/plugins/.trash/ holds removed plugins.
+// Scanning cache/ avoids reporting whole marketplace clones as installed
+// plugins while still walking bounded (pruning .git/node_modules) since skill
+// depth varies per plugin layout. Note that Claude Code keeps previous
+// versions in cache/ for at least 14 days after an update or uninstall, so
+// those entries still appear as scope = 'plugin' until cleaned up.
 const std::string kClaudePluginsRootRelative = ".claude/plugins/cache";
 const int kMaxPluginScanDepth = 12;
 const size_t kMaxPluginScanDirs = 20000;
@@ -756,6 +759,23 @@ void scanRoots(const fs::path& base,
 
 } // namespace
 
+void scanUserAIAgentSkills(const fs::path& home_dir,
+                           const std::string& uid,
+                           const std::string& username,
+                           QueryData& results) {
+  scanRoots(home_dir, kUserSkillRoots, "user", uid, username, "", results);
+
+  scanRoots(
+      home_dir, kCodexBundledSkillRoots, "system", uid, username, "", results);
+
+  auto plugin_skills = findSkillMdFiles(home_dir / kClaudePluginsRootRelative,
+                                        kMaxPluginScanDepth,
+                                        kMaxPluginScanDirs);
+  for (const auto& skill_md : plugin_skills) {
+    addSkillRow(skill_md, "claude", "plugin", uid, username, "", results);
+  }
+}
+
 QueryData genAIAgentSkills(QueryContext& context) {
   QueryData results;
 
@@ -774,35 +794,8 @@ QueryData genAIAgentSkills(QueryContext& context) {
       continue;
     }
 
-    scanRoots(fs::path(directory->second),
-              kUserSkillRoots,
-              "user",
-              uid->second,
-              username->second,
-              "",
-              results);
-
-    scanRoots(fs::path(directory->second),
-              kCodexBundledSkillRoots,
-              "system",
-              uid->second,
-              username->second,
-              "",
-              results);
-
-    auto plugin_skills = findSkillMdFiles(
-        fs::path(directory->second) / kClaudePluginsRootRelative,
-        kMaxPluginScanDepth,
-        kMaxPluginScanDirs);
-    for (const auto& skill_md : plugin_skills) {
-      addSkillRow(skill_md,
-                  "claude",
-                  "plugin",
-                  uid->second,
-                  username->second,
-                  "",
-                  results);
-    }
+    scanUserAIAgentSkills(
+        fs::path(directory->second), uid->second, username->second, results);
   }
 
   // System scope: the one admin-installed system location documented by a
