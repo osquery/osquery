@@ -25,6 +25,76 @@ namespace tables {
 
 class ShellHistoryTests : public testing::Test {};
 
+TEST_F(ShellHistoryTests, timestamp_formats) {
+  std::vector<DynamicTableRowHolder> results;
+  auto predicate = [&results](DynamicTableRowHolder& r) {
+    results.push_back(std::move(r));
+  };
+
+  auto directory =
+      fs::temp_directory_path() /
+      fs::unique_path("osquery.shell_history_tests.timestamps.%%%%-%%%%");
+  ASSERT_TRUE(fs::create_directory(directory));
+
+  // Much longer than any real line, but a user can write them
+  const std::string long_command(4 * 1024 * 1024, 'a');
+  const std::string long_number(4 * 1024 * 1024, '1');
+
+  struct Entry {
+    std::string line;
+    std::string time;
+    std::string command;
+  };
+  const std::vector<Entry> entries = {
+      {"ls", "0", "ls"},
+      {"#1234567890\nbash", "1234567890", "bash"},
+      {"#1234567890\n#1234567891", "1234567890", "#1234567891"},
+      {": 1234567890:0;zsh", "1234567890", "zsh"},
+      {":1234567890:12;no space", "1234567890", "no space"},
+      {":          12345678901:0;ten spaces", "12345678901", "ten spaces"},
+      {": 1:0;", "1", ""},
+      {": 1:0;a;b:2:3;c", "1", "a;b:2:3;c"},
+      {": 1:0;" + long_command, "1", long_command},
+      // These are not timestamps
+      {"#", "0", "#"},
+      {"# 1234567890", "0", "# 1234567890"},
+      {"#1234567890 ", "0", "#1234567890 "},
+      {"#" + long_number + "x", "0", "#" + long_number + "x"},
+      {":           1:0;eleven spaces", "0", ":           1:0;eleven spaces"},
+      {": 123456789012:0;too long", "0", ": 123456789012:0;too long"},
+      {": :0;no timestamp", "0", ": :0;no timestamp"},
+      {": 1:;no duration", "0", ": 1:;no duration"},
+      {": 1:0", "0", ": 1:0"},
+      {": 1", "0", ": 1"},
+      {":", "0", ":"},
+      {": ", "0", ": "},
+      {" : 1:0;space", "0", " : 1:0;space"},
+  };
+
+  {
+    auto filepath = directory / ".bash_history";
+    auto fout =
+        std::ofstream(filepath.native(), std::ios::out | std::ios::binary);
+    for (const auto& entry : entries) {
+      fout << entry.line << '\n';
+    }
+  }
+
+  genShellHistoryForUser(std::to_string(geteuid()),
+                         std::to_string(getegid()),
+                         directory.native(),
+                         predicate);
+  fs::remove_all(directory);
+
+  ASSERT_EQ(results.size(), entries.size());
+  for (size_t i = 0; i < entries.size(); ++i) {
+    auto name = entries[i].line.substr(0, 40);
+    EXPECT_EQ(results[i]["time"], entries[i].time) << name;
+    // Compared like this because the long ones shouldn't be printed
+    EXPECT_TRUE(results[i]["command"] == entries[i].command) << name;
+  }
+}
+
 TEST_F(ShellHistoryTests, zsh_metafied_command_is_valid_json) {
   std::vector<DynamicTableRowHolder> results;
   auto predicate = [&results](DynamicTableRowHolder& r) {
