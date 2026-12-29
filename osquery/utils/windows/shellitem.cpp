@@ -96,8 +96,8 @@ ShellFileEntryData fileEntry(const std::string& shell_data) {
   // same offset, so records ending there (or a little past it) parse with
   // an empty or partial name; the name-position guard below still protects
   // the longer versions 8 and 9 reads. A partial field with an odd length
-  // is rejected too: swapEndianess() swaps character pairs, and a one- or
-  // three-character tail makes it write over the string terminator. A
+  // is rejected too: a one- or three-character tail is not a whole field,
+  // so the size it decodes to is not the size the record meant to give. A
   // complete four-character field is always safe, whatever follows it.
   const size_t string_size_pos = entry_offset + 72;
   const size_t tail = shell_data.size() - string_size_pos;

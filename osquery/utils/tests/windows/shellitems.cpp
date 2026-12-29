@@ -295,8 +295,8 @@ TEST_F(ShellitemTests, test_shellitem_fileentry_v7_boundary_partial_name) {
 
 TEST_F(ShellitemTests, test_shellitem_fileentry_v7_odd_tail) {
   // A record whose partial string_size field would be a single character
-  // (odd tail past entry_offset + 72) makes swapEndianess() swap a
-  // character over the string terminator; odd tails are rejected outright.
+  // (odd tail past entry_offset + 72) cannot give the size the record
+  // meant to give, so odd tails are rejected outright.
   std::string data =
       std::string(24, '3') + "0700" + "0400EFBE" + std::string(57, '4');
   auto file_entry = fileEntry(data);
