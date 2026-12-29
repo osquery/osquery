@@ -9,9 +9,16 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/steady_timer.hpp>
+
+#include <osquery/remote/http_client.h>
 #include <osquery/remote/requests.h>
 #include <osquery/remote/serializers/json.h>
 #include <osquery/remote/transports/tls.h>
@@ -73,6 +80,51 @@ TEST_F(RequestsTests, test_url) {
   port = 8080;
   EXPECT_EQ(port, test.port());
   EXPECT_EQ("[10:10:32::1:f]", test.host());
+}
+
+TEST_F(RequestsTests, test_http_client_timeout_waits_for_cancellation) {
+  namespace asio = boost::asio;
+  using tcp = asio::ip::tcp;
+
+  asio::io_context server_ioc;
+  tcp::acceptor acceptor(server_ioc,
+                         tcp::endpoint(asio::ip::address_v4::loopback(), 0));
+  const auto port = acceptor.local_endpoint().port();
+  tcp::socket socket(server_ioc);
+  boost::system::error_code accept_error = asio::error::would_block;
+  acceptor.async_accept(
+      socket, [&](const boost::system::error_code& ec) { accept_error = ec; });
+  asio::steady_timer deadline(server_ioc, std::chrono::seconds(5));
+  deadline.async_wait([&](const boost::system::error_code& ec) {
+    if (!ec) {
+      boost::system::error_code ignored;
+      acceptor.close(ignored);
+      socket.close(ignored);
+    }
+  });
+  std::thread server([&] { server_ioc.run(); });
+
+  http::Client::Options options;
+  options.timeout(1);
+  http::Client client(options);
+  http::Request request("http://127.0.0.1:" + std::to_string(port) + "/");
+
+  std::error_code request_error;
+  try {
+    client.get(request);
+  } catch (const std::system_error& error) {
+    request_error = error.code();
+  } catch (...) {
+    server_ioc.stop();
+    server.join();
+    throw;
+  }
+  server_ioc.stop();
+  server.join();
+  EXPECT_FALSE(accept_error) << accept_error.message();
+  EXPECT_EQ(request_error,
+            static_cast<std::error_code>(
+                boost::system::error_code(asio::error::timed_out)));
 }
 
 TEST_F(RequestsTests, test_call) {

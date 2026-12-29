@@ -76,23 +76,11 @@ void Client::callNetworkOperation(std::function<void(std::uint64_t)> callback) {
 
   callback(operation_generation);
 
-  const auto start_time = std::chrono::steady_clock::now();
-
   while (!network_operation_completed_) {
     boost::asio::io_context::count_type handlers_executed =
         ioc_.run_one_for(std::chrono::milliseconds(200));
 
     if (handlers_executed == 0 && ioc_.stopped()) {
-      break;
-    }
-
-    if (client_options_.timeout_ > 0 &&
-        std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::steady_clock::now() - start_time)
-                .count() > client_options_.timeout_ + 1) {
-      closeSocket();
-      ec_ = boost::asio::error::make_error_code(boost::asio::error::timed_out);
-      network_operation_completed_ = true;
       break;
     }
   }
@@ -122,6 +110,10 @@ void Client::cancelTimerAndSetError(boost::system::error_code const& ec) {
 void Client::postResponseHandler(boost::system::error_code const& ec) {
   network_operation_completed_ = true;
 
+  if (ec_ == boost::asio::error::timed_out) {
+    return;
+  }
+
   if ((ec.category() == boost::asio::error::ssl_category) &&
       (ec.value() == kSSLShortReadError)) {
     // Ignoring short read error, set ec_ to success.
@@ -129,7 +121,7 @@ void Client::postResponseHandler(boost::system::error_code const& ec) {
     // close connection for security reason.
     LOG(INFO) << "SSL SHORT_READ_ERROR: http_client closing socket";
     closeSocket();
-  } else if (ec_ != boost::asio::error::timed_out) {
+  } else {
     ec_ = ec;
   }
 }
@@ -153,7 +145,7 @@ void Client::closeSocket() {
 
 void Client::timeoutHandler(boost::system::error_code const& ec) {
   if (!ec) {
-    network_operation_completed_ = true;
+    // The operation's completion handler must run before its state is freed.
     closeSocket();
     ec_ = boost::asio::error::make_error_code(boost::asio::error::timed_out);
   }
