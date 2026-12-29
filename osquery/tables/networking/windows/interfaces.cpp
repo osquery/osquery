@@ -58,7 +58,7 @@ void genInterfaceDetail(const IP_ADAPTER_ADDRESSES* adapter, Row& r) {
   r["last_change"] = BIGINT("-1");
   r["collisions"] = BIGINT("-1");
 
-  // Use the adapter LUID rather than matching WMI performance counter names.
+  // GetIfEntry2 identifies the interface by its LUID and fills in the rest.
   MIB_IF_ROW2 interface_row{};
   interface_row.InterfaceLuid = adapter->Luid;
 
