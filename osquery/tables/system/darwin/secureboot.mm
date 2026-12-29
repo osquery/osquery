@@ -224,6 +224,7 @@ void parseAarch64SecureBootReport(NSDictionary* report,
       return value;
     }
 
+    NSMutableSet<NSString*>* matches = [NSMutableSet set];
     for (NSString* language in translations) {
       id strings = translations[language];
       if (![strings isKindOfClass:[NSDictionary class]]) {
@@ -231,13 +232,18 @@ void parseAarch64SecureBootReport(NSDictionary* report,
       }
       for (NSString* key in keys) {
         if ([strings[key] isEqual:value]) {
-          return key;
+          [matches addObject:key];
         }
       }
     }
 
-    LOG(WARNING) << "secureboot: unknown value for " << [name UTF8String]
-                 << ": \"" << [[value description] UTF8String] << "\"";
+    // A value that matches more than one key is ambiguous, thus unknown.
+    if (matches.count == 1) {
+      return [matches anyObject];
+    }
+
+    VLOG(1) << "secureboot: unknown value for " << [name UTF8String] << ": \""
+            << [[value description] UTF8String] << "\"";
     return nil;
   };
 

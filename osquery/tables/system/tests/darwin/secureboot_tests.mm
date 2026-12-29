@@ -94,6 +94,17 @@ TEST_F(SecureBootTests, unknown_values_are_not_reported) {
   EXPECT_EQ(parse(@"???", @"???", @"???", @"???"), expected);
 }
 
+TEST_F(SecureBootTests, ambiguous_values_are_not_reported) {
+  translations = @{
+    @"aa" : @{@"Full Security" : @"A", @"Yes" : @"B", @"No" : @"C"},
+    @"bb" : @{@"Reduced Security" : @"A", @"Yes" : @"C", @"No" : @"D"},
+  };
+
+  // "A" and "C" match two keys. "B" and "D" match one key.
+  Row expected = {{"description", "A"}, {"mdm_operations", "1"}};
+  EXPECT_EQ(parse(@"A", @"C", @"B", @"D"), expected);
+}
+
 TEST_F(SecureBootTests, empty_report) {
   Row r;
   parseAarch64SecureBootReport(@{}, translations, r);
@@ -105,8 +116,13 @@ TEST_F(SecureBootTests, empty_report) {
 
 // Every language that macOS ships has to give the same row as English.
 TEST_F(SecureBootTests, system_translations) {
-  translations = loadSecureBootTranslations(
-      @"/System/Library/SystemProfiler/SPiBridgeReporter.spreporter");
+  NSString* path =
+      @"/System/Library/SystemProfiler/SPiBridgeReporter.spreporter";
+  if ([NSBundle bundleWithPath:path] == nil) {
+    GTEST_SKIP() << "SPiBridgeReporter.spreporter is not present";
+  }
+
+  translations = loadSecureBootTranslations(path);
   NSArray* policies =
       @[ @"Full Security", @"Reduced Security", @"Permissive Security" ];
   NSArray* keys = [policies arrayByAddingObjectsFromArray:@[ @"Yes", @"No" ]];
@@ -128,9 +144,38 @@ TEST_F(SecureBootTests, system_translations) {
     }
   }
 
-  if (languages < 2) {
-    GTEST_SKIP() << "No translations for the secure boot report";
+  // The table depends on these keys. If macOS moves or renames them, the
+  // columns are empty on each Mac that is not in English.
+  EXPECT_GE(languages, 2U)
+      << "SPiBridgeReporter.spreporter does not have the expected keys";
+}
+
+// Without a loctable, each language has its own strings file.
+TEST_F(SecureBootTests, strings_files) {
+  NSFileManager* files = [NSFileManager defaultManager];
+  NSString* name =
+      [[[NSUUID UUID] UUIDString] stringByAppendingString:@".bundle"];
+  NSString* path = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
+
+  for (NSString* language in @[ @"en", @"fr" ]) {
+    NSString* directory = [path
+        stringByAppendingFormat:@"/Contents/Resources/%@.lproj", language];
+    ASSERT_TRUE([files createDirectoryAtPath:directory
+                 withIntermediateDirectories:YES
+                                  attributes:nil
+                                       error:nil]);
+    NSString* file =
+        [directory stringByAppendingPathComponent:@"Localizable.strings"];
+    ASSERT_TRUE([translations[language] writeToURL:[NSURL fileURLWithPath:file]
+                                             error:nil]);
   }
+
+  NSDictionary* loaded = loadSecureBootTranslations(path);
+  [files removeItemAtPath:path error:nil];
+
+  EXPECT_EQ(loaded.count, 2U);
+  EXPECT_TRUE([loaded[@"en"] isEqual:translations[@"en"]]);
+  EXPECT_TRUE([loaded[@"fr"] isEqual:translations[@"fr"]]);
 }
 
 TEST_F(SecureBootTests, missing_bundle) {
