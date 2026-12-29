@@ -124,4 +124,28 @@ TEST_F(WmiTests, test_methodcall_outparams) {
   EXPECT_EQ(domain_name, "NT AUTHORITY");
 }
 
+TEST_F(WmiTests, test_uint64_property) {
+  const auto req = WmiRequest::CreateWmiRequest(
+      "SELECT MaxProcessMemorySize, Caption FROM Win32_OperatingSystem");
+  ASSERT_TRUE(req);
+  ASSERT_EQ(req->results().size(), 1U);
+  const auto& item = req->results().front();
+
+  std::string raw_value;
+  ASSERT_TRUE(item.GetString("MaxProcessMemorySize", raw_value).ok());
+  const auto expected = std::stoull(raw_value);
+
+  unsigned long long value = 0;
+  ASSERT_TRUE(item.GetUnsignedLongLong("MaxProcessMemorySize", value).ok());
+  EXPECT_EQ(value, expected);
+
+  // Reject non-numeric strings.
+  EXPECT_FALSE(item.GetUnsignedLongLong("Caption", value).ok());
+  EXPECT_EQ(value, expected);
+
+  // Reject nonexistent properties.
+  EXPECT_FALSE(item.GetUnsignedLongLong("NonexistentProperty", value).ok());
+  EXPECT_EQ(value, expected);
+}
+
 } // namespace osquery

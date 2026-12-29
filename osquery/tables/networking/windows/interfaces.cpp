@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <limits>
 #include <string>
 
 // clang-format off
@@ -114,7 +115,6 @@ void genInterfaceDetail(const IP_ADAPTER_ADDRESSES* adapter, Row& r) {
     if (!results.empty()) {
       bool bPlaceHolder;
       long lPlaceHolder = 0;
-      unsigned __int64 ullPlaceHolder = 0;
       results[0].GetString("Manufacturer", r["manufacturer"]);
       results[0].GetString("NetConnectionID", r["connection_id"]);
       results[0].GetLong("NetConnectionStatus", lPlaceHolder);
@@ -124,8 +124,14 @@ void genInterfaceDetail(const IP_ADAPTER_ADDRESSES* adapter, Row& r) {
       results[0].GetBool("PhysicalAdapter", bPlaceHolder);
       r["physical_adapter"] = INTEGER(bPlaceHolder);
       results[0].GetString("ServiceName", r["service"]);
-      results[0].GetUnsignedLongLong("Speed", ullPlaceHolder);
-      r["speed"] = INTEGER(ullPlaceHolder);
+      unsigned long long speed = 0;
+      // Some adapters report INT64_MAX when their speed is unavailable.
+      // Values above that also cannot be represented by SQLite's BIGINT.
+      if (results[0].GetUnsignedLongLong("Speed", speed).ok() &&
+          speed < static_cast<unsigned long long>(
+                      (std::numeric_limits<long long>::max)())) {
+        r["speed"] = BIGINT(speed);
+      }
     } else {
       LOG(INFO) << "Failed to retrieve physical state for interface "
                 << r["interface"];
