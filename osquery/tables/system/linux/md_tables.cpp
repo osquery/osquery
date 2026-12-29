@@ -135,8 +135,10 @@ std::string MD::getPathByDevName(const std::string& name) {
   std::string devPath;
 
   walkUdevDevices("block", [&](udev_device* const& device) {
-    auto const devName =
-        std::string(udev_device_get_property_value(device, "DEVNAME"));
+    const char* devName = udev_device_get_property_value(device, "DEVNAME");
+    if (devName == nullptr) {
+      return false;
+    }
 
     devPath = resolveMDDevicePath(devName, name);
     return !devPath.empty();
@@ -169,14 +171,18 @@ std::string MD::getSuperblkVersion(const std::string& arrayName) {
   walkUdevDevices("block", [&](udev_device* const& device) {
     const char* devName = udev_device_get_property_value(device, "DEVNAME");
 
-    if (arrayName.compare(strlen(devName) - arrayName.length(),
-                          std::string::npos,
-                          devName) == 0) {
-      version = udev_device_get_property_value(device, "MD_METADATA");
-      return true;
+    if (devName == nullptr || resolveMDDevicePath(devName, arrayName).empty()) {
+      return false;
     }
 
-    return false;
+    // MD_METADATA comes from mdadm's udev rules and may be absent.
+    const char* metadata =
+        udev_device_get_property_value(device, "MD_METADATA");
+    if (metadata != nullptr) {
+      version = metadata;
+    }
+
+    return true;
   });
 
   return version;

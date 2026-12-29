@@ -53,6 +53,18 @@ TEST(MDDevicePathTest, rejectsPartialNameMatch) {
   EXPECT_TRUE(resolveMDDevicePath("/dev/notmd0", "md0").empty());
 }
 
+TEST(MDDevicePathTest, rejectsArrayPartition) {
+  EXPECT_TRUE(resolveMDDevicePath("md127p1", "md127").empty());
+}
+
+TEST(MDDevicePathTest, rejectsSimilarDeviceName) {
+  EXPECT_TRUE(resolveMDDevicePath("md11", "md1").empty());
+}
+
+TEST(MDDevicePathTest, resolvesUnderscoredDeviceName) {
+  EXPECT_EQ(resolveMDDevicePath("md_d0", "md_d0"), "/dev/md_d0");
+}
+
 TEST(MDDevicePathTest, rejectsEmptyName) {
   EXPECT_TRUE(resolveMDDevicePath("/dev/md0", "").empty());
 }
