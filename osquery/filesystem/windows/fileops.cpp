@@ -1196,6 +1196,8 @@ ssize_t PlatformFile::read(void* buf, size_t nbyte) {
         last_error = ::GetLastError();
         if (last_error == ERROR_IO_PENDING || last_error == ERROR_MORE_DATA) {
           nret = getOverlappedResultForRead(buf, nbyte);
+        } else if (last_error == ERROR_HANDLE_EOF) {
+          nret = 0;
         }
       }
     }
