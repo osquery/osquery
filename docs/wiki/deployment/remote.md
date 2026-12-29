@@ -193,6 +193,7 @@ A distributed discovery query controls whether or not a distributed query will b
 - If a distributed query has no corresponding discovery query, then it is always executed on the host.
 - If a discovery query returns one or more results, then its corresponding distributed query will be executed on the host.
 - If a discovery query returns no results, then its corresponding distributed query will not be executed on the host.
+- If a discovery query fails to execute, then its corresponding distributed query will not be executed on the host, and is reported as failed with the discovery query's error: a non-zero value in `statuses` and the error in `messages`. The rest of the `distributed/read` response is still processed.
 
 Sample of a `distributed/read` response with discovery queries:
 ```json

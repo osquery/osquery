@@ -12,7 +12,9 @@
 #include <boost/filesystem.hpp>
 
 #include <gtest/gtest.h>
+#include <rapidjson/document.h>
 
+#include <osquery/core/sql/row.h>
 #include <osquery/sql/sql.h>
 #include <osquery/tables/system/posix/shell_history.h>
 
@@ -22,6 +24,97 @@ namespace osquery {
 namespace tables {
 
 class ShellHistoryTests : public testing::Test {};
+
+TEST_F(ShellHistoryTests, zsh_metafied_command_is_valid_json) {
+  std::vector<DynamicTableRowHolder> results;
+  auto predicate = [&results](DynamicTableRowHolder& r) {
+    results.push_back(std::move(r));
+  };
+
+  auto directory =
+      fs::temp_directory_path() /
+      fs::unique_path("osquery.shell_history_tests.zsh_metafied.%%%%-%%%%");
+  ASSERT_TRUE(fs::create_directory(directory));
+  auto filepath = directory / ".zsh_history";
+
+  // These are the bytes zsh writes for "echo 😀" and "echo тут".
+  const std::string metafied_command = "echo \xF0\x83\xBF\x83\xB8\x80";
+  const std::string expected_command = "echo \xF0\x9F\x98\x80";
+  const std::string metafied_cyrillic = "echo \xD1\x82\xD1\x83\xA3\xD1\x82";
+  const std::string expected_cyrillic = "echo \xD1\x82\xD1\x83\xD1\x82";
+  {
+    auto fout =
+        std::ofstream(filepath.native(), std::ios::out | std::ios::binary);
+    fout << metafied_command << '\n';
+    fout << ": 1234567890:0;" << metafied_command << '\n';
+    fout << metafied_cyrillic << '\n';
+    fout << "echo ASCII\n";
+  }
+
+  const auto uid = std::to_string(geteuid());
+  genShellHistoryForUser(
+      uid, std::to_string(getegid()), directory.native(), predicate);
+  ASSERT_EQ(results.size(), 4u);
+  EXPECT_EQ(results[0]["command"], expected_command);
+  EXPECT_EQ(results[0]["time"], "0");
+  EXPECT_EQ(results[1]["command"], expected_command);
+  EXPECT_EQ(results[1]["time"], "1234567890");
+  EXPECT_EQ(results[2]["command"], expected_cyrillic);
+  EXPECT_EQ(results[3]["command"], "echo ASCII");
+
+  for (const auto& result : results) {
+    std::string row_json;
+    ASSERT_TRUE(
+        serializeRowJSON(Row{{"command", result["command"]}}, row_json).ok());
+    const auto output = "[" + row_json + "]";
+    rapidjson::Document document;
+    document.Parse<rapidjson::kParseValidateEncodingFlag>(output.c_str());
+    ASSERT_FALSE(document.HasParseError());
+    ASSERT_TRUE(document.IsArray());
+    EXPECT_STREQ(document[rapidjson::SizeType{0}]["command"].GetString(),
+                 result["command"].c_str());
+  }
+
+  fs::remove_all(directory);
+}
+
+TEST_F(ShellHistoryTests, only_zsh_history_is_unmetafied) {
+  std::vector<DynamicTableRowHolder> results;
+  auto predicate = [&results](DynamicTableRowHolder& r) {
+    results.push_back(std::move(r));
+  };
+
+  auto directory =
+      fs::temp_directory_path() /
+      fs::unique_path("osquery.shell_history_tests.zhistory.%%%%-%%%%");
+  ASSERT_TRUE(fs::create_directory(directory));
+
+  const std::string metafied_command = "echo \xD1\x82\xD1\x83\xA3\xD1\x82";
+  const std::string expected_command = "echo \xD1\x82\xD1\x83\xD1\x82";
+  const std::string truncated_command = "echo \x83";
+  {
+    auto bash_file = std::ofstream((directory / ".bash_history").native(),
+                                   std::ios::out | std::ios::binary);
+    bash_file << expected_command << '\n';
+    auto zsh_file = std::ofstream((directory / ".zhistory").native(),
+                                  std::ios::out | std::ios::binary);
+    zsh_file << metafied_command << '\n' << truncated_command;
+  }
+
+  genShellHistoryForUser(std::to_string(geteuid()),
+                         std::to_string(getegid()),
+                         directory.native(),
+                         predicate);
+  ASSERT_EQ(results.size(), 3u);
+  EXPECT_EQ(results[0]["history_file"], (directory / ".bash_history").native());
+  EXPECT_EQ(results[0]["command"], expected_command);
+  EXPECT_EQ(results[1]["history_file"], (directory / ".zhistory").native());
+  EXPECT_EQ(results[1]["command"], expected_command);
+  EXPECT_EQ(results[2]["history_file"], (directory / ".zhistory").native());
+  EXPECT_EQ(results[2]["command"], truncated_command);
+
+  fs::remove_all(directory);
+}
 
 TEST_F(ShellHistoryTests, empty_timestamp) {
   std::vector<DynamicTableRowHolder> results;

@@ -50,6 +50,10 @@ DECLARE_bool(disable_events);
 
 RecursiveMutex kAttachMutex;
 
+/// Aliases that xCreate() failed to create on this thread. xCreate() cannot
+/// report them, so attachVirtualTables() compares the count around attaching.
+static thread_local size_t kFailedAliases = 0;
+
 namespace tables {
 namespace sqlite {
 /// For planner and debugging an incrementing cursor ID is used.
@@ -690,7 +694,10 @@ int xCreate(sqlite3* db,
   if (argc > 2 && name == argv[2]) {
     for (const auto& alias : aliases) {
       statement = "CREATE VIRTUAL TABLE temp." + alias + " USING " + name;
-      sqlite3_exec(db, statement.c_str(), nullptr, nullptr, nullptr);
+      if (sqlite3_exec(db, statement.c_str(), nullptr, nullptr, nullptr) !=
+          SQLITE_OK) {
+        ++kFailedAliases;
+      }
     }
   }
 
@@ -1224,7 +1231,7 @@ Status attachFunctionInternal(
   return Status(rc);
 }
 
-void attachVirtualTables(const SQLiteDBInstanceRef& instance) {
+bool attachVirtualTables(const SQLiteDBInstanceRef& instance) {
   if (FLAGS_enable_foreign) {
 #if !defined(OSQUERY_EXTERNAL)
     // Foreign table schema is available for the shell and daemon only.
@@ -1234,11 +1241,19 @@ void attachVirtualTables(const SQLiteDBInstanceRef& instance) {
 
   PluginResponse response;
   bool is_extension = false;
+  bool complete = true;
+  const auto failed_aliases = kFailedAliases;
 
   for (const auto& name : RegistryFactory::get().names("table")) {
+    // A disabled table is never attached, so it cannot be left out.
+    if (SQLiteDBManager::isDisabled(name)) {
+      continue;
+    }
+
     auto status =
         Registry::call("table", name, {{"action", "columns"}}, response);
     if (!status.ok()) {
+      complete = false;
       continue;
     }
     // skip tables in a "pending" state as these will be attached separately
@@ -1255,10 +1270,17 @@ void attachVirtualTables(const SQLiteDBInstanceRef& instance) {
       }
     }
     if (!isPending) {
-      attachTableInternal(name, instance, is_extension);
+      // If CREATE VIRTUAL TABLE fails, a later query still finds the table as
+      // an eponymous virtual table, but not the aliases xCreate() adds.
+      if (!attachTableInternal(name, instance, is_extension).ok()) {
+        complete = false;
+      }
     } else {
       VLOG(1) << "Not attaching pending table: " << name;
+      complete = false;
     }
   }
+  // A table whose alias failed is attached, but the alias is not.
+  return complete && kFailedAliases == failed_aliases;
 }
 } // namespace osquery

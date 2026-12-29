@@ -329,6 +329,7 @@ function(generateOsqueryTablesSystemSystemtable)
 
   set(public_header_files
     efi_misc.h
+    hash.h
     intel_me.hpp
     secureboot.hpp
     smbios_utils.h

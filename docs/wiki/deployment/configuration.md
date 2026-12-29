@@ -571,6 +571,8 @@ Taking the `tcc_system_entries` ATC table as an example, which controls which pe
 
 `$ sqlite3 /Library/Application\ Support/com.apple.TCC/TCC.db`
 
+Note: macOS protects `TCC.db`, so `sqlite3` and `osqueryi` can only open it from a terminal app that has Full Disk Access (System Settings > Privacy & Security > Full Disk Access; add `Terminal.app`, `iTerm.app`, or whichever terminal you use). Full Disk Access applies to everything you run from that terminal, so consider removing it when you're done exploring.
+
 The SQLite shell might feel familiar if you're used to `osqueryi`. That's because osquery uses syntax derived from SQLite for queries.
 
 Let's see what tables exist in our local SQLite database.
@@ -620,6 +622,8 @@ Open a text editor and create a file named `atc_tables.json` using the columns, 
 ```
 
 You can test this locally before deploying to your fleet and add more columns as necessary: `/usr/local/bin/osqueryi --verbose --config_path atc_tables.json`
+
+When you deploy, `osqueryd` needs Full Disk Access too. Without it, the ATC table is empty rather than returning an error (run with `--verbose` to see `Cannot open specified database`). See [Full Disk Access](process-auditing.md#full-disk-access) for which binary to grant and how to grant it through MDM.
 
 ### Events
 

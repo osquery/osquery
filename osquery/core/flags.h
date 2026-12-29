@@ -23,12 +23,16 @@
 
 namespace osquery {
 
+/// Shown in place of the value of a flag marked as secret.
+inline constexpr char kRedactedFlagValue[] = "<redacted>";
+
 struct FlagDetail {
   std::string description;
   bool shell;
   bool external;
   bool cli;
   bool hidden;
+  bool secret;
 };
 
 struct FlagInfo {
@@ -178,11 +182,13 @@ class Flag : private boost::noncopyable {
  *   This helps documentation since flags can also be set within configuration
  *   as "options".
  * @param hidden(h) Boolean, true if this is hidden from help displays.
+ * @param secret(x) Boolean, true if the value is a credential that must not
+ *   be shown, for example in the osquery_flags table.
  */
-#define OSQUERY_FLAG(t, n, v, d, s, e, c, h)                                   \
+#define OSQUERY_FLAG(t, n, v, d, s, e, c, h, x)                                \
   DEFINE_##t(n, v, d);                                                         \
   namespace flags {                                                            \
-  const int flag_##n = Flag::create(#n, {d, s, e, c, h});                      \
+  const int flag_##n = Flag::create(#n, {d, s, e, c, h, x});                   \
   }
 
 /*
@@ -199,16 +205,19 @@ class Flag : private boost::noncopyable {
  * @param v the default value.
  * @param d the help description, please be concise.
  */
-#define FLAG(t, n, v, d) OSQUERY_FLAG(t, n, v, d, 0, 0, 0, 0)
+#define FLAG(t, n, v, d) OSQUERY_FLAG(t, n, v, d, 0, 0, 0, 0, 0)
 
 /// See FLAG, but SHELL_FLAG%s are only available in osqueryi.
-#define SHELL_FLAG(t, n, v, d) OSQUERY_FLAG(t, n, v, d, 1, 0, 0, 0)
+#define SHELL_FLAG(t, n, v, d) OSQUERY_FLAG(t, n, v, d, 1, 0, 0, 0, 0)
 
 /// See FLAG, but EXTENSION_FLAG%s are only available to extensions.
-#define EXTENSION_FLAG(t, n, v, d) OSQUERY_FLAG(t, n, v, d, 0, 1, 0, 0)
+#define EXTENSION_FLAG(t, n, v, d) OSQUERY_FLAG(t, n, v, d, 0, 1, 0, 0, 0)
 
 /// See FLAG, but CLI_FLAG%s cannot be set within configuration "options".
-#define CLI_FLAG(t, n, v, d) OSQUERY_FLAG(t, n, v, d, 0, 0, 1, 0)
+#define CLI_FLAG(t, n, v, d) OSQUERY_FLAG(t, n, v, d, 0, 0, 1, 0, 0)
 
 /// See FLAG, but HIDDEN_FLAGS%s are not shown in --help.
-#define HIDDEN_FLAG(t, n, v, d) OSQUERY_FLAG(t, n, v, d, 0, 0, 0, 1)
+#define HIDDEN_FLAG(t, n, v, d) OSQUERY_FLAG(t, n, v, d, 0, 0, 0, 1, 0)
+
+/// See FLAG, but the value of a SECRET_FLAG is not shown in osquery_flags.
+#define SECRET_FLAG(t, n, v, d) OSQUERY_FLAG(t, n, v, d, 0, 0, 0, 0, 1)

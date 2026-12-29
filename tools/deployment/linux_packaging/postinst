@@ -8,8 +8,9 @@
 
 # Could be called by DPKG or RPM.
 # Handle the cases we want to hook or silently claim success.
+# DPKG passes "configure"; RPM passes 1 on install and 2 on upgrade.
 case "$1" in
-  configure|2)
+  configure|1|2)
     : # Fall through to install-time setup.
     ;;
   *)
@@ -17,9 +18,15 @@ case "$1" in
     ;;
 esac
 
-# Install the SysV init script only when the system uses init.d
-if [ -d /etc/init.d ] && [ -f /usr/share/osquery/initd/osqueryd ]; then
-  cp /usr/share/osquery/initd/osqueryd /etc/init.d/osqueryd
+# Install the SysV init script only when the system uses init.d and was not
+# booted with systemd (/run/systemd/system is the sd_booted() check). systemd
+# hosts use osqueryd.service; an init script there makes `systemctl enable`
+# go through systemd-sysv-install (#7689). The packages stage the script
+# under the /opt/osquery install prefix.
+initd_script=/opt/osquery/share/osquery/initd/osqueryd
+if [ -d /etc/init.d ] && [ ! -d /run/systemd/system ] && \
+   [ -f "$initd_script" ]; then
+  cp "$initd_script" /etc/init.d/osqueryd
   chmod 0755 /etc/init.d/osqueryd
 fi
 

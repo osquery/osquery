@@ -89,6 +89,7 @@ TEST_F(FlagsTests, test_details) {
 
 SHELL_FLAG(bool, shell_only, true, "TEST SHELL DESCRIPTION");
 EXTENSION_FLAG(bool, extension_only, true, "TEST EXTENSION DESCRIPTION");
+SECRET_FLAG(string, secret_only, "", "TEST SECRET DESCRIPTION");
 
 TEST_F(FlagsTests, test_flag_detail_types) {
   EXPECT_TRUE(FLAGS_shell_only);
@@ -97,6 +98,9 @@ TEST_F(FlagsTests, test_flag_detail_types) {
   auto all_flags = Flag::flags();
   EXPECT_TRUE(all_flags["shell_only"].detail.shell);
   EXPECT_TRUE(all_flags["extension_only"].detail.external);
+  EXPECT_TRUE(all_flags["secret_only"].detail.secret);
+  EXPECT_FALSE(all_flags["shell_only"].detail.secret);
+  EXPECT_FALSE(all_flags["test_string_flag"].detail.secret);
 }
 
 FLAG_ALIAS(bool, shell_only_alias, shell_only);

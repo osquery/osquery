@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <algorithm>
 #include <iostream>
 
 #include <gmock/gmock.h>
@@ -531,5 +532,61 @@ TEST_F(DistributedTests, test_accept_work_with_discovery_all_fail) {
   // thus they won't be executed.
   const auto queries = dist.getPendingQueries();
   ASSERT_EQ(queries.size(), 0);
+}
+
+// Tests https://github.com/osquery/osquery/issues/9432.
+TEST_F(DistributedTests, test_accept_work_with_discovery_error) {
+  auto dist = Distributed();
+
+  const std::string work = R"json(
+{
+  "queries": {
+    "plain": "SELECT * FROM osquery_info;",
+    "guarded": "SELECT 1;",
+    "passing": "SELECT * FROM time;"
+  },
+  "discovery": {
+    "guarded": "SELECT 1 FROM does_not_exist;",
+    "orphan": "SELECT 1 FROM does_not_exist;",
+    "passing": "SELECT 1;"
+  },
+  "accelerate": 60
+}
+)json";
+  deleteDatabaseValue(kPersistentSettings,
+                      "distributed_accelerate_checkins_expire");
+
+  // A failing discovery query does not fail the whole batch.
+  auto s = dist.acceptWork(work);
+  ASSERT_TRUE(s.ok()) << s.getMessage();
+
+  // Queries without a discovery query, or whose discovery query returned
+  // results, are still stored.
+  auto queries = dist.getPendingQueries();
+  std::sort(queries.begin(), queries.end());
+  ASSERT_EQ(queries, (std::vector<std::string>{"passing", "plain"}));
+
+  // The query guarded by the failing discovery query is reported as failed,
+  // with its error. A failing discovery query with no matching query
+  // reports nothing.
+  ASSERT_EQ(dist.results_.size(), 1U);
+  const auto& result = dist.results_[0];
+  EXPECT_EQ(result.request.id, "guarded");
+  EXPECT_EQ(result.request.query, "SELECT 1;");
+  EXPECT_FALSE(result.status.ok());
+  EXPECT_TRUE(result.results.empty());
+  EXPECT_NE(
+      result.message.find("distributed discovery query failed to execute: "),
+      std::string::npos)
+      << result.message;
+  EXPECT_NE(result.message.find("does_not_exist"), std::string::npos)
+      << result.message;
+
+  // The rest of the batch, accelerate included, is still processed.
+  std::string expire;
+  s = getDatabaseValue(
+      kPersistentSettings, "distributed_accelerate_checkins_expire", expire);
+  ASSERT_TRUE(s.ok()) << s.getMessage();
+  EXPECT_FALSE(expire.empty());
 }
 } // namespace osquery

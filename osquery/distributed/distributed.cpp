@@ -323,8 +323,10 @@ Status Distributed::acceptWork(const std::string& work) {
   }
 
   // Check for and run discovery queries first.
-  // Store their result in discovery_results.
+  // Store their result in discovery_results, and the error of those that
+  // failed in discovery_errors.
   std::map<std::string, bool> discovery_results;
+  std::map<std::string, std::string> discovery_errors;
   if (doc.doc().HasMember("discovery")) {
     const auto& queries = doc.doc()["discovery"];
     assert(queries.IsObject());
@@ -343,7 +345,14 @@ Status Distributed::acceptWork(const std::string& work) {
 
         SQL sql(query);
         if (!sql.getStatus().ok()) {
-          return Status(1, "Distributed discovery query has an SQL error");
+          // Only the query guarded by this discovery query is affected: it is
+          // not run, and is reported as failed. The rest of the batch is
+          // still accepted.
+          const auto& error = sql.getMessageString();
+          LOG(WARNING) << "Distributed discovery query failed to execute: "
+                       << name << ": " << error;
+          discovery_errors[name] = error;
+          continue;
         }
         discovery_results.insert({name, (sql.rows().size() > 0)});
       }
@@ -364,6 +373,20 @@ Status Distributed::acceptWork(const std::string& work) {
         auto query = std::string(query_entry.value.GetString());
         if (name.empty() || query.empty()) {
           return Status(1, "Distributed query is not a string");
+        }
+
+        // If the corresponding discovery query failed, report the query
+        // as failed instead of running it.
+        const auto error = discovery_errors.find(name);
+        if (error != discovery_errors.cend()) {
+          DistributedQueryRequest request;
+          request.id = name;
+          request.query = query;
+          const auto message =
+              "distributed discovery query failed to execute: " + error->second;
+          addResult(DistributedQueryResult(
+              request, {}, {}, Status(1, message), message));
+          continue;
         }
 
         // If a query does not have a corresponding discovery query

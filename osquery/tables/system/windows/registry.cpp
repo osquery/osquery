@@ -244,8 +244,12 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
 
   reg_handle_t hRegistryHandle(hkey, closeRegHandle);
 
-  const DWORD maxKeyLength = 255;
-  const DWORD maxValueName = 16383;
+  // A subkey name holds up to 255 characters and a value name up to 16383.
+  // RegEnumKeyExW and RegEnumValueW count the terminating null in the buffer
+  // size they are given, so a name of either maximum length needs one
+  // character more than the limit itself.
+  const DWORD maxKeyLength = 255 + 1;
+  const DWORD maxValueName = 16383 + 1;
   DWORD cSubKeys;
   DWORD cValues;
   DWORD cchMaxValueName;
@@ -300,12 +304,11 @@ Status queryKey(const std::string& keyPath, QueryData& results) {
     return Status::success();
   }
 
-  DWORD cchValue = maxKeyLength;
   auto achValue = std::make_unique<WCHAR[]>(maxValueName);
 
   // Process registry values
   for (size_t i = 0; i < cValues; i++) {
-    cchValue = maxValueName;
+    DWORD cchValue = maxValueName;
     achValue[0] = L'\0';
 
     retCode = RegEnumValueW(hRegistryHandle.get(),

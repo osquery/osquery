@@ -1963,17 +1963,27 @@ int launchIntoShell(int argc, char** argv) {
       print_bold("virtual database");
       printf(". Need help, type '.help'\n");
 
-      auto history_file =
-          (fs::path(osquery::osqueryHomeDirectory()) / ".history")
-              .make_preferred()
-              .string();
+      // The home directory is empty when no private one could be created, and
+      // the history then has nowhere to go: writing it to the current working
+      // directory instead is not what the user asked for.
+      const auto& osquery_home = osquery::osqueryHomeDirectory();
+      std::string history_file;
+      if (!osquery_home.empty()) {
+        history_file =
+            (fs::path(osquery_home) / ".history").make_preferred().string();
+      }
+
       linenoiseHistorySetMaxLen(100);
-      linenoiseHistoryLoad(history_file.c_str());
+      if (!history_file.empty()) {
+        linenoiseHistoryLoad(history_file.c_str());
+      }
       linenoiseSetCompletionCallback(tableCompletionFunction);
 
       rc = process_input(&data, nullptr);
 
-      linenoiseHistorySave(history_file.c_str());
+      if (!history_file.empty()) {
+        linenoiseHistorySave(history_file.c_str());
+      }
     } else {
       rc = process_input(&data, stdin);
     }

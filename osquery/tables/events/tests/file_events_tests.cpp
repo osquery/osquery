@@ -22,6 +22,7 @@
 #include <osquery/core/system.h>
 #include <osquery/database/database.h>
 #include <osquery/events/events.h>
+#include <osquery/filesystem/filesystem.h>
 #include <osquery/logger/logger.h>
 #include <osquery/registry/registry.h>
 #include <osquery/sql/sql.h>
@@ -100,6 +101,61 @@ TEST_F(FileEventsTableTests, test_decorate_file_event_hashes_regular_file) {
   EXPECT_FALSE(r.at("md5").empty());
   EXPECT_FALSE(r.at("sha1").empty());
   EXPECT_FALSE(r.at("sha256").empty());
+
+  ::unlink(file_path.c_str());
+}
+
+TEST_F(FileEventsTableTests, test_decorate_file_event_stat_columns) {
+  const std::string file_path =
+      "/tmp/osquery_fim_stat_test_" + std::to_string(::getpid());
+  {
+    std::ofstream f(file_path);
+    f << "osquery test content";
+  }
+  ASSERT_EQ(0, ::chmod(file_path.c_str(), 0640));
+
+  struct stat file_stat {};
+  ASSERT_EQ(0, ::stat(file_path.c_str(), &file_stat));
+
+  Row r;
+  decorateFileEvent(file_path, /* hash */ false, r);
+  EXPECT_EQ(r.at("inode"), BIGINT(file_stat.st_ino));
+  EXPECT_EQ(r.at("uid"), BIGINT(file_stat.st_uid));
+  EXPECT_EQ(r.at("gid"), BIGINT(file_stat.st_gid));
+  EXPECT_EQ(r.at("mode"), lsperms(file_stat.st_mode));
+  EXPECT_EQ(r.at("size"), BIGINT(file_stat.st_size));
+  EXPECT_EQ(r.at("atime"), BIGINT(file_stat.st_atime));
+  EXPECT_EQ(r.at("mtime"), BIGINT(file_stat.st_mtime));
+  EXPECT_EQ(r.at("ctime"), BIGINT(file_stat.st_ctime));
+  EXPECT_EQ(r.count("md5"), 0u);
+
+  // A symlink reports the target's stat.
+  const std::string link_path = file_path + ".link";
+  ::unlink(link_path.c_str());
+  ASSERT_EQ(0, ::symlink(file_path.c_str(), link_path.c_str()));
+  Row link_row;
+  decorateFileEvent(link_path, /* hash */ false, link_row);
+  EXPECT_EQ(link_row.at("inode"), BIGINT(file_stat.st_ino));
+  ::unlink(link_path.c_str());
+
+  // A dangling symlink reports the link's own stat.
+  const std::string dangling_path = file_path + ".dangling";
+  ::unlink(dangling_path.c_str());
+  const std::string missing_path = file_path + ".missing";
+  ASSERT_EQ(0, ::symlink(missing_path.c_str(), dangling_path.c_str()));
+  struct stat dangling_stat {};
+  ASSERT_EQ(0, ::lstat(dangling_path.c_str(), &dangling_stat));
+  Row dangling_row;
+  decorateFileEvent(dangling_path, /* hash */ false, dangling_row);
+  EXPECT_EQ(dangling_row.at("inode"), BIGINT(dangling_stat.st_ino));
+  ::unlink(dangling_path.c_str());
+
+  // A path that cannot be stat-ed sets none of the common columns.
+  Row missing_row;
+  decorateFileEvent(missing_path, /* hash */ false, missing_row);
+  for (const auto& column : kCommonFileColumns) {
+    EXPECT_EQ(missing_row.count(column), 0u) << column;
+  }
 
   ::unlink(file_path.c_str());
 }
