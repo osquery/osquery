@@ -200,6 +200,10 @@ static void serializeIntermediateLog(const std::vector<StatusLogLine>& log,
     doc.addRef("h", i.identifier, line);
     doc.addRef("c", i.calendar_time, line);
     doc.addCopy("u", i.time, line);
+    if (!i.query_name.empty()) {
+      doc.addRef("qn", i.query_name, line);
+      doc.addRef("qt", i.query_trigger, line);
+    }
     doc.pushCopy(line);
   }
 
@@ -316,6 +320,8 @@ void BufferedLogSink::send(google::LogSeverity severity,
                            size_t message_len) {
   // WARNING, be extremely careful when accessing data here.
   // This should not cause any persistent storage or logging actions.
+  // Glog calls sinks on the logging thread, so this is the emitting query.
+  const auto* query = QueryLogContext::current();
   {
     WriteLock lock(kBufferedLogSinkLogs);
     logs_.push_back({(StatusLogSeverity)severity,
@@ -324,7 +330,9 @@ void BufferedLogSink::send(google::LogSeverity severity,
                      std::string(message, message_len),
                      toAsciiTimeUTC(tm_time),
                      toUnixTime(tm_time),
-                     std::string()});
+                     std::string(),
+                     query != nullptr ? query->name : std::string(),
+                     query != nullptr ? query->trigger : std::string()});
   }
 
   // This is for testing only, the daemon will relay according to the schedule.

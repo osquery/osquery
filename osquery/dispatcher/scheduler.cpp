@@ -20,6 +20,7 @@
 #include <osquery/config/config.h>
 #include <osquery/core/core.h>
 #include <osquery/core/flags.h>
+#include <osquery/core/plugins/logger.h>
 #include <osquery/core/query.h>
 #include <osquery/core/shutdown.h>
 #include <osquery/database/database.h>
@@ -118,6 +119,10 @@ SQLInternal monitor(const std::string& name, const ScheduledQuery& query) {
 }
 
 Status launchQuery(const std::string& name, const ScheduledQuery& query) {
+  // Tie status logs emitted while running the query back to it. This includes
+  // any from the processes table lookups monitor() makes to record performance.
+  QueryLogContext query_log_context(name, kQueryTriggerScheduled);
+
   // Execute the scheduled query and create a named query object.
   if (FLAGS_verbose) {
     VLOG(1) << "Executing scheduled query " << name << ": " << query.query;

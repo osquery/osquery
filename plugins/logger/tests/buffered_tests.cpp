@@ -145,6 +145,7 @@ class FakeLogForwarder : public BufferedLogForwarder {
 
   FRIEND_TEST(BufferedLogForwarderTests, test_status_log_standard_decorations);
   FRIEND_TEST(BufferedLogForwarderTests, test_status_log_custom_decorations);
+  FRIEND_TEST(BufferedLogForwarderTests, test_status_log_query_context);
 };
 
 TEST_F(BufferedLogForwarderTests, test_index) {
@@ -598,6 +599,36 @@ TEST_F(BufferedLogForwarderTests, test_status_log_standard_decorations) {
 
     ++line;
   }
+}
+
+TEST_F(BufferedLogForwarderTests, test_status_log_query_context) {
+  FakeLogForwarder forwarder;
+
+  StatusLogLine log{O_WARNING, "foo", 0, "outside a query", "", 0, "test_id"};
+  StatusLogLine query_log = log;
+  query_log.message = "inside a query";
+  query_log.query_name = "pack_test_query";
+  query_log.query_trigger = kQueryTriggerScheduled;
+
+  auto status = forwarder.logStatus({log, query_log});
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+  forwarder.check();
+  ASSERT_EQ(forwarder.logs.size(), 2U);
+
+  // Status lines emitted outside of a query have no query fields.
+  JSON doc;
+  status = doc.fromString(forwarder.logs[0].log_data);
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+  EXPECT_FALSE(doc.doc().HasMember("queryName"));
+  EXPECT_FALSE(doc.doc().HasMember("queryTrigger"));
+
+  status = doc.fromString(forwarder.logs[1].log_data);
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+  ASSERT_TRUE(doc.doc().HasMember("queryName"));
+  EXPECT_EQ(std::string(doc.doc()["queryName"].GetString()), "pack_test_query");
+  ASSERT_TRUE(doc.doc().HasMember("queryTrigger"));
+  EXPECT_EQ(std::string(doc.doc()["queryTrigger"].GetString()),
+            kQueryTriggerScheduled);
 }
 
 TEST_F(BufferedLogForwarderTests, test_status_log_custom_decorations) {

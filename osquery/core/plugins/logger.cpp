@@ -17,6 +17,9 @@ namespace osquery {
 
 namespace {
 
+/// The query executing on this thread, see QueryLogContext.
+thread_local const QueryLogContext* kCurrentQueryLogContext{nullptr};
+
 void deserializeIntermediateLog(const PluginRequest& request,
                                 std::vector<StatusLogLine>& log) {
   if (request.count("log") == 0) {
@@ -38,10 +41,31 @@ void deserializeIntermediateLog(const PluginRequest& request,
         line["u"].GetUint64(),
         line["h"].GetString(),
     });
+
+    if (line.HasMember("qn") && line.HasMember("qt")) {
+      log.back().query_name = line["qn"].GetString();
+      log.back().query_trigger = line["qt"].GetString();
+    }
   }
 }
 
 } // namespace
+
+QueryLogContext::QueryLogContext(std::string query_name,
+                                 std::string query_trigger)
+    : name(std::move(query_name)),
+      trigger(std::move(query_trigger)),
+      previous_(kCurrentQueryLogContext) {
+  kCurrentQueryLogContext = this;
+}
+
+QueryLogContext::~QueryLogContext() {
+  kCurrentQueryLogContext = previous_;
+}
+
+const QueryLogContext* QueryLogContext::current() {
+  return kCurrentQueryLogContext;
+}
 
 Status LoggerPlugin::call(const PluginRequest& request,
                           PluginResponse& response) {

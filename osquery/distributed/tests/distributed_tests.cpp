@@ -14,8 +14,10 @@
 #include <gtest/gtest.h>
 
 #include <osquery/core/core.h>
+#include <osquery/core/plugins/logger.h>
 #include <osquery/database/database.h>
 #include <osquery/distributed/distributed.h>
+#include <osquery/logger/logger.h>
 #include <osquery/registry/registry_factory.h>
 #include <osquery/remote/enroll/enroll.h>
 #include <osquery/sql/sql.h>
@@ -361,6 +363,49 @@ class DistributedMock : public Distributed {
   DistributedMock() : Distributed() {}
   MOCK_METHOD0(flushCompleted, Status());
 };
+
+/// Records the query context of each status log, as BufferedLogSink does.
+class QueryContextLogSink : public google::LogSink {
+ public:
+  void send(google::LogSeverity severity,
+            const char* full_filename,
+            const char* base_filename,
+            int line,
+            const struct ::tm* tm_time,
+            const char* message,
+            size_t message_len) override {
+    const auto* query = QueryLogContext::current();
+    contexts.push_back(query != nullptr ? query->name + "/" + query->trigger
+                                        : std::string());
+  }
+
+  std::vector<std::string> contexts;
+};
+
+TEST_F(DistributedTests, test_run_queries_status_log_context) {
+  auto dist = DistributedMock();
+  EXPECT_CALL(dist, flushCompleted).Times(1);
+
+  QueryContextLogSink sink;
+  google::AddLogSink(&sink);
+
+  // A failing query logs an error while the query is executing.
+  auto status = dist.acceptWork(
+      R"json({"queries": {"q1": "SELECT * FROM no_such_table;"}})json");
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+  status = dist.runQueries();
+  LOG(WARNING) << "Distributed test warning outside a query";
+  google::RemoveLogSink(&sink);
+
+  ASSERT_TRUE(status.ok()) << status.getMessage();
+  // Logs emitted while the query ran carry its name and trigger.
+  EXPECT_NE(
+      std::find(sink.contexts.begin(), sink.contexts.end(), "q1/distributed"),
+      sink.contexts.end());
+  // Logs emitted after it finished do not.
+  ASSERT_FALSE(sink.contexts.empty());
+  EXPECT_EQ(sink.contexts.back(), "");
+}
 
 TEST_F(DistributedTests, test_run_queries_with_denylisted_query) {
   auto dist = DistributedMock();

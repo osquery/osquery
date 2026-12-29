@@ -7,9 +7,12 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <algorithm>
+
 #include <gtest/gtest.h>
 
 #include <osquery/config/config.h>
+#include <osquery/core/plugins/logger.h>
 #include <osquery/core/shutdown.h>
 #include <osquery/core/system.h>
 #include <osquery/database/database.h>
@@ -45,6 +48,24 @@ class SchedulerTests : public testing::Test {
 
  private:
   bool logging_{false};
+};
+
+/// Records the query context of each status log, as BufferedLogSink does.
+class QueryContextLogSink : public google::LogSink {
+ public:
+  void send(google::LogSeverity severity,
+            const char* full_filename,
+            const char* base_filename,
+            int line,
+            const struct ::tm* tm_time,
+            const char* message,
+            size_t message_len) override {
+    const auto* query = QueryLogContext::current();
+    contexts.push_back(query != nullptr ? query->name + "/" + query->trigger
+                                        : std::string());
+  }
+
+  std::vector<std::string> contexts;
 };
 
 TEST_F(SchedulerTests, test_monitor) {
@@ -352,5 +373,25 @@ TEST_F(SchedulerTests, test_scheduler_reload) {
   FLAGS_schedule_reload = 1;
   SchedulerRunner runner(expire, 1);
   FLAGS_schedule_reload = backup_reload;
+}
+TEST_F(SchedulerTests, test_launch_query_status_log_context) {
+  QueryContextLogSink sink;
+  google::AddLogSink(&sink);
+
+  // A failing query logs an error while the query is executing.
+  ScheduledQuery query("test_pack", "bad_query", "select * from no_such_table");
+  auto status = launchQuery("pack_test_pack_bad_query", query);
+  LOG(WARNING) << "Scheduler test warning outside a query";
+  google::RemoveLogSink(&sink);
+
+  EXPECT_FALSE(status.ok());
+  // Logs emitted while the query ran carry its name and trigger.
+  EXPECT_NE(std::find(sink.contexts.begin(),
+                      sink.contexts.end(),
+                      "pack_test_pack_bad_query/scheduled"),
+            sink.contexts.end());
+  // Logs emitted after it finished do not.
+  ASSERT_FALSE(sink.contexts.empty());
+  EXPECT_EQ(sink.contexts.back(), "");
 }
 } // namespace osquery

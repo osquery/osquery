@@ -39,6 +39,10 @@ By default the `osqueryd` daemon sends `INFO`, `WARNING`, and `ERROR` logs to th
 - To set the minimum status log severity (`INFO=0`) written to stderr, use `--logger_min_stderr=0`
 - To set the minimum status log written to stderr and logger plugins, use `--logger_min_status=0`
 
+Status logs emitted while a scheduled or distributed query is running, such as a warning from a table, include the query's name and how it was triggered (`scheduled` or `distributed`). The **tls**, **aws_kinesis**, and **aws_firehose** logger plugins add these to their status logs as `queryName` and `queryTrigger`. Logger plugins in extensions receive them as `qn` and `qt`. Status logs emitted outside of a query don't have these fields. The text status logs written by the **filesystem**, **stdout**, and **syslog** logger plugins are unchanged.
+
+The fields are only added to lines logged on the thread running the query, so lines from threads that a table starts itself, or from inside an extension's table, don't have them. If you use `--decorations_top_level`, avoid naming a decoration `queryName` or `queryTrigger`, as the status log would then contain that key twice.
+
 Note: In the LaunchDaemon, systemd, and initscript provided in the osquery packages, the minimum `stderr` reporting is limited to `WARNING` to help minimize the content duplicated to syslog.
 
 ### Results logs
