@@ -196,8 +196,15 @@ std::vector<std::string> Query::getStoredQueryNames() {
 }
 
 bool Query::isQueryNameInDatabase() const {
-  auto names = Query::getStoredQueryNames();
-  return std::find(names.begin(), names.end(), name_) != names.end();
+  // Listing the results key, without reading it, tells a first run from
+  // results that exist but cannot be read. Only the keys starting with the
+  // name are scanned, rather than every stored key. A failed scan is not taken
+  // for a first run either, which would overwrite results that may exist.
+  std::vector<std::string> keys;
+  if (!scanDatabaseKeys(kQueries, keys, name_).ok()) {
+    return true;
+  }
+  return std::find(keys.begin(), keys.end(), name_) != keys.end();
 }
 
 static inline void saveQuery(const std::string& name,
@@ -214,13 +221,34 @@ bool Query::isNewQuerySql() const {
 void Query::getQueryStatus(uint64_t epoch,
                            bool& new_query_epoch,
                            bool& new_query_sql) const {
+  std::string stored_epoch;
+  getQueryStatus(epoch, new_query_epoch, new_query_sql, stored_epoch);
+}
+
+void Query::getQueryStatus(uint64_t epoch,
+                           bool& new_query_epoch,
+                           bool& new_query_sql,
+                           std::string& stored_epoch) const {
+  // The epoch value is kept so that addNewResults() compares its hash without
+  // reading it a second time. The stored results are not read here: a
+  // matching hash never needs them.
+  stored_epoch.clear();
   if (!isQueryNameInDatabase()) {
     // This is the first encounter of the scheduled query.
     new_query_epoch = true;
     new_query_sql = true;
     LOG(INFO) << "Storing initial results for new scheduled query: " << name_;
     saveQuery(name_, query_);
-  } else if (getPreviousEpoch() != epoch) {
+    return;
+  }
+
+  uint64_t previous_epoch = 0;
+  if (getDatabaseValue(kQueries, name_ + "epoch", stored_epoch).ok()) {
+    previous_epoch = std::stoull(stored_epoch);
+  } else {
+    stored_epoch.clear();
+  }
+  if (previous_epoch != epoch) {
     new_query_epoch = true;
     LOG(INFO) << "New Epoch " << epoch << " for scheduled query " << name_;
   } else if (isNewQuerySql()) {
@@ -271,7 +299,8 @@ Status Query::addNewResults(QueryDataTyped current_qd,
                             DiffResults& dr) const {
   bool new_query_epoch = false;
   bool new_query_sql = false;
-  getQueryStatus(current_epoch, new_query_epoch, new_query_sql);
+  std::string stored_epoch;
+  getQueryStatus(current_epoch, new_query_epoch, new_query_sql, stored_epoch);
 
   // Use a 'target' avoid copying the query data when serializing and saving.
   // If a differential is requested and needed the target remains the original
@@ -287,8 +316,6 @@ Status Query::addNewResults(QueryDataTyped current_qd,
     // The hash is stored after the epoch in the same value. An epoch value
     // without a hash (or a missing epoch) simply falls back to the full
     // differential.
-    std::string stored_epoch;
-    getDatabaseValue(kQueries, name_ + "epoch", stored_epoch);
     std::string stored_hash;
     auto separator = stored_epoch.find(' ');
     if (separator != std::string::npos) {
