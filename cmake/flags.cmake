@@ -195,6 +195,12 @@ function(setupBuildFlags)
       # and PAC/BTI on aarch64.
       if("${TARGET_PROCESSOR}" STREQUAL "x86_64")
         list(APPEND linux_common_compile_options -fcf-protection=full)
+        # Older glibc sysroots need GNU inline semantics for Clang's fortified wrappers.
+        if(OSQUERY_TOOLCHAIN_SYSROOT AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+          target_compile_options(cxx_settings INTERFACE
+            "-isystem${CMAKE_SOURCE_DIR}/cmake/glibc-compat"
+          )
+        endif()
       elseif("${TARGET_PROCESSOR}" STREQUAL "aarch64")
         list(APPEND linux_common_compile_options -mbranch-protection=standard)
       endif()

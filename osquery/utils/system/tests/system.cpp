@@ -9,6 +9,11 @@
 
 #include <chrono>
 
+#ifdef OSQUERY_LINUX
+#include <cstdlib>
+#include <unistd.h>
+#endif
+
 #include <gtest/gtest.h>
 
 #include <osquery/utils/system/system.h>
@@ -16,6 +21,28 @@
 namespace osquery {
 
 class SystemTests : public testing::Test {};
+
+#ifdef OSQUERY_LINUX
+TEST_F(SystemTests, test_fortified_libc_calls) {
+  char hostname[256];
+  ASSERT_EQ(gethostname(hostname, sizeof(hostname)), 0);
+
+  char* resolved_path = realpath("/", nullptr);
+  ASSERT_NE(resolved_path, nullptr);
+  EXPECT_STREQ(resolved_path, "/");
+  std::free(resolved_path);
+
+  int fds[2];
+  ASSERT_EQ(pipe(fds), 0);
+  const char expected = 'a';
+  ASSERT_EQ(write(fds[1], &expected, sizeof(expected)), 1);
+  char actual = 0;
+  EXPECT_EQ(read(fds[0], &actual, sizeof(actual)), 1);
+  EXPECT_EQ(actual, expected);
+  EXPECT_EQ(close(fds[0]), 0);
+  EXPECT_EQ(close(fds[1]), 0);
+}
+#endif
 
 TEST_F(SystemTests, test_self_resource_usage) {
   SelfResourceUsage before;
