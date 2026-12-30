@@ -29,6 +29,9 @@ Status parseDeb822Block(const std::string& input_block,
                         std::vector<AptSource>& apt_sources);
 
 std::string getCacheFilename(const std::vector<std::string>& cache_file);
+std::string getCacheFilePath(
+    const std::string& cache_filename,
+    const std::string& lists_dir = "/var/lib/apt/lists");
 
 } // namespace tables
 } // namespace osquery
