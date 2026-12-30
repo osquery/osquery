@@ -90,15 +90,14 @@ void Client::callNetworkOperation(std::function<void(std::uint64_t)> callback) {
   if (!network_operation_completed_ && ec_ != boost::asio::error::timed_out) {
     ec_ = boost::asio::error::operation_aborted;
   }
+  if (ec_ == boost::asio::error::timed_out) {
+    ioc_.run_for(std::chrono::milliseconds(200));
+  }
   ioc_.restart();
 }
 
 void Client::cancelTimerAndSetError(boost::system::error_code const& ec) {
   network_operation_completed_ = true;
-
-  if (client_options_.timeout_) {
-    timer_.cancel();
-  }
 
   if (ec_ != boost::asio::error::timed_out) {
     ec_ = ec;
@@ -159,9 +158,6 @@ void Client::writeHandler(boost::system::error_code const& ec, size_t) {
 }
 
 void Client::readHandler(boost::system::error_code const& ec, size_t) {
-  if (client_options_.timeout_) {
-    timer_.cancel();
-  }
   postResponseHandler(ec);
 }
 
@@ -479,6 +475,7 @@ bool Client::initHTTPRequest(Request& req) {
 }
 
 Response Client::sendHTTPRequest(Request& req) {
+  ec_.clear();
   if (client_options_.timeout_) {
     timer_.expires_after(std::chrono::seconds(client_options_.timeout_));
   }
@@ -518,6 +515,9 @@ Response Client::sendHTTPRequest(Request& req) {
         if (!client_options_.follow_redirects_) {
           beast_http_response http_resp = resp.release();
           decompressGzipResponse(http_resp);
+          if (client_options_.timeout_) {
+            timer_.cancel();
+          }
           return Response(std::move(http_resp));
         }
 
@@ -596,12 +596,18 @@ Response Client::sendHTTPRequest(Request& req) {
       default: {
         beast_http_response http_resp = resp.release();
         decompressGzipResponse(http_resp);
+        if (client_options_.timeout_) {
+          timer_.cancel();
+        }
         return Response(std::move(http_resp));
       }
       }
     } catch (const RedirectError&) {
       closeSocket();
       ec_.clear();
+      if (client_options_.timeout_) {
+        timer_.cancel();
+      }
       throw;
     } catch (std::exception const& /* e */) {
       closeSocket();
@@ -609,6 +615,9 @@ Response Client::sendHTTPRequest(Request& req) {
         init_request = false;
       } else {
         ec_.clear();
+        if (client_options_.timeout_) {
+          timer_.cancel();
+        }
         throw;
       }
     }
