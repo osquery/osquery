@@ -190,6 +190,9 @@ TEST_F(YumSourcesTests, several_repos_dirs) {
   GLOGLogger logger;
   EXPECT_EQ(findRepoFiles(repos_dirs, logger), expected);
 
+  // A repeated directory adds nothing
+  EXPECT_EQ(findRepoFiles(repos_dirs + ",\t," + repos_dirs, logger), expected);
+
   fs::remove_all(root);
 }
 

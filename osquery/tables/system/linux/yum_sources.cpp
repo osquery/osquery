@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <algorithm>
 #include <boost/algorithm/string/trim.hpp>
 #include <boost/property_tree/ini_parser.hpp>
 #include <fstream>
@@ -120,7 +121,7 @@ void parseYumConf(const std::string& source,
 std::vector<std::string> findRepoFiles(const std::string& repos_dirs,
                                        Logger& logger) {
   std::vector<std::string> files;
-  for (const auto& dir : osquery::split(repos_dirs, " ,")) {
+  for (const auto& dir : osquery::split(repos_dirs, " ,\t")) {
     std::vector<std::string> found;
     if (!resolveFilePattern(
             dir + "/%" + kYumConfigFileExtension, found, GLOB_FILES)) {
@@ -129,7 +130,12 @@ std::vector<std::string> findRepoFiles(const std::string& repos_dirs,
                       kYumConfigFileExtension);
       continue;
     }
-    files.insert(files.end(), found.begin(), found.end());
+    // A directory can be listed twice
+    for (const auto& file : found) {
+      if (std::find(files.begin(), files.end(), file) == files.end()) {
+        files.push_back(file);
+      }
+    }
   }
   return files;
 }
