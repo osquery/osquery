@@ -259,6 +259,12 @@ Current Members (in alphabetical order):
 
 The Technical Steering Commit is chaired by seph. 
 
+Alumni:
+
+* Nick -- [@muffins](https://github.com/muffins)
+* Teddy -- [@theopolis](https://github.com/theopolis)
+* Victor -- [@groob](https://github.com/groob)
+
 ## License
 
 By contributing to osquery you agree that your contributions will be licensed
