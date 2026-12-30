@@ -578,6 +578,14 @@ jobs:
       if: matrix.build_type != 'RelWithDebInfo'
       run: sudo -u root env CTEST_PARALLEL_LEVEL="${CTEST_PARALLEL_LEVEL:-$(nproc)}" ctest --build-nocmake -L "root-required" --output-on-failure
 
+    - name: Verify Linux release hardening of the RelWithDebInfo build
+      if: matrix.build_type == 'RelWithDebInfo'
+      shell: bash
+      run: |
+        python3 "${{ steps.build_paths.outputs.SOURCE }}/tools/tests/test_linux_release_hardening.py" \
+          --build_dir="${{ steps.build_paths.outputs.BINARY }}" \
+          --build_type=RelWithDebInfo --verbose
+
     - name: Run the install target
       if: matrix.build_type == 'RelWithDebInfo'
       working-directory: ${{ steps.build_paths.outputs.BINARY }}

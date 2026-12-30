@@ -58,12 +58,6 @@
 [submodule "libraries/cmake/source/libaudit/src"]
 	path = libraries/cmake/source/libaudit/src
 	url = https://github.com/linux-audit/audit-userspace
-[submodule "libraries/cmake/source/libgcrypt/src"]
-	path = libraries/cmake/source/libgcrypt/src
-	url = https://github.com/osquery/third-party-libgcrypt.git
-[submodule "libraries/cmake/source/libgpg-error/src"]
-	path = libraries/cmake/source/libgpg-error/src
-	url = https://github.com/osquery/third-party-libgpg-error.git
 [submodule "libraries/cmake/source/libcryptsetup/src"]
 	path = libraries/cmake/source/libcryptsetup/src
 	url = https://gitlab.com/cryptsetup/cryptsetup.git

@@ -210,25 +210,6 @@
       "CVE-2025-6297"
     ]
   },
-  "libgcrypt": {
-    "product": "libgcrypt",
-    "vendor": "gnupg",
-    "version": "1.8.1",
-    "commit": "80fd8615048c3897b91a315cca22ab139b056ccd",
-    "ignored-cves": [
-      "CVE-2018-0495",
-      "CVE-2018-6829",
-      "CVE-2021-33560",
-      "CVE-2021-40528"
-    ]
-  },
-  "libgpg-error": {
-    "product": "libgpg-error",
-    "vendor": "gnupg",
-    "version": "1.27",
-    "commit": "c1668f61c58ea6f0439e5193d83b4e2ac622b286",
-    "ignored-cves": []
-  },
   "libiptables": {
     "product": "iptables",
     "vendor": "netfilter",

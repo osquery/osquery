@@ -74,9 +74,6 @@
 /* Enable password quality checking using pwquality library */
 /* #undef ENABLE_PWQUALITY */
 
-/* Requested gcrypt version */
-#define GCRYPT_REQ_VERSION "1.1.42"
-
 /* Define to 1 if you have the <byteswap.h> header file. */
 #define HAVE_BYTESWAP_H 1
 

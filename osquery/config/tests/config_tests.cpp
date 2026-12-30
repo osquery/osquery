@@ -33,6 +33,8 @@
 #include <osquery/utils/json/json.h>
 
 #include <osquery/utils/info/platform_type.h>
+
+DECLARE_uint64(config_refresh);
 #include <osquery/utils/json/json.h>
 #include <osquery/utils/system/time.h>
 
@@ -532,6 +534,135 @@ TEST_F(ConfigTests, test_refresh_unchanged_config) {
   EXPECT_EQ(unchanged_pack_count, pack_count);
 
   rf.registry("config")->remove("test_unchanged");
+  get().reset();
+}
+
+namespace {
+class RefreshIntervalConfigPlugin : public ConfigPlugin {
+ public:
+  explicit RefreshIntervalConfigPlugin(uint64_t refresh) : refresh_(refresh) {}
+
+  Status genConfig(std::map<std::string, std::string>& config) override {
+    ++gen_config_count_;
+    config["data"] = std::string("{\"options\": {\"config_refresh\": ") +
+                     std::to_string(refresh_) + "}}";
+    return Status::success();
+  }
+
+  std::atomic<size_t> gen_config_count_{0};
+
+ private:
+  uint64_t refresh_;
+};
+} // namespace
+
+TEST_F(ConfigTests, test_config_refresh_interval_from_options) {
+  get().reset();
+  auto& rf = RegistryFactory::get();
+  auto plugin = std::make_shared<RefreshIntervalConfigPlugin>(3);
+  rf.registry("config")->add("test_refresh_interval", plugin);
+  EXPECT_TRUE(rf.setActive("config", "test_refresh_interval").ok());
+
+  // The runner starts with the flag value, as set in load(). 30 stands for a
+  // value given on the command line or in the flagfile.
+  const auto config_refresh = FLAGS_config_refresh;
+  FLAGS_config_refresh = 30;
+  get().setRefresh(FLAGS_config_refresh);
+  ASSERT_EQ(get().getRefresh(), 30U);
+
+  // Applying a config whose options set config_refresh overrides that value,
+  // as config options override every flag they set, and propagates the new
+  // interval to the refresh runner.
+  ASSERT_TRUE(get().refresh().ok());
+  EXPECT_EQ(FLAGS_config_refresh, 3U);
+  EXPECT_EQ(get().getRefresh(), 3U);
+
+  FLAGS_config_refresh = config_refresh;
+  rf.registry("config")->remove("test_refresh_interval");
+  get().reset();
+}
+
+TEST_F(ConfigTests, test_config_refresh_zero_from_options_ignored) {
+  get().reset();
+  auto& rf = RegistryFactory::get();
+  auto plugin = std::make_shared<RefreshIntervalConfigPlugin>(0);
+  rf.registry("config")->add("test_refresh_interval_zero", plugin);
+  EXPECT_TRUE(rf.setActive("config", "test_refresh_interval_zero").ok());
+
+  const auto config_refresh = FLAGS_config_refresh;
+  FLAGS_config_refresh = 30;
+  get().setRefresh(FLAGS_config_refresh);
+
+  // A config cannot disable refreshing: a config_refresh of 0 is ignored,
+  // so the flag and the runner keep the command line or flagfile value.
+  ASSERT_TRUE(get().refresh().ok());
+  EXPECT_EQ(FLAGS_config_refresh, 30U);
+  EXPECT_EQ(get().getRefresh(), 30U);
+
+  FLAGS_config_refresh = config_refresh;
+  rf.registry("config")->remove("test_refresh_interval_zero");
+  get().reset();
+}
+
+TEST_F(ConfigTests, test_config_refresh_interval_from_update) {
+  get().reset();
+  auto& rf = RegistryFactory::get();
+  auto plugin = std::make_shared<RefreshIntervalConfigPlugin>(3);
+  rf.registry("config")->add("test_refresh_interval_update", plugin);
+  EXPECT_TRUE(rf.setActive("config", "test_refresh_interval_update").ok());
+
+  const auto config_refresh = FLAGS_config_refresh;
+  FLAGS_config_refresh = 30;
+  get().setRefresh(FLAGS_config_refresh);
+  ASSERT_TRUE(get().refresh().ok());
+  ASSERT_EQ(get().getRefresh(), 3U);
+
+  // An asynchronous update applied through Config::update, as a config
+  // plugin's "update" action does, propagates the new interval too.
+  ASSERT_TRUE(
+      get().update({{"data", "{\"options\": {\"config_refresh\": 5}}"}}).ok());
+  EXPECT_EQ(FLAGS_config_refresh, 5U);
+  EXPECT_EQ(get().getRefresh(), 5U);
+
+  FLAGS_config_refresh = config_refresh;
+  rf.registry("config")->remove("test_refresh_interval_update");
+  get().reset();
+}
+
+TEST_F(ConfigTests, test_config_refresh_runner_uses_config_interval) {
+  auto& rf = RegistryFactory::get();
+  auto plugin = std::make_shared<RefreshIntervalConfigPlugin>(1);
+  EXPECT_TRUE(rf.registry("config")->add("test_refresh_interval_load", plugin));
+  EXPECT_TRUE(rf.setActive("config", "test_refresh_interval_load").ok());
+
+  get().reset();
+
+  // Stop the existing refresh runner thread.
+  resetDispatcher();
+
+  // As at startup with no interval on the command line or in the flagfile.
+  const auto config_refresh = FLAGS_config_refresh;
+  FLAGS_config_refresh = 0;
+
+  ASSERT_TRUE(get().load().ok());
+
+  // The interval supplied by the first applied config starts the runner,
+  // which then polls at that interval. The load itself is the first call.
+  EXPECT_TRUE(get().started_thread_);
+  EXPECT_EQ(get().getRefresh(), 1U);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (plugin->gen_config_count_ < 2 &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  EXPECT_GE(plugin->gen_config_count_.load(), 2U);
+
+  // Stop the new refresh runner thread.
+  resetDispatcher();
+
+  FLAGS_config_refresh = config_refresh;
+  rf.registry("config")->remove("test_refresh_interval_load");
   get().reset();
 }
 

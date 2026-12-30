@@ -121,6 +121,12 @@ function(generatePythonTests)
   # addPythonTest(NAME tools_tests_testquerypacks SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/test_query_packs.py")
 
   if(PLATFORM_LINUX)
+    addPythonTest(
+      NAME tools_tests_testlinuxreleasehardening
+      SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/test_linux_release_hardening.py"
+      ARGS ${release_test_args} "--build_type=${CMAKE_BUILD_TYPE}"
+    )
+
     addPythonTest(NAME tools_tests_testfschangestable SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/test_docker_container_fs_changes_table.py")
     set_tests_properties(tools_tests_testfschangestable PROPERTIES COST 15)
   endif()
