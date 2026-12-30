@@ -230,6 +230,7 @@ function(generateTestsIntegrationTablesTestsTest)
       startup_items.cpp
       syslog_events.cpp
       systemd_units.cpp
+      tpm_info.cpp
       yum_sources.cpp
     )
 
