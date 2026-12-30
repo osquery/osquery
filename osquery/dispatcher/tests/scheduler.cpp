@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <osquery/config/config.h>
+#include <osquery/core/plugins/logger.h>
 #include <osquery/core/shutdown.h>
 #include <osquery/core/system.h>
 #include <osquery/database/database.h>
@@ -21,6 +22,7 @@
 #include <osquery/registry/registry.h>
 #include <osquery/registry/registry_factory.h>
 #include <osquery/sql/sqlite_util.h>
+#include <osquery/utils/scope_guard.h>
 #include <osquery/utils/system/time.h>
 
 namespace osquery {
@@ -33,7 +35,8 @@ DECLARE_uint64(numeric_monitoring_pre_aggregation_time);
 
 namespace {
 const auto kRowsMetricPluginName = "scheduler_rows_test_plugin";
-}
+const auto kRowsLoggerPluginName = "scheduler_rows_test_logger";
+} // namespace
 
 class SchedulerRowsTestPlugin : public NumericMonitoringPlugin {
  public:
@@ -50,6 +53,19 @@ std::vector<PluginRequest> SchedulerRowsTestPlugin::points;
 REGISTER(SchedulerRowsTestPlugin,
          monitoring::registryName(),
          kRowsMetricPluginName);
+
+/// Accepts every result, so that the scheduler can log with logging enabled.
+class SchedulerRowsTestLogger : public LoggerPlugin {
+ public:
+  Status logString(const std::string& /*s*/) override {
+    return Status::success();
+  }
+
+  void init(const std::string& /*name*/,
+            const std::vector<StatusLogLine>& /*log*/) override {}
+};
+
+REGISTER(SchedulerRowsTestLogger, "logger", kRowsLoggerPluginName);
 
 class SchedulerTests : public testing::Test {
   void SetUp() override {
@@ -148,52 +164,79 @@ TEST_F(SchedulerTests, test_monitor_with_numeric_monitoring) {
   Dispatcher::instance().resetStopping();
 }
 
+// The rows metric counts the rows a query sent to the logger: all of a
+// snapshot's rows, a differential's added and removed rows, and nothing when
+// logging is disabled.
 TEST_F(SchedulerTests, test_rows_metric) {
   const auto numeric_monitoring = FLAGS_enable_numeric_monitoring;
   const auto plugins = FLAGS_numeric_monitoring_plugins;
   const auto pre_aggregation_time =
       FLAGS_numeric_monitoring_pre_aggregation_time;
+  const auto active_logger = RegistryFactory::get().getActive("logger");
 
+  // Restore the flags and the active logger, and stop the monitoring flusher
+  // service, also when an assertion ends the test early. TearDown restores
+  // FLAGS_disable_logging.
+  const auto restore = scope_guard::create([&]() {
+    FLAGS_enable_numeric_monitoring = numeric_monitoring;
+    FLAGS_numeric_monitoring_plugins = plugins;
+    FLAGS_numeric_monitoring_pre_aggregation_time = pre_aggregation_time;
+    RegistryFactory::get().setActive("logger", active_logger);
+    Dispatcher::stopServices();
+    Dispatcher::joinServices();
+    Dispatcher::instance().resetStopping();
+  });
+
+  // Monitoring calls its plugin by name. With no pre-aggregation period, each
+  // point reaches the plugin as soon as it is recorded.
   FLAGS_enable_numeric_monitoring = true;
   FLAGS_numeric_monitoring_plugins = kRowsMetricPluginName;
   FLAGS_numeric_monitoring_pre_aggregation_time = 0;
 
-  ASSERT_TRUE(RegistryFactory::get()
-                  .setActive(monitoring::registryName(),
-                             FLAGS_numeric_monitoring_plugins)
-                  .ok());
+  FLAGS_disable_logging = false;
+  ASSERT_TRUE(
+      RegistryFactory::get().setActive("logger", kRowsLoggerPluginName).ok());
 
   monitoring::flush();
   SchedulerRowsTestPlugin::points.clear();
 
-  std::string name = "pack_test_rows_metric_query";
+  const auto rows_values = [](const std::string& query_name) {
+    const auto path = "scheduler.query.test_pack." + query_name + ".rows";
+    std::vector<std::string> values;
+    for (const auto& point : SchedulerRowsTestPlugin::points) {
+      if (point.at(monitoring::recordKeys().path) == path) {
+        values.push_back(point.at(monitoring::recordKeys().value));
+      }
+    }
+    return values;
+  };
+
+  // The first execution sends both rows as added. The second has no
+  // differential and sends nothing.
   ScheduledQuery query("test_pack",
                        "test_query",
                        "select 1 as number union all select 2 as number");
   query.interval = 10;
+  ASSERT_TRUE(launchQuery("pack_test_rows_metric_query", query).ok());
+  ASSERT_TRUE(launchQuery("pack_test_rows_metric_query", query).ok());
+  EXPECT_EQ(rows_values("test_query"), std::vector<std::string>{"2"});
 
-  // The first execution emits both rows as added; the second has no
-  // differential and emits nothing.
-  ASSERT_TRUE(launchQuery(name, query).ok());
-  ASSERT_TRUE(launchQuery(name, query).ok());
+  // A snapshot sends all of its rows.
+  ScheduledQuery snapshot("test_pack",
+                          "test_snapshot",
+                          "select 1 as number union all select 2 as number "
+                          "union all select 3 as number");
+  snapshot.interval = 10;
+  snapshot.options["snapshot"] = true;
+  ASSERT_TRUE(launchQuery("pack_test_rows_metric_snapshot", snapshot).ok());
+  EXPECT_EQ(rows_values("test_snapshot"), std::vector<std::string>{"3"});
 
-  const auto expected_path = "scheduler.query.test_pack.test_query.rows";
-  std::vector<PluginRequest> rows_points;
-  for (const auto& point : SchedulerRowsTestPlugin::points) {
-    if (point.at(monitoring::recordKeys().path) == expected_path) {
-      rows_points.push_back(point);
-    }
-  }
-  ASSERT_EQ(rows_points.size(), 1U);
-  EXPECT_EQ(rows_points.front().at(monitoring::recordKeys().value), "2");
-
-  FLAGS_enable_numeric_monitoring = numeric_monitoring;
-  FLAGS_numeric_monitoring_plugins = plugins;
-  FLAGS_numeric_monitoring_pre_aggregation_time = pre_aggregation_time;
-
-  Dispatcher::stopServices();
-  Dispatcher::joinServices();
-  Dispatcher::instance().resetStopping();
+  // With logging disabled the logger sends nothing, so nothing is counted.
+  FLAGS_disable_logging = true;
+  ScheduledQuery unlogged("test_pack", "test_unlogged", "select 1 as number");
+  unlogged.interval = 10;
+  ASSERT_TRUE(launchQuery("pack_test_rows_metric_unlogged", unlogged).ok());
+  EXPECT_TRUE(rows_values("test_unlogged").empty());
 }
 
 TEST_F(SchedulerTests, test_output_size) {

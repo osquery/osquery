@@ -61,8 +61,32 @@ HIDDEN_FLAG(bool,
 
 /// Used to bypass (optimize-out) the set-differential of query results.
 DECLARE_bool(events_optimize);
+DECLARE_bool(disable_logging);
 DECLARE_bool(enable_numeric_monitoring);
 DECLARE_bool(verbose);
+
+namespace {
+
+/// Record how many result rows a scheduled query sent to the logger.
+void recordLoggedRows(const ScheduledQuery& query,
+                      const Status& log_status,
+                      std::size_t rows) {
+  // With logging disabled, the logger reports success without sending
+  // anything, so there are no sent rows to count.
+  if (FLAGS_disable_logging || !log_status.ok()) {
+    return;
+  }
+
+  // Buffered, so that the Sum pre-aggregation can add up the executions within
+  // a pre-aggregation period before the monitoring plugin is called.
+  const auto path =
+      "scheduler.query." + query.pack_name + "." + query.name + ".rows";
+  monitoring::record(path,
+                     static_cast<monitoring::ValueType>(rows),
+                     monitoring::PreAggregationType::Sum);
+}
+
+} // namespace
 
 SQLInternal monitor(const std::string& name, const ScheduledQuery& query) {
   // Snapshot the performance and times for the worker before running.
@@ -158,13 +182,7 @@ Status launchQuery(const std::string& name, const ScheduledQuery& query) {
                             ": " + status.toString();
       requestShutdown(EXIT_CATASTROPHIC, message);
     }
-    monitoring::record(
-        (boost::format("scheduler.query.%s.%s.rows") % query.pack_name %
-         query.name)
-            .str(),
-        static_cast<monitoring::ValueType>(item.snapshot_results.size()),
-        monitoring::PreAggregationType::Sum,
-        true);
+    recordLoggedRows(query, status, item.snapshot_results.size());
     return status;
   }
 
@@ -217,14 +235,8 @@ Status launchQuery(const std::string& name, const ScheduledQuery& query) {
                           status.toString();
     requestShutdown(EXIT_CATASTROPHIC, message);
   }
-  monitoring::record(
-      (boost::format("scheduler.query.%s.%s.rows") % query.pack_name %
-       query.name)
-          .str(),
-      static_cast<monitoring::ValueType>(diff_results.added.size() +
-                                         diff_results.removed.size()),
-      monitoring::PreAggregationType::Sum,
-      true);
+  recordLoggedRows(
+      query, status, diff_results.added.size() + diff_results.removed.size());
   return status;
 }
 
