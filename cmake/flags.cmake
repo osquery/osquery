@@ -1,10 +1,8 @@
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-if(NOT DEFINED PLATFORM_WINDOWS)
-  set(CMAKE_C_STANDARD 17)
-  set(CMAKE_C_STANDARD_REQUIRED ON)
-endif()
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 
 if(DEFINED PLATFORM_POSIX)
   if(DEFINED PLATFORM_LINUX)
@@ -32,21 +30,10 @@ function(setupBuildFlags)
   add_library(cxx_settings INTERFACE)
   add_library(c_settings INTERFACE)
 
-  target_compile_features(cxx_settings INTERFACE cxx_std_17)
-
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     target_compile_options(cxx_settings INTERFACE
       "SHELL:-Xclang -fno-pch-timestamp"
     )
-  endif()
-
-  # There's no specific C11 conformance on MSVC
-  # and recent versions of CMake add the /std:c11 flag to the command line
-  # which makes librdkafka compilation fail due to _Thread_local not being defined,
-  # even if it's a C11 keyword.
-  # For some reason the compiler does not complain about the incorrect flag.
-  if(NOT DEFINED PLATFORM_WINDOWS)
-    target_compile_features(c_settings INTERFACE c_std_11)
   endif()
 
   if(DEFINED PLATFORM_POSIX)
