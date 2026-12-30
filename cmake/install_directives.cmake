@@ -295,6 +295,14 @@ function(generateInstallDirectives)
     )
 
     install(
+      FILES
+        "tools/deployment/macos_packaging/pkg/components.plist"
+
+      DESTINATION
+        "/control/pkg"
+    )
+
+    install(
       TARGETS osqueryd
       DESTINATION "bin"
     )
