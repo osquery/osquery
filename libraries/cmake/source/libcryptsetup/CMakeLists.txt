@@ -13,7 +13,7 @@ function(libcryptsetupMain)
     "${library_root}/lib/crypto_backend/crc32.c"
     "${library_root}/lib/crypto_backend/crypto_cipher_kernel.c"
     "${library_root}/lib/crypto_backend/crypto_storage.c"
-    "${library_root}/lib/crypto_backend/crypto_gcrypt.c"
+    "${library_root}/lib/crypto_backend/crypto_openssl.c"
     "${library_root}/lib/luks1/af.c"
     "${library_root}/lib/luks1/keyencryption.c"
     "${library_root}/lib/luks1/keymanage.c"
@@ -52,7 +52,7 @@ function(libcryptsetupMain)
 
   target_link_libraries(thirdparty_libcryptsetup PUBLIC
     thirdparty_util-linux
-    thirdparty_libgcrypt
+    thirdparty_openssl
     thirdparty_libdevmapper
     thirdparty_popt
   )
