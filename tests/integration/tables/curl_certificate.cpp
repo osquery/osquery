@@ -67,7 +67,9 @@ TEST_F(curlCertificate, test_sanity) {
                            {"pem", NormalType},
                            {"tls_version", NormalType},
                            {"cipher_suite", NormalType},
-                           {"cipher_bits", IntType}};
+                           {"cipher_bits", IntType},
+                           {"key_exchange_group", NormalType},
+                           {"key_algorithm", NonEmptyString}};
   validate_rows(data, row_map);
 }
 

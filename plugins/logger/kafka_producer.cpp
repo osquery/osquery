@@ -28,8 +28,10 @@
 #include <osquery/core/system.h>
 #include <osquery/dispatcher/dispatcher.h>
 #include <osquery/registry/registry_factory.h>
+#include <osquery/utils/info/version.h>
 #include <osquery/utils/json/json.h>
 
+#include <plugins/config/parsers/decorators.h>
 #include <plugins/config/parsers/kafka_topics.h>
 #include <plugins/logger/kafka_producer.h>
 
@@ -39,6 +41,7 @@ DECLARE_string(tls_client_cert);
 DECLARE_string(tls_client_key);
 DECLARE_string(tls_server_certs);
 DECLARE_bool(verbose);
+DECLARE_bool(decorations_top_level);
 
 FLAG(string,
      logger_kafka_brokers,
@@ -47,6 +50,11 @@ FLAG(string,
      "(default port 9092)");
 
 FLAG(string, logger_kafka_topic, "", "Kafka topic to publish logs under");
+
+FLAG(string,
+     logger_kafka_status_topic,
+     "",
+     "Kafka topic to publish status logs under (disabled if empty)");
 
 FLAG(string,
      logger_kafka_acks,
@@ -136,26 +144,79 @@ inline std::string getMsgName(const std::string& payload) {
 /**
  * @brief callback for status of message delivery
  *
- * Logs an error message for failed deliveries; does nothing if successful.
- * Callback is invoked by rd_kafka_poll.
+ * Only records the outcome: the callback runs inside rd_kafka_poll (or
+ * rd_kafka_flush), which the caller invokes while holding the producer
+ * mutex, so a Glog line here could re-enter Kafka polling through the
+ * status relay and deadlock. logDeliveryIssues() reports what it records.
  */
 void onMsgDelivery(rd_kafka_t* rk,
                    const rd_kafka_message_t* rkmessage,
                    void* opaque) {
-  if (rkmessage->err != RD_KAFKA_RESP_ERR_NO_ERROR) {
+  auto* plugin = static_cast<KafkaProducerPlugin*>(opaque);
+  if (plugin == nullptr) {
+    return;
+  }
+
+  if (rkmessage->rkt == plugin->statusTopic()) {
+    plugin->noteStatusDelivery(rkmessage->err == RD_KAFKA_RESP_ERR_NO_ERROR);
+  } else if (rkmessage->err != RD_KAFKA_RESP_ERR_NO_ERROR) {
+    plugin->noteQueryDeliveryFailure(rkmessage->err);
+  }
+}
+
+void KafkaProducerPlugin::noteStatusDelivery(bool success) {
+  if (success) {
+    statusDeliveryFailing_ = false;
+    statusDeliveryOutageReported_ = false;
+  } else {
+    statusDeliveryFailing_ = true;
+  }
+}
+
+void KafkaProducerPlugin::noteQueryDeliveryFailure(rd_kafka_resp_err_t err) {
+  failedQueryDeliveries_++;
+  lastQueryDeliveryError_ = err;
+}
+
+void KafkaProducerPlugin::logDeliveryIssues() {
+  // A status delivery failure is reported once per outage, and again only
+  // after a delivery succeeds, for the same reason a publish outage is.
+  if (statusDeliveryFailing_.load() &&
+      !statusDeliveryOutageReported_.exchange(true)) {
+    LOG(ERROR) << "Kafka status message delivery failed; further failures "
+                  "are not logged until a delivery succeeds";
+  }
+
+  auto const failed = failedQueryDeliveries_.exchange(0);
+  if (failed != 0) {
     LOG(ERROR) << "Kafka message delivery failed: "
-               << rd_kafka_err2str(rkmessage->err);
+               << rd_kafka_err2str(lastQueryDeliveryError_.load()) << " ("
+               << failed << " message" << (failed == 1 ? "" : "s") << ")";
   }
 }
 
 void KafkaProducerPlugin::flushMessages() {
-  WriteLock lock(producerMutex_);
-  rd_kafka_flush(producer_.get(), 3 * 1000);
+  {
+    WriteLock lock(producerMutex_);
+    rd_kafka_flush(producer_.get(), 3 * 1000);
+  }
+
+  // rd_kafka_flush invokes the delivery callback under the mutex, the same
+  // as rd_kafka_poll. Report what it recorded after releasing it, so the
+  // final flush's failures are logged too.
+  logDeliveryIssues();
 }
 
 void KafkaProducerPlugin::pollKafka() {
-  WriteLock lock(producerMutex_);
-  rd_kafka_poll(producer_.get(), 0 /*non-blocking*/);
+  {
+    WriteLock lock(producerMutex_);
+    rd_kafka_poll(producer_.get(), 0 /*non-blocking*/);
+  }
+
+  // rd_kafka_poll invokes the delivery callback under the mutex. Log what it
+  // recorded only after releasing it, or a status line about a delivery
+  // failure relayed back into logStatus() would try to take the mutex again.
+  logDeliveryIssues();
 }
 
 void KafkaProducerPlugin::start() {
@@ -213,6 +274,7 @@ void KafkaProducerPlugin::init(const std::string& name,
 
   // Register send callback.
   rd_kafka_conf_set_dr_msg_cb(conf, onMsgDelivery);
+  rd_kafka_conf_set_opaque(conf, this);
 
   // Create producer handle.
   char errstr[512] = {0};
@@ -237,6 +299,12 @@ void KafkaProducerPlugin::init(const std::string& name,
   // at times were no messages are produced
   // (http://docs.confluent.io/2.0.0/clients/producer.html#asynchronous-writes)
   running_.store(true);
+
+  // Publish the status logs buffered before this logger started, as the TLS
+  // logger does; later ones arrive through logStatus.
+  if (usesLogStatus()) {
+    logStatus(log);
+  }
 
   Dispatcher::addService(std::shared_ptr<KafkaProducerPlugin>(
       this, [](KafkaProducerPlugin* k) { k->stop(); }));
@@ -274,6 +342,83 @@ Status KafkaProducerPlugin::logString(const std::string& payload) {
   pollKafka();
 
   return status;
+}
+
+bool KafkaProducerPlugin::usesLogStatus() {
+  // Only take over Glog status logging when a status topic is configured and
+  // the producer initialized successfully.
+  return running_.load() && statusTopic_ != nullptr;
+}
+
+/// Serializes a single StatusLogLine into a JSON payload string.
+static std::string serializeStatusLogLine(const StatusLogLine& item) {
+  JSON status_json;
+  status_json.addRef("hostIdentifier", item.identifier);
+  status_json.addRef("calendarTime", item.calendar_time);
+  status_json.addCopy("unixTime", item.time);
+  status_json.addCopy("severity", static_cast<int>(item.severity));
+  status_json.addRef("filename", item.filename);
+  status_json.addCopy("line", item.line);
+  status_json.addRef("message", item.message);
+  status_json.addRef("version", kVersion);
+
+  std::map<std::string, std::string> decorations;
+  getDecorations(decorations);
+  if (!decorations.empty()) {
+    if (!FLAGS_decorations_top_level) {
+      JSON decorations_json;
+      for (const auto& decoration : decorations) {
+        decorations_json.addCopy(decoration.first, decoration.second);
+      }
+      status_json.addCopy("decorations", decorations_json.doc());
+    } else {
+      for (const auto& decoration : decorations) {
+        status_json.addCopy(decoration.first, decoration.second);
+      }
+    }
+  }
+
+  std::string json;
+  status_json.toString(json);
+  return json;
+}
+
+Status KafkaProducerPlugin::logStatus(const std::vector<StatusLogLine>& log) {
+  if (!running_.load()) {
+    return Status(
+        1, "Cannot log because Kafka producer did not initiate properly.");
+  }
+
+  if (statusTopic_ == nullptr) {
+    return Status(1, "No Kafka status topic configured");
+  }
+
+  Status result;
+  std::size_t failed = 0;
+  for (const auto& item : log) {
+    Status status = publishMsg(statusTopic_, serializeStatusLogLine(item));
+    if (!status.ok()) {
+      ++failed;
+      result = status;
+    }
+  }
+
+  // Poll after producing the batch of status messages.
+  pollKafka();
+
+  // Anything logged here becomes another status line for this logger, so a
+  // message per failure would feed itself while Kafka is unreachable. Log
+  // once when publishing starts to fail, and again only after a success.
+  if (failed == 0) {
+    statusPublishFailing_ = false;
+  } else if (!statusPublishFailing_.exchange(true)) {
+    LOG(ERROR) << "Could not publish " << failed << " of " << log.size()
+               << " status messages to Kafka: " << result.getMessage()
+               << " (further failures are not logged until a publish "
+                  "succeeds)";
+  }
+
+  return result;
 }
 
 Status KafkaProducerPlugin::publishMsg(rd_kafka_topic_t* topic,
@@ -342,6 +487,21 @@ bool KafkaProducerPlugin::configureTopics() {
           queryToTopics_[name] = topic;
         }
       }
+    }
+  }
+
+  // Initiate the Kafka status topic, if configured.
+  if (!FLAGS_logger_kafka_status_topic.empty()) {
+    auto topic = initTopic(FLAGS_logger_kafka_status_topic);
+    if (topic == nullptr) {
+      LOG(ERROR) << "Could not initiate Kafka status topic '"
+                 << FLAGS_logger_kafka_status_topic
+                 << "'; status logs will not be published to Kafka";
+    } else {
+      topics_.push_back(std::unique_ptr<rd_kafka_topic_t,
+                                        std::function<void(rd_kafka_topic_t*)>>(
+          topic, delKafkaTopic));
+      statusTopic_ = topic;
     }
   }
 
