@@ -16,6 +16,7 @@
 #include <osquery/core/tables.h>
 #include <osquery/filesystem/filesystem.h>
 #include <osquery/logger/logger.h>
+#include <osquery/utils/conversions/split.h>
 #include <osquery/utils/system/system.h>
 #include <osquery/worker/ipc/platform_table_container_ipc.h>
 #include <osquery/worker/logging/glog/glog_logger.h>
@@ -49,8 +50,9 @@ static std::string joinContinuationLines(std::istream& source) {
       continue;
     }
 
-    in_option =
-        start == 0 && line[0] != '#' && line[0] != ';' && line[0] != '[';
+    // A line without "=" is an error, a URL below it must not hide that.
+    in_option = start == 0 && line[0] != '#' && line[0] != ';' &&
+                line[0] != '[' && line.find('=') != std::string::npos;
     boost::algorithm::trim_right(line);
     content += "\n" + line;
   }
@@ -64,6 +66,10 @@ void parseYumConf(const std::string& source_filename,
                   std::string& repos_dir) {
   boost::property_tree::ptree tree;
   std::istringstream joined(joinContinuationLines(source));
+  if (source.bad()) {
+    throw boost::property_tree::ini_parser::ini_parser_error(
+        "read error", source_filename, 0);
+  }
   boost::property_tree::ini_parser::read_ini(joined, tree);
   repos_dir = tree.get("main.reposdir", kYumReposDir);
 
@@ -110,22 +116,31 @@ void parseYumConf(const std::string& source,
   }
 }
 
+// The reposdir option is a list, separated by spaces, commas or newlines.
+std::vector<std::string> findRepoFiles(const std::string& repos_dirs,
+                                       Logger& logger) {
+  std::vector<std::string> files;
+  for (const auto& dir : osquery::split(repos_dirs, " ,")) {
+    std::vector<std::string> found;
+    if (!resolveFilePattern(
+            dir + "/%" + kYumConfigFileExtension, found, GLOB_FILES)) {
+      logger.vlog(1,
+                  "Cannot resolve yum conf files under " + dir + "/*" +
+                      kYumConfigFileExtension);
+      continue;
+    }
+    files.insert(files.end(), found.begin(), found.end());
+  }
+  return files;
+}
+
 QueryData genYumSrcsImpl(QueryContext& context, Logger& logger) {
   QueryData results;
   // Expect the YUM home to be /etc/yum.conf
   std::string repos_dir;
   parseYumConf(kYumConf, results, repos_dir, logger);
 
-  std::vector<std::string> sources;
-  if (!resolveFilePattern(
-          repos_dir + "/%" + kYumConfigFileExtension, sources, GLOB_FILES)) {
-    logger.vlog(1,
-                "Cannot resolve yum conf files under " + repos_dir + "/*" +
-                    kYumConfigFileExtension);
-    return results;
-  }
-
-  for (const auto& source : sources) {
+  for (const auto& source : findRepoFiles(repos_dir, logger)) {
     parseYumConf(source, results, repos_dir, logger);
   }
 

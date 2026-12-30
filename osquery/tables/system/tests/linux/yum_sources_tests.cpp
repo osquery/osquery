@@ -7,11 +7,18 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <fstream>
 #include <sstream>
+#include <stdexcept>
+#include <streambuf>
+
+#include <boost/filesystem.hpp>
+#include <boost/property_tree/ini_parser.hpp>
 
 #include <gtest/gtest.h>
 
 #include <osquery/sql/sql.h>
+#include <osquery/worker/logging/glog/glog_logger.h>
 
 namespace osquery {
 namespace tables {
@@ -20,6 +27,9 @@ void parseYumConf(const std::string&,
                   std::istream&,
                   QueryData& ults,
                   std::string& repos_dir);
+
+std::vector<std::string> findRepoFiles(const std::string& repos_dirs,
+                                       Logger& logger);
 
 class YumSourcesTests : public testing::Test {};
 
@@ -115,6 +125,72 @@ TEST_F(YumSourcesTests, parse_continuation_lines) {
 
   EXPECT_EQ(results.at(1).at("name"), "Next");
   EXPECT_EQ(results.at(1).at("baseurl"), "http://three.example.com/");
+}
+
+TEST_F(YumSourcesTests, continuation_after_line_without_equals) {
+  QueryData results;
+  std::string repos_dir;
+  std::istringstream stream(
+      "[broken]\n"
+      "baseurl\n"
+      "  http://one.example.com/?a=b\n");
+
+  EXPECT_THROW(
+      parseYumConf("/etc/yum.repos.d/a.repo", stream, results, repos_dir),
+      boost::property_tree::ini_parser::ini_parser_error);
+}
+
+TEST_F(YumSourcesTests, read_error) {
+  // Returns a complete section, then fails.
+  class FailingBuffer : public std::streambuf {
+   public:
+    FailingBuffer() {
+      setg(&data_[0], &data_[0], &data_[0] + data_.size());
+    }
+
+   protected:
+    int_type underflow() override {
+      throw std::runtime_error("read failed");
+    }
+
+   private:
+    std::string data_{"[one]\nname=One\n"};
+  };
+
+  QueryData results;
+  std::string repos_dir;
+  FailingBuffer buffer;
+  std::istream stream(&buffer);
+
+  EXPECT_THROW(
+      parseYumConf("/etc/yum.repos.d/a.repo", stream, results, repos_dir),
+      boost::property_tree::ini_parser::ini_parser_error);
+  EXPECT_TRUE(results.empty());
+}
+
+TEST_F(YumSourcesTests, several_repos_dirs) {
+  namespace fs = boost::filesystem;
+  auto root = fs::canonical(fs::temp_directory_path()) /
+              fs::unique_path("osquery.yum_sources.%%%%-%%%%");
+  std::vector<std::string> expected;
+  for (const auto* name : {"a", "b", "c"}) {
+    fs::create_directories(root / name);
+    auto file = root / name / "test.repo";
+    std::ofstream(file.string()) << "[test]\n";
+    expected.push_back(file.string());
+  }
+
+  QueryData results;
+  std::string repos_dirs;
+  std::istringstream stream("[main]\nreposdir=" + (root / "a").string() + "," +
+                            (root / "b").string() + "\n  " +
+                            (root / "c").string() + "\n");
+  parseYumConf("/etc/yum.conf", stream, results, repos_dirs);
+
+  GLOGLogger logger;
+  EXPECT_EQ(findRepoFiles(repos_dirs, logger), expected);
+
+  fs::remove_all(root);
 }
 
 } // namespace tables
