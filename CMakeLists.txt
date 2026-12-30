@@ -109,8 +109,6 @@ function(importLibraries)
     "Linux:libaudit"
     "Linux:libcryptsetup"
     "Linux:libdevmapper"
-    "Linux:libgcrypt"
-    "Linux:libgpg-error"
     "Linux:libiptables"
     "Linux,Darwin:libmagic"
     "Linux,Darwin,Windows:librdkafka"
