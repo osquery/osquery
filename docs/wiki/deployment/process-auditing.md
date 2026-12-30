@@ -9,10 +9,9 @@ Because different platforms have different choices for collecting real-time even
 | Event type | osquery Table | Source | Supported Platform |
 | -------------- | -------- | -------- | -------- |
 | Process events | [`process_events`](https://osquery.io/schema/current#process_events)    | Audit (Linux), OpenBSM (macOS)  | Linux, macOS (10.15 and older) |
-| Process events | [`bpf_process_events`](https://osquery.io/schema/current#bpf_process_events) | BPF | Linux (kernel 4.18 and newer) |
+| Process events | [`bpf_process_events`](https://osquery.io/schema/current#bpf_process_events) | BPF | Linux (kernel with BPF ring buffer support) |
 | Process events | [`es_process_events`](https://osquery.io/schema/current#es_process_events) | EndpointSecurity | macOS (10.15 and newer) |
 | Socket events  | [`socket_events`](https://osquery.io/schema/current#process_events)      | Audit (Linux), OpenBSM (macOS) | Linux, macOS (10.15 and older) |
-| Socket events  | [`bpf_socket_events`](https://osquery.io/schema/current#bpf_socket_events) | BPF | Linux (kernel 4.18 and newer) |
 
 To collect process events, you would add a query like the following to your query schedule, or to a query pack:
 
@@ -219,44 +218,13 @@ Keep in mind that increasing this will increase the amount of memory used by the
 
 On Linux, a companion table called `user_events` is included that provides several authentication-based events. If you are enabling process auditing it should be trivial to also include this table.
 
-## Linux process and socket auditing using BPF
+## Linux process auditing using BPF
 
-> **Deprecated:** the BPF-based tables (`bpf_process_events`, `bpf_socket_events`) are deprecated and will be removed in osquery 6.0.0. See [#8691](https://github.com/osquery/osquery/issues/8691).
-
-When osquery is running on a recent kernel (>= 4.18), the BPF eventing framework can be used. This event publisher needs to monitor for more system calls to reach feature parity with the Audit-based tables. For this reason, enabling BPF will also enable both the `bpf_process_events` and `bpf_socket_events` tables.
-
-In order to start the publisher and enable the subscribers, the following flags must be passed: `--disable_events=false --enable_bpf_events=true`. The `--verbose` flag can also be extremely useful when setting up the configuration for the first time, since it emit more debug information when something fails.
-
-The BPF framework will make use of a perf event array and several per-cpu maps in order to receive events and correctly capture strings and buffers. These structures can be configured using the following command line flags:
-
-- **bpf_perf_event_array_exp**: size of the perf event array, as a power of two
-- **bpf_buffer_storage_size**: how many slots of 4096 bytes should be available in each memory pool
-
-Memory usage depends on both:
-
- 1. How many processors are currently online
- 2. How many processors can be added by hotswapping
-
-The BPF event publisher uses 6 memory pools, grouping system calls in order to evenly distribute memory usage. Not counting the internal maps used to merge sys_enter/sys_exit events (the size for these maps is rather small), memory usage can be easily estimated with the following formula:
-
-```cpp
-buffer_storage_bytes = memory_pool_count * (bpf_buffer_storage_size * 4096) * possible_cpu_count
-```
-
-```cpp
-perf_bytes = (2 ^ bpf_perf_event_array_exp) * online_cpu_count
-```
-
-The cpu count numbers can be read from the `/sys` folder:
-
-```text
-possible_cpu_count: /sys/devices/system/cpu/possible
-online_cpu_count: /sys/devices/system/cpu/online
-```
-
-VMware Fusion (and possibly other systems as well) supports CPU hotswapping, raising the `possible_cpu_count` to 128. This causes a huge increase in memory usage, and it is for this reason that the default settings are rather low.
-
-This problem can be easily fixed by disabling hotswapping. This setting is unfortunately not available through the user interface, so it needs to be changed directly in the .vmx file (`vcpu.hotadd=FALSE`).
+The `bpf_process_events` table uses a libbpf-based publisher and requires a
+kernel with BPF ring buffer support and sufficient privileges to load and
+attach BPF programs. Enable the event framework with `--disable_events=false`.
+The `--verbose` flag can help diagnose initialization failures. For socket
+events, use the Audit-based `socket_events` table.
 
 ## macOS process & socket auditing
 
