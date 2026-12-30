@@ -499,9 +499,8 @@ void parseSeccompEvent(const AuditEventRecord& record,
         base = 16;
       }
       const std::uint64_t fallback =
-          (field.first == "code")
-              ? std::numeric_limits<std::uint64_t>::max()
-              : 0;
+          (field.first == "code") ? std::numeric_limits<std::uint64_t>::max()
+                                  : 0;
       field.second =
           GetIntegerFieldFromMap(value, record.fields, field.first, base)
               ? value
