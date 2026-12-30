@@ -169,7 +169,8 @@ TEST_F(ShellHistoryTests, bash_sessions_no_exist) {
   auto const uid = std::to_string(geteuid());
 
   // test non-existent .bash_sessions directory
-  genShellHistoryFromBashSessions(uid, directory.native(), predicate);
+  genShellHistoryFromBashSessions(
+      uid, std::to_string(getegid()), directory.native(), predicate);
   ASSERT_EQ(results.size(), 0u);
   fs::remove_all(directory);
 }
@@ -199,7 +200,8 @@ TEST_F(ShellHistoryTests, bash_sessions_no_history) {
   }
   auto const uid = std::to_string(geteuid());
   // test non-existent some_guid_here.history file
-  genShellHistoryFromBashSessions(uid, directory.native(), predicate);
+  genShellHistoryFromBashSessions(
+      uid, std::to_string(getegid()), directory.native(), predicate);
   ASSERT_EQ(results.size(), 0u);
   fs::remove_all(directory);
 }
@@ -229,7 +231,8 @@ TEST_F(ShellHistoryTests, bash_sessions_empty_ts) {
     fout << second_line << '\n';
   }
   auto const uid = std::to_string(geteuid());
-  genShellHistoryFromBashSessions(uid, directory.native(), predicate);
+  genShellHistoryFromBashSessions(
+      uid, std::to_string(getegid()), directory.native(), predicate);
   ASSERT_EQ(results.size(), 2u);
 
   const auto& first_row = results[0];

@@ -18,6 +18,7 @@ namespace tables {
 /// This takes a predicate function to aide testing.
 void genShellHistoryFromBashSessions(
     const std::string& uid,
+    const std::string& gid,
     const std::string& directory,
     std::function<void(DynamicTableRowHolder& row)> predicate);
 

@@ -90,6 +90,20 @@ Status readFile(const boost::filesystem::path& path,
                 bool shouldLog = true);
 
 /**
+ * @brief Read a file that is already open, from its start.
+ *
+ * @param file a file opened with PF_READ | PF_NONBLOCK | PF_REGULAR_ONLY.
+ *
+ * Behaves as the functions above, which open the file themselves.
+ */
+Status readFile(PlatformFile& file,
+                std::string& content,
+                bool shouldLog = true);
+Status readFile(PlatformFile& file,
+                std::function<void(std::string_view)> predicate,
+                bool shouldLog = true);
+
+/**
  * @brief Write text to disk.
  *
  * @param path the path of the file that you would like to write.

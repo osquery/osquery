@@ -142,11 +142,15 @@ void genSSHkeysForUser(const std::string& uid,
       continue;
     }
 
-    auto s = readFile(keys_file, keys_content);
+    auto file = openUserFile(uid, gid, directory, keys_file);
+    auto s = file == nullptr
+                 ? Status::failure("Cannot open file for reading: " +
+                                   keys_file.string())
+                 : readFile(*file, keys_content);
     if (!s.ok()) {
-      // Cannot read a specific keys file.
+      // Cannot read a specific keys file, sshd goes on with the next one too.
       logger.log(google::GLOG_ERROR, s.getMessage());
-      return;
+      continue;
     }
 
     // Protocol 1 public key consist of: options, bits, exponent, modulus,

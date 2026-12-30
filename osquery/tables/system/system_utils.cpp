@@ -7,9 +7,19 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#ifndef WIN32
+#include <unistd.h>
+#endif
+
+#include <boost/filesystem.hpp>
+
 #include <osquery/logger/logger.h>
 #include <osquery/process/process.h>
 #include <osquery/sql/sql.h>
+#include <osquery/tables/system/system_utils.h>
+#include <osquery/utils/system/system.h>
+
+namespace fs = boost::filesystem;
 
 namespace osquery {
 namespace tables {
@@ -65,6 +75,57 @@ QueryData pidsFromContext(const QueryContext& context, bool all) {
     procs = SQL::selectAllFrom("processes");
   }
   return procs;
+}
+
+namespace {
+
+std::unique_ptr<PlatformFile> openToRead(const fs::path& path, int mode = 0) {
+  auto file = std::make_unique<PlatformFile>(
+      path, PF_OPEN_EXISTING | PF_READ | PF_NONBLOCK | PF_REGULAR_ONLY | mode);
+  return file->isValid() ? std::move(file) : nullptr;
+}
+
+} // namespace
+
+std::unique_ptr<PlatformFile> openUserFile(const std::string& uid,
+                                           const std::string& gid,
+                                           const fs::path& directory,
+                                           const fs::path& path) {
+#ifndef WIN32
+  if (geteuid() == 0) {
+    {
+      // Only while opening the file: a table can yield rows, and with them
+      // the thread, before it has read the whole file.
+      auto dropper = DropPrivileges::get();
+      if (dropper->dropTo(uid, gid)) {
+        if (auto file = openToRead(path)) {
+          return file;
+        }
+      }
+    }
+
+    // The home directory itself may be behind a symlink. The user does not
+    // control that one.
+    boost::system::error_code ec;
+    auto home = fs::canonical(directory, ec);
+    if (ec) {
+      return nullptr;
+    }
+
+    // Globbing returns paths in the canonical directory.
+    auto relative = path.lexically_relative(directory);
+    if (relative.empty() || *relative.begin() == "..") {
+      relative = path.lexically_relative(home);
+    }
+    if (relative.empty() || *relative.begin() == "..") {
+      return nullptr;
+    }
+
+    return openToRead(home / relative, PF_NO_SYMLINKS);
+  }
+#endif
+
+  return openToRead(path);
 }
 }
 }

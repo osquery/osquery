@@ -34,8 +34,9 @@ void genSSHkeysForHosts(const std::string& uid,
     boost::filesystem::path keys_file = directory;
     keys_file /= kfile;
 
+    auto file = openUserFile(uid, gid, directory, keys_file);
     std::string keys_content;
-    if (!readFile(keys_file, keys_content).ok()) {
+    if (file == nullptr || !readFile(*file, keys_content).ok()) {
       // Cannot read a specific keys file.
       continue;
     }

@@ -29,6 +29,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       posix/magic_tests.cpp
       posix/crontab_tests.cpp
       posix/openssl_utils_tests.cpp
+      posix/user_files_tests.cpp
     )
   endif()
 

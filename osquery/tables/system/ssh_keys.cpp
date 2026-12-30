@@ -465,17 +465,10 @@ std::string keyTypeAsString(int key_type) {
   }
 }
 
-void genSSHkeyForFile(const std::string& uid,
-                      const std::string& path,
-                      QueryData& results,
-                      Logger& logger) {
-  std::string keys_content;
-  auto s = readFile(path, keys_content);
-  if (!s.ok()) {
-    // Cannot read a specific keys file.
-    logger.log(google::GLOG_WARNING, s.getMessage());
-    return;
-  }
+void genSSHkeyForContent(const std::string& uid,
+                         const std::string& path,
+                         const std::string& keys_content,
+                         QueryData& results) {
   int key_type;
   std::string key_group_name;
   int key_length = -1;
@@ -517,7 +510,17 @@ void genSSHkeyForHosts(const std::string& uid,
 
   // Go through each file
   for (const auto& kfile : files_list) {
-    genSSHkeyForFile(uid, kfile, results, logger);
+    auto file = openUserFile(uid, gid, directory, kfile);
+    std::string keys_content;
+    auto s = file == nullptr
+                 ? Status::failure("Cannot open file for reading: " + kfile)
+                 : readFile(*file, keys_content);
+    if (!s.ok()) {
+      // Cannot read a specific keys file.
+      logger.log(google::GLOG_WARNING, s.getMessage());
+      continue;
+    }
+    genSSHkeyForContent(uid, kfile, keys_content, results);
   }
 }
 
@@ -571,7 +574,14 @@ void genSSHkeysForPaths(const std::set<std::string>& paths,
     }
     // The path is reported as requested, so that SQLite's re-check of the
     // path constraint matches, and uid is the owner of the key file.
-    genSSHkeyForFile(fileOwnerUid(path), path, results, logger);
+    std::string keys_content;
+    auto s = readFile(path, keys_content);
+    if (!s.ok()) {
+      // Cannot read a specific keys file.
+      logger.log(google::GLOG_WARNING, s.getMessage());
+      continue;
+    }
+    genSSHkeyForContent(fileOwnerUid(path), path, keys_content, results);
   }
 }
 

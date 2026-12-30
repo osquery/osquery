@@ -399,12 +399,12 @@ function(generateOsqueryTablesSystemSystemtable)
 
   generateIncludeNamespace(osquery_tables_system_systemtable "osquery/tables/system" "FULL_PATH" ${platform_public_header_files})
 
-  # Tests that need root, because they create a database only root can open.
-  # They run in a separate root-required test so that CI runs them as root;
-  # the regular test excludes them.
-  set(root_only_tests "RpmTests.*_reads_root_only_database")
+  # Tests that need root, because they create files only root can open or give
+  # files to other users. They run in a separate root-required test so that CI
+  # runs them as root; the regular test excludes them.
+  set(root_only_tests "RpmTests.*_reads_root_only_database:UserFilesTests.*")
 
-  if(DEFINED PLATFORM_LINUX)
+  if(DEFINED PLATFORM_POSIX)
     add_test(NAME osquery_tables_system_tests_mergedtests-test COMMAND osquery_tables_system_tests_mergedtests-test --gtest_filter=-${root_only_tests})
   else()
     add_test(NAME osquery_tables_system_tests_mergedtests-test COMMAND osquery_tables_system_tests_mergedtests-test)
@@ -420,7 +420,8 @@ function(generateOsqueryTablesSystemSystemtable)
     )
   endif()
 
-  if(DEFINED PLATFORM_LINUX AND OSQUERY_BUILD_ROOT_TESTS)
+  # The macOS CI root pass does not enable OSQUERY_BUILD_ROOT_TESTS.
+  if(DEFINED PLATFORM_MACOS OR (DEFINED PLATFORM_LINUX AND OSQUERY_BUILD_ROOT_TESTS))
     add_test(NAME osquery_tables_system_tests_mergedtests_root-test COMMAND osquery_tables_system_tests_mergedtests-test --gtest_filter=${root_only_tests})
     set_tests_properties(
       osquery_tables_system_tests_mergedtests_root-test
