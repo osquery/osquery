@@ -103,28 +103,16 @@ def hardening_properties(output):
     }
 
 
-# Representative fortified libc functions. These symbols provide
-# evidence of emitted checked calls, not the effective fortification
-# level or coverage of every eligible call.
-FORTIFIED_FUNCTIONS = {
-    "__asprintf_chk",
-    "__fprintf_chk",
-    "__memcpy_chk",
-    "__memmove_chk",
-    "__mempcpy_chk",
-    "__memset_chk",
-    "__printf_chk",
-    "__snprintf_chk",
-    "__sprintf_chk",
-    "__strcpy_chk",
-    "__strncat_chk",
-    "__strncpy_chk",
+# Generic fortified libc imports can originate from dependencies that
+# enable _FORTIFY_SOURCE themselves. The syslog-family markers below
+# are absent from the 5.24.0 Linux x86-64 artifact and present in the
+# fortified 5.25.0 Linux artifacts for x86-64 and AArch64.
+# In the inspected local build, C dependencies compiled with osquery's
+# shared compiler flags supply these markers. They are a regression
+# signal for the shared hardening configuration, not proof of first-party
+# instrumentation, per-language coverage, or the effective FORTIFY level.
+FORTIFY_REGRESSION_MARKERS = {
     "__syslog_chk",
-    "__vasprintf_chk",
-    "__vfprintf_chk",
-    "__vprintf_chk",
-    "__vsnprintf_chk",
-    "__vsprintf_chk",
     "__vsyslog_chk",
 }
 
@@ -363,8 +351,15 @@ class HardeningMetadataTests(unittest.TestCase):
     def test_stack_and_fortify_evidence_are_independent(self):
         cases = (
             ("__stack_chk_fail", True, False),
-            ("__memcpy_chk", False, True),
-            ("__printf_chk", False, True),
+            ("__memcpy_chk", False, False),
+            ("__printf_chk", False, False),
+            ("__syslog_chk", False, True),
+            ("__vsyslog_chk", False, True),
+            ("__syslog_chk@GLIBC_2.4", False, True),
+            ("__vsyslog_chk@GLIBC_2.4", False, True),
+            ("__syslog_chk_extra", False, False),
+            ("syslog", False, False),
+            ("vsyslog", False, False),
             ("unrelated_function", False, False),
         )
 
@@ -378,8 +373,49 @@ class HardeningMetadataTests(unittest.TestCase):
 
                 self.assertEqual("__stack_chk_fail" in imports, stack)
                 self.assertEqual(
-                    bool(imports & FORTIFIED_FUNCTIONS), fortify
+                    bool(imports & FORTIFY_REGRESSION_MARKERS), fortify
                 )
+
+    def test_generic_fortify_imports_are_insufficient(self):
+        # Selected imports observed in the 5.24.0 Linux x86-64
+        # artifact, before osquery enabled its shared FORTIFY flag.
+        # Neither generic fortified libc calls nor plain syslog calls
+        # constitute the required FORTIFY regression evidence.
+        symbols = (
+            "__asprintf_chk",
+            "__fprintf_chk",
+            "__memcpy_chk",
+            "__mempcpy_chk",
+            "__printf_chk",
+            "__snprintf_chk",
+            "__sprintf_chk",
+            "__vasprintf_chk",
+            "syslog",
+            "vsyslog",
+            "__stack_chk_fail",
+        )
+
+        metadata = "\n".join(
+            f"  {index}: 00000000 0 FUNC GLOBAL DEFAULT UND {symbol}"
+            for index, symbol in enumerate(symbols, 1)
+        )
+
+        imports = dynamic_function_imports(metadata)
+
+        self.assertIn("__stack_chk_fail", imports)
+        self.assertFalse(imports & FORTIFY_REGRESSION_MARKERS)
+
+    def test_fortify_markers_must_be_function_imports(self):
+        metadata = (
+            "  11: 00000000 0 OBJECT GLOBAL DEFAULT UND "
+            "__syslog_chk\n"
+            "  12: 00000001 8 FUNC GLOBAL DEFAULT 15 "
+            "__vsyslog_chk\n"
+        )
+
+        imports = dynamic_function_imports(metadata)
+
+        self.assertFalse(imports & FORTIFY_REGRESSION_MARKERS)
 
     def test_fortify_configuration_policy(self):
         for build_type in ("Release", "RelWithDebInfo", "MinSizeRel"):
@@ -433,8 +469,9 @@ class LinuxReleaseHardeningTests(unittest.TestCase):
         imports = dynamic_function_imports(inspect_elf(binary))
 
         self.assertTrue(
-            imports & FORTIFIED_FUNCTIONS,
-            msg="Missing fortified libc function evidence",
+            imports & FORTIFY_REGRESSION_MARKERS,
+            msg="Missing FORTIFY regression marker evidence "
+            "(__syslog_chk or __vsyslog_chk)",
         )
 
     def test_inspection_failure(self):
