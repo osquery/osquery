@@ -121,10 +121,10 @@ function(patchSubmoduleSourceCode library_name patches_dir source_dir apply_to_d
   foreach(patch ${submodule_patches})
     # Submodule checkouts and patch files can use different line endings.
     execute_process(
-      COMMAND "${GIT_EXECUTABLE}" apply --no-index --ignore-space-change --whitespace=nowarn "${patch}"
+      COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${patched_dir_parent}"
+              "${GIT_EXECUTABLE}" apply --no-index --ignore-space-change --whitespace=nowarn "${patch}"
       RESULT_VARIABLE process_exit_code
       WORKING_DIRECTORY "${patched_dir}"
-      ENVIRONMENT "GIT_CEILING_DIRECTORIES=${patched_dir_parent}"
     )
 
     if(NOT ${process_exit_code} EQUAL 0)

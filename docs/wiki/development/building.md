@@ -8,7 +8,7 @@ The supported compilers are: the osquery toolchain (LLVM/Clang 18.1.8) on Linux,
 
 ## Prerequisites
 
-Git (>= 2.14.0), CMake (>= 4.2), Python 3 are required to build. Additional dependencies are required on each platform, as documented below.
+Git (>= 2.14.0), CMake (>= 3.25), and Python 3 are required to build. The Windows instructions below use the Visual Studio 2026 generator, which requires CMake >= 4.2. Additional dependencies are required on each platform, as documented below.
 
 The default build type is `RelWithDebInfo` (optimizations active + debug symbols) and can be changed in the CMake configure phase by setting the `CMAKE_BUILD_TYPE` flag to `Release` or `Debug`.
 
@@ -18,7 +18,7 @@ Note: the recommended system memory for building osquery is at least 8GB, or Cla
 
 ## Linux
 
-These steps support Ubuntu, Debian, Fedora, RHEL, and RHEL-compatible distributions such as AlmaLinux, Rocky Linux, and CentOS Stream. Only the distribution's default repositories are needed; EPEL is not required.
+These steps support Ubuntu, Debian, Fedora, RHEL, and RHEL-compatible distributions such as AlmaLinux, Rocky Linux, and CentOS Stream. EPEL is not required. Some distributions, including Ubuntu 22.04, provide a CMake version older than 3.25; install a newer version from [cmake.org](https://cmake.org/download/) and put it first on your `PATH`.
 
 ```bash
 # Download source (install git first if needed, with apt or dnf)
@@ -158,7 +158,7 @@ After changing that key, reboot your build machine and re-attempt the build.
 
 Note: It may be easier to install these prerequisites using [Chocolatey](https://chocolatey.org/).
 
-- [CMake](https://cmake.org/download/) (>= 4.2): The MSI installer is recommended. During installation, select the option to add it to the system `PATH` for all users. If there is any older version of CMake installed (eg. using Chocolatey), uninstall that version first! Do not install CMake using the Visual Studio Installer.
+- [CMake](https://cmake.org/download/) (>= 4.2 for the Visual Studio 2026 generator): The MSI installer is recommended. During installation, select the option to add it to the system `PATH` for all users. If there is any older version of CMake installed (eg. using Chocolatey), uninstall that version first! Do not install CMake using the Visual Studio Installer.
 - [Visual Studio 2026 Community](https://visualstudio.microsoft.com/thank-you-downloading-visual-studio/?sku=Community&rel=26): In the installer choose the "Desktop development with C++" workload, then install the MSVC v145 C++ build tools for both x64 and ARM64, the "Windows 11 SDK", "C++ ATL" for both x64 and ARM64, and "C++ Clang tools for Windows".
 - [Git for Windows](https://github.com/git-for-windows/git/releases/latest): Select "checkout as-is, commit as-is". Later check "Enable symbolic links" support.
 - [Python 3](https://www.python.org/downloads/windows/), specifically the 64-bit version.
