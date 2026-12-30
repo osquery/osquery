@@ -225,10 +225,7 @@ std::shared_ptr<PlatformProcess> PlatformProcess::launchWorker(
 
   FreeEnvironmentStrings(retrievedEnvironment);
 
-  // In the POSIX version, the environment variable OSQUERY_WORKER is set to the
-  // string form of the child process' process ID. However, this is not easily
-  // doable on Windows. Since the value does not appear to be used by the rest
-  // of osquery, we currently just set it to '1'.
+  // OSQUERY_WORKER marks the process as a worker.
   //
   // For the worker case, we also set another environment variable,
   // OSQUERY_LAUNCHER. OSQUERY_LAUNCHER stores the string form of a HANDLE to

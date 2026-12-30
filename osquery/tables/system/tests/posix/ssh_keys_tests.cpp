@@ -10,6 +10,8 @@
 #include <fstream>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <boost/filesystem.hpp>
 
@@ -124,6 +126,173 @@ sOPSbcdl7/4UF3erCwfqDVTc60wTZwNyQ0hMWNcIHwFTdP8dTBtJhuTpJxoCldNa
 jN1jCIAhAAttxOoNVSNEzqko7KrdIte+lSwhPb4nnsRCt3GVx8NNFHEKJjM17xx6
 BIQxZ7GBy1EHTqNWP7UhZg==
 -----END DSA PRIVATE KEY-----
+)";
+
+// ssh-keygen -t rsa -b 1024 -N '' -C ''
+const std::string kOpenSshRsaUnencrypted =
+    R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAlwAAAAdzc2gtcn
+NhAAAAAwEAAQAAAIEAzz1G3GMm6++69TPOrCrTA4Xva27ZhxFqzXz9Ki+ek+uTynZ883dD
+mXaTqQBx/o2ZtT/rLSRhI/tO5peIdlpJuWpXRsM9GZ73Hp6cdFoetau6zszAArhODUh76r
+a+u6DsWOJ5C44Yte5sNL9A0L0o4f8FuXekJrNX2O5ttwJqRsEAAAH42BJ8XNgSfFwAAAAH
+c3NoLXJzYQAAAIEAzz1G3GMm6++69TPOrCrTA4Xva27ZhxFqzXz9Ki+ek+uTynZ883dDmX
+aTqQBx/o2ZtT/rLSRhI/tO5peIdlpJuWpXRsM9GZ73Hp6cdFoetau6zszAArhODUh76ra+
+u6DsWOJ5C44Yte5sNL9A0L0o4f8FuXekJrNX2O5ttwJqRsEAAAADAQABAAAAgBAqP3TBZy
+/QK00lFWHolT0ZHWvL4bvfZ+1Pao/31u7C2WxZgbWb//HghfQQzNOGSA8TRUzoIYuk9qqV
+91cEA+wGikw8ld0mi+ELyIZ9IuQtWqJ+IldRJ1RAn8uWjE23zEGsjoj1xOYB3mzm+fjSDx
+fNrhf57DlXdWIguCINvuPhAAAAQFYy6zSF0RqX8WSFK1BP3ldRjnmGVFgScRV13eWZ9I29
+f/houb/3EyV2P0ejFQy/meO93cRO85nkKpJD3TMwhW8AAABBAPnI8KU4JPx+9k2L9OTelx
+l/IuXb1gfZ/iFgPRtDZXV0TwuKD0F+2z4dZrOZPPUiD2VDCV4u+xekEVtnm7tZpj8AAABB
+ANRlVV83WPiNaTwnOEOA9H5C4/N4IhkVpDAerBZ6uOtFFdFQdkZMWCV4IYF+uT0Dhj4fWZ
+A7t6SUc4myPKLC0v8AAAAAAQID
+-----END OPENSSH PRIVATE KEY-----
+)";
+
+// ssh-keygen -t rsa -b 1024 -N 'osquery' -C ''
+const std::string kOpenSshRsaEncrypted =
+    R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABD0uMicrK
+H92qEXjlifwauZAAAAGAAAAAEAAACXAAAAB3NzaC1yc2EAAAADAQABAAAAgQDJtioI3oaI
+r/QSPWG0MYnPQX3cCqkk7YaTzWRnBPGMddr7tPKl5VS5Vb93ucm5sQAeYF9e2yKEPk3kBU
+XlGeZ2Fyu6Kc7BFNT6yf92hx02wsqI4q8juet4Wf/2uDFpIM4qhGx8ysEO46PNXIjL85vD
+zwFNNaaz+dvCw9MvNrZvJQAAAgDmsGC3hCZQLNdxKiAIdOlfOrcPvX7SCwLodv7pEP1h/A
+1hOVeecdjNYFx3vwWr7kwK2yWS4JyGBfe+fCdvlOyeeMordankwMKuWd2QHO3ipVL0HoSS
+E3sUBSx82I5UF2xdEL+GKpCQIeT7r2rlUqvobRla/fHtkTNSQZa5bz47v7mcsYbH6gGQwA
+ZDyNXUVIpg12WPfGU2kBrxJwD9iNnCYgfFd0mxMacgxc5NDqUpwNSJAeF3vlWAP1qXvDBO
+E5PYAn7HfddwDbGXAYek53n3FD91UoIPsuQHphmCBz7k6gVcJ23SBOGyXQvkhe5+KSRtnQ
+gBI+TK8GhaN4sc7U2E1E8sfbg9Lo2DGn09QS8G4pcNUzHXshV+uy4T1qAZx50pdMluvbuq
+mwN8ZL7/ZgtvjXE+vQZPjq53AoCb9LJMCZDxhn+AuL4nqqagzNex1VD919Dlx136Q0hRVF
+7AvpoR7Qbv7mhSqO+9F6hqgNBN46h4okwh49UGlXyxW2JgrY5hnHDIN8HOcAN/PaQVcPDc
+E8zjXFDKzTV+LWSC7cWriBcUt7LtStNZPvyjhpPquQyY1Un6NmWxUBCjiyDSS1WxRD+jqQ
+tStEH5NTDuHVzBaj94tTjLmOLGFZbQ/NJldMxIQUEf72n6P5d/pK0KijSh6lsx8frLI4WD
+0QEMGa8lfQ==
+-----END OPENSSH PRIVATE KEY-----
+)";
+
+// ssh-keygen -t ecdsa -b 256 -N '' -C ''
+const std::string kOpenSshEcdsa256Unencrypted =
+    R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAaAAAABNlY2RzYS
+1zaGEyLW5pc3RwMjU2AAAACG5pc3RwMjU2AAAAQQQiThvZfjDwIlaXzsynELUbqcBEwdXE
+eXlEzjpqZUmouTx9aJ9xtmeak1aSUlVSRsWmqbWWl4090KNmkZJ3sA9TAAAAmAX2lewF9p
+XsAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCJOG9l+MPAiVpfO
+zKcQtRupwETB1cR5eUTOOmplSai5PH1on3G2Z5qTVpJSVVJGxaaptZaXjT3Qo2aRknewD1
+MAAAAgTuRwq5pjstgLKd0hGei3dlgCFAATRifOFIpcFx3KDoMAAAAA
+-----END OPENSSH PRIVATE KEY-----
+)";
+
+// ssh-keygen -t ecdsa -b 384 -N 'osquery' -C ''
+const std::string kOpenSshEcdsa384Encrypted =
+    R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABBkz99saC
+TYkBfEHm1EaO2PAAAAGAAAAAEAAACIAAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlz
+dHAzODQAAABhBEyeYQI/T6gv5S4Wgdv9cNbUjxWNWkr7HaqsrkVD55CdGP9C3oJF5mvca1
+YT0gCIqZA9NvIMHxS9EoLMaG+d4HxOvBgpoEU8LN/DKlKJRS2K4T35C6QIld5gboa2LrS3
+TQAAANAOrhj5D/0nfg0n0d6EJQHAk1Qo3gXH4Mn4Ql9/Zl5uOLmkZ17rl0jCOOfL7SaF+x
+cQ/yC70Ki9lLtR+gUIZSxToRVOIS61np5FsAakcNf5/Y9onwkXkUg1PT3ytKjyDXc1wxiz
+gXLwhwm8W4qjwynnSUuPGidLdnDajtLddQ/piSdDBdrplOQ/Q8VEXbwnDIACz4DlMNzG1l
+tgBqPdj4olK0tBDwlYt8M892TvJzAQSOtQULXuTjVYhyHi98vNA2A6WOWqRrCB0siBhlw0
+ct2+
+-----END OPENSSH PRIVATE KEY-----
+)";
+
+// ssh-keygen -t ecdsa -b 521 -N '' -C ''
+const std::string kOpenSshEcdsa521Unencrypted =
+    R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAArAAAABNlY2RzYS
+1zaGEyLW5pc3RwNTIxAAAACG5pc3RwNTIxAAAAhQQBQrc0Q5xC0QZnT4e9gl0JKZABaneV
+TGpU8Db04MVphQItchWANF0oSHP8BaUu8T87dZlzi1x35TnTXt5u2gZTUegA1+twzVt/tL
+A+2GkI283gQ8Q2mq2rwp8USZmBXiXqlOkBzbA60llY6D8ddwvdPnA3wAdIYhPwjl3mNoRq
+qR+sbY8AAAEA02/VO9Nv1TsAAAATZWNkc2Etc2hhMi1uaXN0cDUyMQAAAAhuaXN0cDUyMQ
+AAAIUEAUK3NEOcQtEGZ0+HvYJdCSmQAWp3lUxqVPA29ODFaYUCLXIVgDRdKEhz/AWlLvE/
+O3WZc4tcd+U5017ebtoGU1HoANfrcM1bf7SwPthpCNvN4EPENpqtq8KfFEmZgV4l6pTpAc
+2wOtJZWOg/HXcL3T5wN8AHSGIT8I5d5jaEaqkfrG2PAAAAQS87h5HrNqmYsCBCkPGkAQx2
+f7wJvjUeap8Oj/PvbFUpAFCrVg0E57QHSmDuV6byJEw1S9fxxvR7xrwZbGnKhBa6AAAAAA
+ECAw==
+-----END OPENSSH PRIVATE KEY-----
+)";
+
+// ssh-keygen -t dsa -N '' -C '' (OpenSSH 9.6; DSA was removed in 10.0)
+const std::string kOpenSshDsaUnencrypted =
+    R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABsQAAAAdzc2gtZH
+NzAAAAgQCXvzn6ZKgegFIMGgvjz29FE3sizR96ClAOpjFHR19EAq3U4yfBqTBvCu/qyRXb
+EtfuWTW1dKdzOYImtG3sICCHfQEox1RcoNfJvVxLwba1OouFCWwWADaik3TuK1iT+6CNNc
+DjYTgTlFlCGMw4QfOq7hQzJ3vglQTU4dW4HT2cYQAAABUA/ZVPyR/7A5TswPgJ0A+Pgaue
+/ZEAAACAFsTBwBKy6FMt8cSIgCV0Z4ZOiDy1cto0NLelqrPA/svi9YhrwxBO+RrGXd1HW/
+cufUkZJJQR6rke3LRlQNBLr6V+VopzCSOEx4fw3CI+vWlRIgxkxliAhIbe82F3CBwH/JKR
+Jm1Dmz4JGFfIphusHz3HbEgkWVqt20f6APrvOhMAAACAO8k+l5/BqYX+3YI9u+L7nOYH8D
+xCpw6FabzDDvSx+s+RlGXdvRJFT27mFsnxlA6/2FFjOzQ92RI1N6WLKDLQeVyT9E5rbhcT
+cGLZZBCTY84vWtvJj6JPT2IKPpJyMKxJ2VmEEmhrTv1MKhT7CUxk97nODplTE7oCiXrrDU
+mNRfYAAAHYFjBPZRYwT2UAAAAHc3NoLWRzcwAAAIEAl785+mSoHoBSDBoL489vRRN7Is0f
+egpQDqYxR0dfRAKt1OMnwakwbwrv6skV2xLX7lk1tXSnczmCJrRt7CAgh30BKMdUXKDXyb
+1cS8G2tTqLhQlsFgA2opN07itYk/ugjTXA42E4E5RZQhjMOEHzqu4UMyd74JUE1OHVuB09
+nGEAAAAVAP2VT8kf+wOU7MD4CdAPj4Grnv2RAAAAgBbEwcASsuhTLfHEiIAldGeGTog8tX
+LaNDS3paqzwP7L4vWIa8MQTvkaxl3dR1v3Ln1JGSSUEeq5Hty0ZUDQS6+lflaKcwkjhMeH
+8NwiPr1pUSIMZMZYgISG3vNhdwgcB/ySkSZtQ5s+CRhXyKYbrB89x2xIJFlardtH+gD67z
+oTAAAAgDvJPpefwamF/t2CPbvi+5zmB/A8QqcOhWm8ww70sfrPkZRl3b0SRU9u5hbJ8ZQO
+v9hRYzs0PdkSNTeliygy0Hlck/ROa24XE3Bi2WQQk2POL1rbyY+iT09iCj6ScjCsSdlZhB
+Joa079TCoU+wlMZPe5zg6ZUxO6Aol66w1JjUX2AAAAFQCXHc7yw6Y+NpjIGCA1iIP6RZx+
+kQAAAAABAg==
+-----END OPENSSH PRIVATE KEY-----
+)";
+
+// An unencrypted sk-ssh-ed25519@openssh.com key (ssh-keygen -t ed25519-sk)
+// built by hand, since generating one needs a FIDO authenticator. Its public
+// key and key handle are test values.
+const std::string kOpenSshEd25519SkUnencrypted =
+    R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAASgAAABpzay1zc2
+gtZWQyNTUxOUBvcGVuc3NoLmNvbQAAACAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRob
+HB0eHwAAAARzc2g6AAAAgAECAwQBAgMEAAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY2
+9tAAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fAAAABHNzaDoBAAAAIKqq
+qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqAAAAAAAAAAAB
+-----END OPENSSH PRIVATE KEY-----
+)";
+
+// An unencrypted openssh key of a type osquery doesn't know,
+// ssh-unknown@example.com, built by hand.
+const std::string kOpenSshUnknownType =
+    R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAALwAAABdzc2gtdW
+5rbm93bkBleGFtcGxlLmNvbQAAABAAAAAAAAAAAAAAAAAAAAAAAAAAQAUGBwgFBgcIAAAA
+F3NzaC11bmtub3duQGV4YW1wbGUuY29tAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAQIDBA
+U=
+-----END OPENSSH PRIVATE KEY-----
+)";
+
+// The start of kEd25519Unencrypted followed by the footer: the container is
+// cut off inside the public key, after "ssh-".
+const std::string kOpenSshTruncatedPublicKey =
+    R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gt
+-----END OPENSSH PRIVATE KEY-----
+)";
+
+// kOpenSshEcdsa256Unencrypted with its type changed to ecdsa-sha2-nistp384
+// while the curve field still says nistp256, which OpenSSH rejects.
+const std::string kOpenSshEcdsaCurveMismatch =
+    R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAaAAAABNlY2RzYS
+1zaGEyLW5pc3RwMzg0AAAACG5pc3RwMjU2AAAAQQQiThvZfjDwIlaXzsynELUbqcBEwdXE
+eXlEzjpqZUmouTx9aJ9xtmeak1aSUlVSRsWmqbWWl4090KNmkZJ3sA9TAAAAmAoLDA0KCw
+wNAAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAyNTYAAABBBCJOG9l+MPAiVpfO
+zKcQtRupwETB1cR5eUTOOmplSai5PH1on3G2Z5qTVpJSVVJGxaaptZaXjT3Qo2aRknewD1
+MAAAAgAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAAAAA
+-----END OPENSSH PRIVATE KEY-----
+)";
+
+// The start of an unencrypted openssh key followed by characters that aren't
+// base64.
+const std::string kOpenSshNotBase64 = R"(-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmU*not-base64*
+-----END OPENSSH PRIVATE KEY-----
+)";
+
+// openssl genpkey -algorithm ed25519 (PKCS#8, read by OpenSSL)
+const std::string kPkcs8Ed25519Unencrypted = R"(-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIP7iTB/4IxTNVH9Q0hbPKGa+fGg3QDV+HiduGEMsJXP8
+-----END PRIVATE KEY-----
 )";
 
 namespace osquery {
@@ -338,10 +507,10 @@ TEST_F(SshKeysTests, ed25519_unencrypted) {
   EXPECT_EQ(row.at("uid"), uid);
   EXPECT_EQ(row.at("path"), fs::canonical(filepath).native());
   EXPECT_EQ(row.at("encrypted"), "0");
-  EXPECT_EQ(row.at("key_type"), "");
+  EXPECT_EQ(row.at("key_type"), "ed25519");
   EXPECT_EQ(row.at("key_group_name"), "");
-  EXPECT_EQ(row.at("key_length"), "-1");
-  EXPECT_EQ(row.at("key_security_bits"), "-1");
+  EXPECT_EQ(row.at("key_length"), "256");
+  EXPECT_EQ(row.at("key_security_bits"), "128");
 }
 
 TEST_F(SshKeysTests, ed25519_encrypted) {
@@ -362,11 +531,13 @@ TEST_F(SshKeysTests, ed25519_encrypted) {
   const auto& row = results[0];
   EXPECT_EQ(row.at("uid"), uid);
   EXPECT_EQ(row.at("path"), fs::canonical(filepath).native());
+  // The public key of an openssh key isn't encrypted, so its type and size
+  // are known without the passphrase.
   EXPECT_EQ(row.at("encrypted"), "1");
-  EXPECT_EQ(row.at("key_type"), "");
+  EXPECT_EQ(row.at("key_type"), "ed25519");
   EXPECT_EQ(row.at("key_group_name"), "");
-  EXPECT_EQ(row.at("key_length"), "-1");
-  EXPECT_EQ(row.at("key_security_bits"), "-1");
+  EXPECT_EQ(row.at("key_length"), "256");
+  EXPECT_EQ(row.at("key_security_bits"), "128");
 }
 
 namespace {
@@ -376,7 +547,95 @@ void writeFile(const fs::path& path, const std::string& content) {
   fout << content;
 }
 
+struct ExpectedKey {
+  std::string encrypted;
+  std::string key_type;
+  std::string key_group_name;
+  std::string key_length;
+  std::string key_security_bits;
+};
+
 } // namespace
+
+// Keys in the openssh format, the ssh-keygen default since OpenSSH 7.8,
+// report the same type, group and size as the same key read by OpenSSL, for
+// encrypted keys too.
+TEST_F(SshKeysTests, openssh_key_types) {
+  const std::vector<std::pair<std::string, ExpectedKey>> cases = {
+      {kOpenSshRsaUnencrypted, {"0", "rsa", "", "1024", "80"}},
+      {kOpenSshRsaEncrypted, {"1", "rsa", "", "1024", "80"}},
+      {kOpenSshEcdsa256Unencrypted, {"0", "ec", "prime256v1", "256", "128"}},
+      {kOpenSshEcdsa384Encrypted, {"1", "ec", "secp384r1", "384", "192"}},
+      {kOpenSshEcdsa521Unencrypted, {"0", "ec", "secp521r1", "521", "256"}},
+      {kOpenSshDsaUnencrypted, {"0", "dsa", "", "1024", "80"}},
+      {kOpenSshEd25519SkUnencrypted, {"0", "ed25519", "", "256", "128"}},
+      {kPkcs8Ed25519Unencrypted, {"0", "ed25519", "", "256", "128"}},
+  };
+
+  for (const auto& [content, expected] : cases) {
+    auto filepath = directory / fs::path("key");
+    writeFile(filepath, content);
+
+    auto results = QueryData{};
+    GLOGLogger logger;
+    genSSHkeysForPaths({filepath.native()}, results, logger);
+    ASSERT_EQ(results.size(), 1u) << content;
+
+    const auto& row = results[0];
+    EXPECT_EQ(row.at("encrypted"), expected.encrypted) << content;
+    EXPECT_EQ(row.at("key_type"), expected.key_type) << content;
+    EXPECT_EQ(row.at("key_group_name"), expected.key_group_name) << content;
+    EXPECT_EQ(row.at("key_length"), expected.key_length) << content;
+    EXPECT_EQ(row.at("key_security_bits"), expected.key_security_bits)
+        << content;
+  }
+}
+
+// An openssh key whose type osquery doesn't know, or whose container can't be
+// read, is still reported, without a type or size.
+TEST_F(SshKeysTests, openssh_key_without_known_type) {
+  for (const auto& content : {kOpenSshUnknownType,
+                              kOpenSshTruncatedPublicKey,
+                              kOpenSshEcdsaCurveMismatch,
+                              kOpenSshNotBase64}) {
+    auto filepath = directory / fs::path("key");
+    writeFile(filepath, content);
+
+    auto results = QueryData{};
+    GLOGLogger logger;
+    ASSERT_NO_THROW(genSSHkeysForPaths({filepath.native()}, results, logger));
+    ASSERT_EQ(results.size(), 1u) << content;
+
+    const auto& row = results[0];
+    EXPECT_EQ(row.at("encrypted"), "0") << content;
+    EXPECT_EQ(row.at("key_type"), "") << content;
+    EXPECT_EQ(row.at("key_group_name"), "") << content;
+    EXPECT_EQ(row.at("key_length"), "-1") << content;
+    EXPECT_EQ(row.at("key_security_bits"), "-1") << content;
+  }
+}
+
+// Only the start of a long openssh key is decoded, which holds the fields
+// that are read.
+TEST_F(SshKeysTests, openssh_key_with_long_body) {
+  const std::string footer = "-----END OPENSSH PRIVATE KEY-----";
+  auto content =
+      kEd25519Unencrypted.substr(0, kEd25519Unencrypted.find(footer));
+  for (int line = 0; line < 1000; ++line) {
+    content += std::string(64, 'A') + "\n";
+  }
+  content += footer + "\n";
+
+  auto filepath = directory / fs::path("key");
+  writeFile(filepath, content);
+
+  auto results = QueryData{};
+  GLOGLogger logger;
+  genSSHkeysForPaths({filepath.native()}, results, logger);
+  ASSERT_EQ(results.size(), 1u);
+  EXPECT_EQ(results[0].at("key_type"), "ed25519");
+  EXPECT_EQ(results[0].at("key_length"), "256");
+}
 
 // A key file outside ~/.ssh is read by path: uid is the file's owner, and the
 // path is reported as requested rather than canonicalized.

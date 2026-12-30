@@ -224,6 +224,7 @@ class Watcher : private boost::noncopyable {
   friend class WatcherRunner;
   FRIEND_TEST(WatcherTests, test_watcherrunner_unhealthy_delay);
   FRIEND_TEST(WatcherTests, test_watcherrunner_unhealthy);
+  FRIEND_TEST(WatcherTests, test_watcherrunner_loop_exec_failure);
 };
 
 /**
@@ -324,6 +325,7 @@ class WatcherRunner : public InternalRunnable {
   FRIEND_TEST(WatcherTests, test_watcherrunner_loop);
   FRIEND_TEST(WatcherTests, test_watcherrunner_loop_failure);
   FRIEND_TEST(WatcherTests, test_watcherrunner_loop_disabled);
+  FRIEND_TEST(WatcherTests, test_watcherrunner_loop_exec_failure);
   FRIEND_TEST(WatcherTests, test_watcherrunner_watcherhealth);
   FRIEND_TEST(WatcherTests, test_watcherrunner_unhealthy_delay);
   FRIEND_TEST(WatcherTests, test_watcherrunner_unhealthy);

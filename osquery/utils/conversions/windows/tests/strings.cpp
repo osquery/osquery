@@ -72,4 +72,14 @@ TEST_F(ConversionsTests, test_swapendianiess) {
   EXPECT_EQ(swapendian, expected);
 }
 
+TEST_F(ConversionsTests, test_swapendianiess_odd_length) {
+  // A field that stops in the middle of a byte leaves an odd number of
+  // characters, and the last one of those has no pair to swap with.
+  std::string little_endian{"CBA"};
+  auto swapendian = swapEndianess(little_endian);
+  std::string expected{"BAC"};
+  EXPECT_EQ(swapendian, expected);
+  EXPECT_EQ(swapendian.c_str()[swapendian.size()], '\0');
+}
+
 } // namespace osquery
