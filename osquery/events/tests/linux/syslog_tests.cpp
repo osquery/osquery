@@ -218,6 +218,65 @@ TEST_F(SyslogTests, test_nonblockingfstream_oversized_discard) {
   EXPECT_TRUE(s.ok());
   EXPECT_EQ("OK", output);
   EXPECT_EQ(0, nbfs.offset());
+
+  close(fd);
+}
+
+TEST_F(SyslogTests, test_nonblockingfstream_reopen_resets_state) {
+  auto pipe_path = test_working_dir_ / "pipe";
+  auto ret = mkfifo(pipe_path.string().c_str(), 0660);
+  ASSERT_EQ(ret, 0);
+  ret = chmod(pipe_path.string().c_str(), 0660);
+  ASSERT_EQ(ret, 0);
+
+  NonBlockingFStream nbfs(20);
+  std::string output;
+
+  // Closing every descriptor of a FIFO discards its unread bytes, so each
+  // reopen below starts from an empty pipe.
+  auto reopen = [&](int& fd) {
+    if (fd != -1) {
+      close(fd);
+    }
+    nbfs.close();
+    ASSERT_TRUE(nbfs.openReadOnly(pipe_path.string()).ok());
+    fd = open(pipe_path.string().c_str(), O_WRONLY | O_NONBLOCK);
+    ASSERT_GT(fd, 0);
+  };
+
+  auto write_string = [](int fd, const std::string& data) {
+    auto bytes_written = write(fd, data.data(), data.size());
+    ASSERT_EQ(data.size(), static_cast<size_t>(bytes_written));
+  };
+
+  int fd = -1;
+  reopen(fd);
+
+  // Close while discarding an unterminated oversized record.
+  write_string(fd, std::string(30, 'O'));
+  EXPECT_FALSE(nbfs.getline(output).ok());
+
+  // The first record of the reopened stream is not taken for the remainder
+  // of the dropped one.
+  reopen(fd);
+  write_string(fd, "OK\n");
+  EXPECT_TRUE(nbfs.getline(output).ok());
+  EXPECT_EQ("OK", output);
+
+  // Close with an incomplete record buffered.
+  write_string(fd, "PARTIAL");
+  EXPECT_TRUE(nbfs.getline(output).ok());
+  EXPECT_TRUE(output.empty());
+  EXPECT_EQ(7, nbfs.offset());
+
+  // The buffered bytes are not prepended to the next stream's first record.
+  reopen(fd);
+  EXPECT_EQ(0, nbfs.offset());
+  write_string(fd, "NEXT\n");
+  EXPECT_TRUE(nbfs.getline(output).ok());
+  EXPECT_EQ("NEXT", output);
+
+  close(fd);
 }
 
 TEST_F(SyslogTests, test_publisher_survives_oversized_records) {
@@ -251,10 +310,14 @@ TEST_F(SyslogTests, test_publisher_survives_oversized_records) {
   auto fd = open(pipe_path.string().c_str(), O_WRONLY | O_NONBLOCK);
   ASSERT_GT(fd, 0);
 
-  // Each oversized record needs several run() calls to be consumed. More
-  // than ten consecutive oversized records must not be counted as parse
+  // Each oversized record needs more than one run() call to be consumed.
+  // More than ten consecutive oversized records must not be counted as parse
   // errors: the publisher's run loop must stay alive.
-  const std::string oversized(5000, 'O');
+  //
+  // The record is larger than the publisher's 2048-byte buffer but no larger
+  // than PIPE_BUF (4096), so each nonblocking write is atomic even when the
+  // kernel gives the pipe only one page.
+  const std::string oversized(3000, 'O');
   for (size_t i = 0; i < 12; ++i) {
     auto bytes_written = write(fd, oversized.data(), oversized.size());
     ASSERT_EQ(oversized.size(), static_cast<size_t>(bytes_written));

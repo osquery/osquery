@@ -160,6 +160,11 @@ Status NonBlockingFStream::close() {
     ::close(fd_);
     fd_ = -1;
   }
+
+  // Buffered bytes and the discard state belong to the closed stream. Kept,
+  // they would be prepended to, or drop, the first record after a reopen.
+  offset_ = 0;
+  discard_oversized_record_ = false;
   return Status();
 }
 

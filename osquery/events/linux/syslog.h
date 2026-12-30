@@ -77,7 +77,7 @@ class NonBlockingFStream : public boost::noncopyable {
   /// Open for reading and writing to avoid blocking a pipe read.
   Status openReadOnly(const std::string& path);
 
-  /// Close the managed fstream, called on destruction.
+  /// Close the managed fstream and reset the buffer, called on destruction.
   Status close();
 
   /**
@@ -87,8 +87,9 @@ class NonBlockingFStream : public boost::noncopyable {
    * a complete line was dequeued from the managed stream. If too much data is
    * written and our internal buffer overflows then no data will be output.
    *
-   * Overflowing the internal buffer does not break the reading. If this occurs
-   * then expect a line to be truncated and only yield the max bytes.
+   * Overflowing the internal buffer does not break the reading. A record that
+   * does not fit is dropped through its terminating newline, possibly over
+   * several calls, and reading resumes with the next record.
    */
   Status getline(std::string& output);
 
