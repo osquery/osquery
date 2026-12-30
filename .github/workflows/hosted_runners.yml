@@ -1203,7 +1203,7 @@ jobs:
       matrix:
         build_type: [Release]
         bitness: [64, arm64]
-        os: [windows-2025]
+        os: [windows-2025-vs2026]
 
     steps:
     - name: Select the build job count

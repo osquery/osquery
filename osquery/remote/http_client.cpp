@@ -136,12 +136,8 @@ void Client::closeSocket() {
   if (isSocketOpen()) {
     // Errors closing a connection that is being discarded are not useful.
     boost::system::error_code rc;
-    auto shutdown_rc =
-        sock_.shutdown(boost::asio::ip::tcp::socket::shutdown_both, rc);
-    (void)shutdown_rc;
-
-    auto close_rc = sock_.close(rc);
-    (void)close_rc;
+    sock_.shutdown(boost::asio::ip::tcp::socket::shutdown_both, rc);
+    sock_.close(rc);
   }
 }
 

@@ -61,8 +61,12 @@ On distributions the script doesn't support, install the equivalent of these pac
 sudo apt install --no-install-recommends git python3 bison flex make cmake perl ccache
 
 export ARCH=$(uname -m)
-wget https://github.com/osquery/osquery-toolchain/releases/download/1.2.0/osquery-toolchain-1.2.0-${ARCH}.tar.xz
-sudo tar xvf osquery-toolchain-1.2.0-${ARCH}.tar.xz -C /usr/local
+wget https://github.com/osquery/osquery-toolchain/releases/download/1.3.0/osquery-toolchain-1.3.0-${ARCH}.tar.xz
+case "${ARCH}" in
+  x86_64) echo "6063c774b439539a11d61ce33023c38fd9bd022db691eb65266dbc57b6d32614  osquery-toolchain-1.3.0-x86_64.tar.xz" | sha256sum --check - ;;
+  aarch64) echo "71aab76f9b7f74050993f29d3958447a3941ec12de7732f71bed7d31f66d5e1f  osquery-toolchain-1.3.0-aarch64.tar.xz" | sha256sum --check - ;;
+esac
+sudo tar xvf osquery-toolchain-1.3.0-${ARCH}.tar.xz -C /usr/local
 ```
 
 The OpenSSL build runs the first `perl` on your `PATH`, which needs the full set of core modules (including `FindBin` and `IPC::Cmd`). Python test prerequisites are listed in `tools/tests/requirements.txt`.

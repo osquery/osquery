@@ -51,10 +51,16 @@ class ProcessOpenPipesTest : public testing::Test {
   void TearDown() override {
     remove(pipe_path_.c_str());
     rmdir(dir_path_.c_str());
-    close(fd_[0]);
-    close(fd_[1]);
-    close(fd_signal_[0]);
-    close(fd_signal_[1]);
+    for (int fd : fd_) {
+      if (fd >= 0) {
+        close(fd);
+      }
+    }
+    for (int fd : fd_signal_) {
+      if (fd >= 0) {
+        close(fd);
+      }
+    }
   }
 
   void runForever() {
