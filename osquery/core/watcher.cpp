@@ -287,6 +287,22 @@ void WatcherRunner::start() {
         break;
       }
 
+#ifndef WIN32
+      // 127 means the worker binary never ran: posix_spawn uses it for a
+      // failed exec on C libraries that cannot return that error to the
+      // caller (glibc before 2.24), and the dynamic loader uses it when it
+      // cannot load the binary. Retrying cannot fix either, so stop as a
+      // failed exec in the forked child used to.
+      if (status == 127) {
+        // initWatcher() exits with the stored worker status, so store the
+        // status a failed exec used to produce.
+        watcher_->worker_status_ = EXIT_CATASTROPHIC;
+        requestShutdown(EXIT_CATASTROPHIC,
+                        "osqueryd could not execute the worker process");
+        break;
+      }
+#endif
+
       if (watcher_->workerRestartCount() ==
           getWorkerLimit(WatchdogLimitType::RESPAWN_LIMIT)) {
         // Too many worker restarts.

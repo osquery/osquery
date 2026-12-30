@@ -41,6 +41,15 @@ TEST_F(ConversionsTests, test_long_int_to_unixtime) {
   EXPECT_EQ(converted, 1593277666);
 }
 
+TEST_F(ConversionsTests, test_odd_length_little_endian_to_unixtime) {
+  // Registry data that is not binary reaches this with any length, so the
+  // string can end in the middle of a byte.
+  std::string time = "00c0bdd640c6cf0";
+
+  auto converted = littleEndianToUnixTime(time);
+  EXPECT_EQ(converted, 96631998237LL);
+}
+
 TEST_F(ConversionsTests, test_fattime_to_unixtime) {
   std::string fattime = "24450000";
 

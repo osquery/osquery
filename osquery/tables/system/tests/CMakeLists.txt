@@ -39,6 +39,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       linux/extended_attributes_tests.cpp
       linux/flatpak_packages_tests.cpp
       linux/md_tables_tests.cpp
+      linux/os_version_tests.cpp
       linux/pacman_packages_tests.cpp
       linux/snap_packages_tests.cpp
       linux/startup_items_tests.cpp
@@ -68,6 +69,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       darwin/packages_tests.cpp
       darwin/processes_tests.cpp
       darwin/quicklook_cache_tests.cpp
+      darwin/secureboot_tests.mm
       darwin/smc_tests.cpp
       darwin/sysctl_utils_tests.cpp
       darwin/startup_items_tests.mm
