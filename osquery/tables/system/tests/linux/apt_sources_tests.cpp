@@ -74,6 +74,11 @@ TEST_F(AptSourcesImplTests, parse_apt_source_line) {
        "https://pkg.osquery.io",
        "pkg.osquery.io deb",
        "pkg.osquery.io_dists_deb"},
+      // fields can be separated by spaces and tabs
+      {"deb https://pkg.osquery.io \t deb\tmain",
+       "https://pkg.osquery.io",
+       "pkg.osquery.io deb",
+       "pkg.osquery.io_dists_deb"},
       // components aren't required
       {"deb https://pkg.osquery.io deb",
        "https://pkg.osquery.io",

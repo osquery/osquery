@@ -34,7 +34,7 @@ namespace tables {
 // (see sources.list(5)). Others can hold slashes, as "buster/updates" does.
 static void addSuiteToCacheFile(const std::string& suite,
                                 AptSource& apt_source) {
-  if (suite.back() != '/') {
+  if (suite.empty() || suite.back() != '/') {
     apt_source.cache_file.push_back("dists");
   }
 
@@ -67,7 +67,7 @@ Status parseAptSourceLine(const std::string& input_line,
 
   // Split on whitespace
   // additional leading whitespace will get clobbered by split
-  auto tokens = osquery::split(line, " ");
+  auto tokens = osquery::split(line);
   if (tokens.empty()) {
     return Status::failure("Empty line");
   }
