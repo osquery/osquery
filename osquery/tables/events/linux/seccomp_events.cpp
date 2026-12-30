@@ -70,6 +70,11 @@ void SeccompEventSubscriber::parseEvent(const AuditEvent& event,
   std::uint64_t arch = 0;
   std::uint64_t value = 0;
 
+  auto arch_it = event_data.fields.find("arch");
+  if (arch_it != event_data.fields.end() && arch_it->second.which() == 1) {
+    arch = boost::get<const std::uint64_t>(arch_it->second);
+  }
+
   for (const auto& field : event_data.fields) {
     switch (field.second.which()) {
     case 0:
@@ -181,6 +186,9 @@ const std::unordered_map<std::uint64_t, std::string>
         {AUDIT_ARCH_PPC, "PPC"},
         {AUDIT_ARCH_PPC64, "PPC64"},
         {AUDIT_ARCH_PPC64LE, "PPC64LE"},
+#ifdef AUDIT_ARCH_RISCV64
+        {AUDIT_ARCH_RISCV64, "RISCV64"},
+#endif
         {AUDIT_ARCH_S390, "S390"},
         {AUDIT_ARCH_S390X, "S390X"},
         {AUDIT_ARCH_SH, "SH"},
