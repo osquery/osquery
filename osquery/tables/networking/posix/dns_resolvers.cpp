@@ -18,6 +18,7 @@
 #include <osquery/core/core.h>
 #include <osquery/core/tables.h>
 #include <osquery/logger/logger.h>
+#include <osquery/tables/networking/posix/dns_resolvers.h>
 #include <osquery/tables/networking/posix/utils.h>
 #include <osquery/worker/ipc/platform_table_container_ipc.h>
 #include <osquery/worker/logging/glog/glog_logger.h>
@@ -43,8 +44,8 @@ std::vector<sockaddr_storage> getNameservers(struct __res_state& state) {
 #else
   for (int i = 0; i < state.nscount && i < MAXNS; i++) {
     sockaddr_storage server{};
-    // Check the extension first: glibc may leave AF_INET in an unused IPv4
-    // slot.
+    // glibc stores IPv6 servers in the extension and zeroes
+    // nsaddr_list[i].sin_family in that slot, so check the extension first.
     if (const auto* v6 = state._u._ext.nsaddrs[i]) {
       std::memcpy(&server, v6, sizeof(*v6));
     } else {
@@ -105,6 +106,8 @@ QueryData genDNSResolversImpl(QueryContext& context, Logger& logger) {
     }
   }
 
+  // macOS: res_nclose() doesn't free the IPv6 extension; glibc has no
+  // res_ndestroy().
 #ifdef __APPLE__
   res_ndestroy(&state);
 #else

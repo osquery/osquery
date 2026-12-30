@@ -36,6 +36,7 @@ TEST_F(dnsResolvers, test_sanity) {
   // IPv4 nameservers are /32 and IPv6 nameservers are /128.
   for (const auto& row : data) {
     if (row.at("type") == "nameserver") {
+      EXPECT_TRUE(verifyIpAddress(row.at("address")));
       const bool is_ipv6 = row.at("address").find(':') != std::string::npos;
       EXPECT_EQ(row.at("netmask"), is_ipv6 ? "128" : "32");
     }

@@ -17,15 +17,13 @@ function(generateOsqueryTablesNetworkingTestsMergedtestsTest)
 
   if(DEFINED PLATFORM_MACOS)
     list(APPEND source_files darwin/wifi_tests.mm)
+    list(APPEND source_files posix/dns_resolvers_tests.cpp)
   elseif(DEFINED PLATFORM_LINUX)
     list(APPEND source_files linux/iptables_tests.cpp)
     list(APPEND source_files linux/routes_tests.cpp)
+    list(APPEND source_files posix/dns_resolvers_tests.cpp)
   elseif(DEFINED PLATFORM_WINDOWS)
     list(APPEND source_files windows/windows_firewall_rules_tests.cpp)
-  endif()
-
-  if(DEFINED PLATFORM_POSIX)
-    list(APPEND source_files posix/dns_resolvers_tests.cpp)
   endif()
 
   add_osquery_executable(osquery_tables_networking_tests_mergedtests-test ${source_files})

@@ -94,6 +94,7 @@ function(generateOsqueryTablesNetworking)
 
   if(DEFINED PLATFORM_POSIX)
     list(APPEND public_header_files
+      posix/dns_resolvers.h
       posix/interfaces.h
       posix/utils.h
     )

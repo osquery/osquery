@@ -17,12 +17,11 @@
 #include <cstring>
 #include <vector>
 
+#include <osquery/tables/networking/posix/dns_resolvers.h>
 #include <osquery/tables/networking/posix/utils.h>
 
 namespace osquery {
 namespace tables {
-
-std::vector<sockaddr_storage> getNameservers(struct __res_state& state);
 
 TEST(DnsResolversTests, returns_ipv4_and_ipv6_nameservers) {
   sockaddr_in v4{};
@@ -45,8 +44,8 @@ TEST(DnsResolversTests, returns_ipv4_and_ipv6_nameservers) {
 #else
   state.nscount = 2;
   state._u._ext.nsaddrs[0] = &v6;
-  // Stale IPv4 entry in the slot the IPv6 server occupies: IPv6 must win.
-  state.nsaddr_list[0] = v4;
+  // glibc leaves sin_family 0 in the slot an IPv6 server occupies.
+  state.nsaddr_list[0].sin_family = 0;
   state.nsaddr_list[1] = v4;
 #endif
 
