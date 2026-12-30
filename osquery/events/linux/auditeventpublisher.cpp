@@ -7,7 +7,10 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <unistd.h>
+
 #include <array>
+#include <climits>
 
 #include <osquery/core/flags.h>
 #include <osquery/events/linux/apparmor_events.h>
@@ -59,9 +62,15 @@ Status AuditEventPublisher::setUp() {
   }
 
   if (executable_path_.empty()) {
-    char buffer[PATH_MAX] = {};
-    assert(readlink("/proc/self/exe", buffer, sizeof(buffer)) != -1);
-    executable_path_ = buffer;
+    std::array<char, PATH_MAX> buffer;
+    auto length = readlink("/proc/self/exe", buffer.data(), buffer.size());
+
+    if (length <= 0) {
+      return Status::failure(
+          "Failed to resolve the osquery executable path from /proc/self/exe");
+    }
+
+    executable_path_.assign(buffer.data(), static_cast<std::size_t>(length));
   }
 
   return Status::success();

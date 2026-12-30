@@ -8,9 +8,12 @@
  */
 
 #include <stdio.h>
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
+#include <array>
+#include <climits>
 #include <cstdint>
 #include <ctime>
 
@@ -18,6 +21,7 @@
 
 #include <osquery/core/flags.h>
 #include <osquery/core/tables.h>
+#include <osquery/events/linux/auditeventpublisher.h>
 
 #include "osquery/events/linux/auditdnetlink.h"
 #include "osquery/tests/test_util.h"
@@ -25,6 +29,8 @@
 namespace osquery {
 
 DECLARE_bool(audit_allow_unix);
+DECLARE_bool(disable_audit);
+DECLARE_bool(audit_allow_process_events);
 
 using StringMap = std::map<std::string, std::string>;
 
@@ -88,6 +94,35 @@ TEST_F(AuditTests, test_audit_value_decode) {
   // When the hex fails to decode the input value is returned as the result.
   auto decoded_fail = DecodeAuditPathValues("7");
   EXPECT_EQ(decoded_fail, "7");
+}
+
+TEST_F(AuditTests, test_executable_path_is_resolved) {
+  const auto previous_disable_audit = FLAGS_disable_audit;
+  const auto previous_allow_process_events = FLAGS_audit_allow_process_events;
+
+  // The publisher resolves its own executable path only when it is enabled
+  AuditEventPublisher::executable_path_.clear();
+  FLAGS_disable_audit = false;
+  FLAGS_audit_allow_process_events = true;
+
+  AuditEventPublisher publisher;
+  auto status = publisher.setUp();
+
+  FLAGS_disable_audit = previous_disable_audit;
+  FLAGS_audit_allow_process_events = previous_allow_process_events;
+
+  ASSERT_TRUE(status.ok());
+
+  std::array<char, PATH_MAX> expected_path;
+  auto length =
+      readlink("/proc/self/exe", expected_path.data(), expected_path.size());
+  ASSERT_GT(length, 0);
+
+  // An empty path would make the publisher discard every record whose exe
+  // field decodes to an empty string, and keep its own records instead
+  EXPECT_EQ(
+      AuditEventPublisher::executable_path_,
+      std::string(expected_path.data(), static_cast<std::size_t>(length)));
 }
 
 size_t kAuditCounter{0};
