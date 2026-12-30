@@ -9,17 +9,21 @@
 
 #include <errno.h>
 #include <signal.h>
+#include <spawn.h>
 
 #include <sys/types.h>
 #include <sys/wait.h>
 
+#include <cstdlib>
 #include <iostream>
 #include <vector>
 
 #include <osquery/core/system.h>
 #include <osquery/logger/logger.h>
 #include <osquery/process/process.h>
+#include <osquery/utils/conversions/tryto.h>
 #include <osquery/utils/info/platform_type.h>
+#include <osquery/utils/system/errno.h>
 
 #include <boost/algorithm/string.hpp>
 
@@ -118,24 +122,70 @@ int PlatformProcess::getCurrentPid() {
 }
 
 std::shared_ptr<PlatformProcess> PlatformProcess::getLauncherProcess() {
-  pid_t ppid = ::getppid();
-  return std::make_shared<PlatformProcess>(ppid);
+  const auto launcher = getEnvVar("OSQUERY_WATCHER_PID");
+  if (!launcher) {
+    // A watcher from before OSQUERY_WATCHER_PID existed sets OSQUERY_WORKER to
+    // the worker's own PID after fork(). That happens when the binary is
+    // replaced under a running watcher, which then respawns its worker from
+    // the new binary, so keep the old behavior of trusting the parent.
+    const auto worker_marker = getEnvVar("OSQUERY_WORKER");
+    if (worker_marker && *worker_marker == std::to_string(::getpid())) {
+      const auto parent = ::getppid();
+#ifdef __APPLE__
+      // A parent of launchd means that watcher has already exited, and
+      // trusting it would hide that. On Linux a watcher can be PID 1 in a
+      // container.
+      if (parent == 1) {
+        LOG(ERROR) << "Worker was reparented before reading its watcher PID";
+        return std::make_shared<PlatformProcess>();
+      }
+#endif
+      return std::make_shared<PlatformProcess>(parent);
+    }
+
+    LOG(ERROR) << "Worker has no recorded watcher PID";
+    return std::make_shared<PlatformProcess>();
+  }
+
+  // tryTo accepts a numeric prefix ("123abc" parses as 123), so also require
+  // the exact decimal form that launchWorker writes.
+  const auto pid = tryTo<pid_t>(*launcher);
+  if (pid.isError() || pid.get() <= 0 ||
+      std::to_string(pid.get()) != *launcher) {
+    LOG(ERROR) << "Invalid worker launcher PID: " << *launcher;
+    return std::make_shared<PlatformProcess>();
+  }
+
+  return std::make_shared<PlatformProcess>(pid.get());
 }
 
 std::shared_ptr<PlatformProcess> PlatformProcess::launchWorker(
     const std::string& exec_path, int argc /* unused */, char** argv) {
-  auto worker_pid = ::fork();
-  if (worker_pid < 0) {
-    return std::shared_ptr<PlatformProcess>();
-  } else if (worker_pid == 0) {
-    setEnvVar("OSQUERY_WORKER", std::to_string(::getpid()).c_str());
-    ::execve(exec_path.c_str(), argv, ::environ);
-
-    // Code should never reach this point
-    LOG(ERROR) << "osqueryd could not start worker process";
-    ::exit(EXIT_CATASTROPHIC);
-    return std::shared_ptr<PlatformProcess>();
+  std::vector<std::string> environment{
+      "OSQUERY_WORKER=1", "OSQUERY_WATCHER_PID=" + std::to_string(::getpid())};
+  for (auto entry = ::environ; *entry != nullptr; ++entry) {
+    if (!boost::starts_with(*entry, "OSQUERY_WORKER=") &&
+        !boost::starts_with(*entry, "OSQUERY_WATCHER_PID=")) {
+      environment.emplace_back(*entry);
+    }
   }
+
+  std::vector<char*> envp;
+  envp.reserve(environment.size() + 1);
+  for (auto& variable : environment) {
+    envp.push_back(variable.data());
+  }
+  envp.push_back(nullptr);
+
+  pid_t worker_pid;
+  const auto error = ::posix_spawn(
+      &worker_pid, exec_path.c_str(), nullptr, nullptr, argv, envp.data());
+  if (error != 0) {
+    LOG(ERROR) << "osqueryd could not start worker process " << exec_path
+               << ": " << platformStrerr(error) << " (" << error << ")";
+    return nullptr;
+  }
+
   return std::make_shared<PlatformProcess>(worker_pid);
 }
 
