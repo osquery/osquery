@@ -118,8 +118,9 @@ function(patchSubmoduleSourceCode library_name patches_dir source_dir apply_to_d
   endif()
 
   foreach(patch ${submodule_patches})
+    # Submodule checkouts and patch files can use different line endings.
     execute_process(
-      COMMAND "${GIT_EXECUTABLE}" apply --no-index --whitespace=nowarn "${patch}"
+      COMMAND "${GIT_EXECUTABLE}" apply --no-index --ignore-space-change --whitespace=nowarn "${patch}"
       RESULT_VARIABLE process_exit_code
       WORKING_DIRECTORY "${patched_dir}"
     )
