@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <fcntl.h>
 #include <linux/limits.h>
 #include <unistd.h>
 
@@ -16,6 +17,7 @@
 #include <osquery/filesystem/linux/proc.h>
 #include <osquery/logger/logger.h>
 #include <osquery/utils/conversions/split.h>
+#include <osquery/utils/scope_guard.h>
 
 namespace osquery {
 const std::vector<std::string> kUserNamespaceList = {
@@ -85,9 +87,18 @@ Status procGetProcessNamespaces(const std::string& process_id,
   // Open the ns directory once and resolve each namespace relative to it,
   // instead of a full path walk per namespace. A process that has already
   // exited still fails every readlinkat below, as it did the per-path
-  // readlink, so the per-namespace skip behavior is unchanged.
-  auto ns_dir = ::open(process_namespace_root.c_str(),
-                       O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  // readlink, so the per-namespace skip behavior is unchanged. A single
+  // namespace (process_open_sockets asks only for "net") is read by path:
+  // opening the directory would add an open and a close to one readlink.
+  const auto ns_dir = namespaces.size() > 1
+                          ? ::open(process_namespace_root.c_str(),
+                                   O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+                          : -1;
+  const auto ns_dir_guard = scope_guard::create([ns_dir]() {
+    if (ns_dir >= 0) {
+      ::close(ns_dir);
+    }
+  });
 
   for (const auto& namespace_name : namespaces) {
     ino_t namespace_inode;
@@ -117,10 +128,6 @@ Status procGetProcessNamespaces(const std::string& process_id,
     }
 
     namespace_list[namespace_name] = namespace_inode;
-  }
-
-  if (ns_dir >= 0) {
-    ::close(ns_dir);
   }
 
   return Status::success();

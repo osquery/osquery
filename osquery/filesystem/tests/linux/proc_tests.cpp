@@ -170,11 +170,28 @@ TEST_F(LinuxProc, test_process_namespaces_batched_matches_single) {
   }
 }
 
+TEST_F(LinuxProc, test_process_namespaces_single_namespace) {
+  // A single namespace is read by path, without opening the ns directory, and
+  // must resolve the same inode.
+  ProcessNamespaceList namespaces;
+  ASSERT_TRUE(procGetProcessNamespaces("self", namespaces, {"net"}).ok());
+  ASSERT_EQ(namespaces.size(), 1U);
+
+  ino_t single_inode;
+  ASSERT_TRUE(
+      procGetNamespaceInode(single_inode, "net", kLinuxProcPath + "/self/ns")
+          .ok());
+  EXPECT_EQ(namespaces.at("net"), single_inode);
+}
+
 TEST_F(LinuxProc, test_process_namespaces_missing_process) {
   // An exited process fails every lookup; the list stays empty and the call
   // still reports success, matching the per-namespace skip behavior.
   ProcessNamespaceList namespaces;
   EXPECT_TRUE(procGetProcessNamespaces("999999999", namespaces).ok());
+  EXPECT_TRUE(namespaces.empty());
+
+  EXPECT_TRUE(procGetProcessNamespaces("999999999", namespaces, {"net"}).ok());
   EXPECT_TRUE(namespaces.empty());
 }
 
