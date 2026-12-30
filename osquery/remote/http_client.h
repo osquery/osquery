@@ -129,6 +129,7 @@ class Client {
       return *this;
     }
 
+    /// Request-wide timeout in seconds, including redirects. Zero disables it.
     Options& timeout(int to) {
       timeout_ = to;
       return *this;

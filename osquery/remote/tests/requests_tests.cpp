@@ -10,13 +10,17 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <functional>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <thread>
 #include <vector>
 
+#include <boost/asio/buffer.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/steady_timer.hpp>
+#include <boost/asio/write.hpp>
 
 #include <osquery/remote/http_client.h>
 #include <osquery/remote/requests.h>
@@ -125,6 +129,125 @@ TEST_F(RequestsTests, test_http_client_timeout_waits_for_cancellation) {
   EXPECT_EQ(request_error,
             static_cast<std::error_code>(
                 boost::system::error_code(asio::error::timed_out)));
+}
+
+TEST_F(RequestsTests,
+       test_http_client_timeout_is_request_deadline_and_client_is_reusable) {
+  namespace asio = boost::asio;
+  using tcp = asio::ip::tcp;
+
+  asio::io_context server_ioc;
+  tcp::acceptor acceptor(server_ioc,
+                         tcp::endpoint(asio::ip::address_v4::loopback(), 0));
+  const auto port = acceptor.local_endpoint().port();
+  const auto redirect_response =
+      "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:" +
+      std::to_string(port) +
+      "/second\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+  const std::string ok_response =
+      "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+
+  int connections_accepted = 0;
+  std::shared_ptr<tcp::socket> active_socket;
+  asio::steady_timer server_deadline(server_ioc, std::chrono::seconds(5));
+  server_deadline.async_wait([&](const boost::system::error_code& ec) {
+    if (!ec) {
+      boost::system::error_code ignored;
+      acceptor.close(ignored);
+      if (active_socket) {
+        active_socket->close(ignored);
+      }
+    }
+  });
+
+  std::function<void()> accept_next;
+  accept_next = [&]() {
+    active_socket = std::make_shared<tcp::socket>(server_ioc);
+    auto socket = active_socket;
+    acceptor.async_accept(
+        *socket, [&, socket](const boost::system::error_code& ec) {
+          if (ec) {
+            return;
+          }
+
+          const int request_index = connections_accepted++;
+          auto write_response =
+              [&, socket, request_index](
+                  const boost::system::error_code& delay_error) {
+                if (delay_error) {
+                  return;
+                }
+
+                auto response = std::make_shared<std::string>(
+                    request_index == 0 ? redirect_response : ok_response);
+                asio::async_write(
+                    *socket,
+                    asio::buffer(*response),
+                    [&, socket, response, request_index](
+                        const boost::system::error_code&, std::size_t) {
+                      boost::system::error_code ignored;
+                      socket->close(ignored);
+                      if (request_index < 2) {
+                        accept_next();
+                      } else {
+                        server_deadline.cancel();
+                      }
+                    });
+              };
+
+          if (request_index < 2) {
+            auto response_delay = std::make_shared<asio::steady_timer>(
+                server_ioc, std::chrono::milliseconds(1200));
+            response_delay->async_wait(
+                [write_response,
+                 response_delay](const boost::system::error_code& delay_error) {
+                  write_response(delay_error);
+                });
+          } else {
+            write_response({});
+          }
+        });
+  };
+  accept_next();
+
+  std::thread server([&] { server_ioc.run(); });
+
+  http::Client::Options options;
+  options.timeout(2).follow_redirects(true);
+  http::Client client(options);
+  http::Request request("http://127.0.0.1:" + std::to_string(port) + "/first");
+
+  std::error_code request_error;
+  try {
+    client.get(request);
+  } catch (const std::system_error& error) {
+    request_error = error.code();
+  } catch (...) {
+    server_ioc.stop();
+    server.join();
+    throw;
+  }
+
+  int reuse_status = 0;
+  std::error_code reuse_error;
+  try {
+    reuse_status = client.get(request).result_int();
+  } catch (const std::system_error& error) {
+    reuse_error = error.code();
+    server_ioc.stop();
+  } catch (...) {
+    server_ioc.stop();
+    server.join();
+    throw;
+  }
+  server.join();
+
+  EXPECT_EQ(request_error,
+            static_cast<std::error_code>(
+                boost::system::error_code(asio::error::timed_out)));
+  EXPECT_FALSE(reuse_error);
+  EXPECT_EQ(reuse_status, 200);
+  EXPECT_EQ(connections_accepted, 3);
 }
 
 TEST_F(RequestsTests, test_call) {

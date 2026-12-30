@@ -4,7 +4,7 @@ osquery supports many flavors of Linux, macOS, and Windows.
 
 While osquery runs on a large number of operating systems, we only provide build instructions for a select few.
 
-The supported compilers are: the osquery toolchain (LLVM/Clang 18.1.8) on Linux, MSVC v143 on Windows, and Apple clang from Xcode Command Line Tools 26.x+.
+The supported compilers are: the osquery toolchain (LLVM/Clang 18.1.8) on Linux, MSVC v145 (Visual Studio 2026) on Windows, and Apple clang from Xcode Command Line Tools 26.x+.
 
 ## Prerequisites
 
@@ -154,8 +154,8 @@ After changing that key, reboot your build machine and re-attempt the build.
 
 Note: It may be easier to install these prerequisites using [Chocolatey](https://chocolatey.org/).
 
-- [CMake](https://cmake.org/download/) (>= 4.0.3): The MSI installer is recommended. During installation, select the option to add it to the system `PATH` for all users. If there is any older version of CMake installed (eg. using Chocolatey), uninstall that version first! Do not install CMake using the Visual Studio Installer.
-- [Visual Studio 2026 Community](https://visualstudio.microsoft.com/thank-you-downloading-visual-studio/?sku=Community&rel=26): In the installer choose the "Desktop development with C++" workload, then on the right, under "Optional", select "MSVC v143 - VS 2026 C++" (both x64 and ARM64 variants), "Windows 11 SDK", "C++ ATL" (both x64 and ARM64 variants), and "C++ Clang tools for Windows".
+- [CMake](https://cmake.org/download/) (>= 4.2): The MSI installer is recommended. During installation, select the option to add it to the system `PATH` for all users. If there is any older version of CMake installed (eg. using Chocolatey), uninstall that version first! Do not install CMake using the Visual Studio Installer.
+- [Visual Studio 2026 Community](https://visualstudio.microsoft.com/thank-you-downloading-visual-studio/?sku=Community&rel=26): In the installer choose the "Desktop development with C++" workload, then install the MSVC v145 C++ build tools for both x64 and ARM64, the "Windows 11 SDK", "C++ ATL" for both x64 and ARM64, and "C++ Clang tools for Windows".
 - [Git for Windows](https://github.com/git-for-windows/git/releases/latest): Select "checkout as-is, commit as-is". Later check "Enable symbolic links" support.
 - [Python 3](https://www.python.org/downloads/windows/), specifically the 64-bit version.
 - [Strawberry Perl](https://strawberryperl.com/) for the OpenSSL formula. It is recommended to install it to the default destination path.

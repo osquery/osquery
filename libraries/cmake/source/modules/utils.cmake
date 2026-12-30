@@ -66,17 +66,7 @@ function(initializeGitSubmodule submodule_path no_recursive shallow)
     message(WARNING "Shallow submodule update failed for \"${submodule_path}\". Retrying without depth.")
 
     execute_process(
-      COMMAND "${GIT_EXECUTABLE}" submodule deinit --force "${submodule_path}"
-      WORKING_DIRECTORY "${working_directory}"
-    )
-
-    execute_process(
-      COMMAND "${CMAKE_COMMAND}" -E rm -rf "${submodule_path}"
-      WORKING_DIRECTORY "${working_directory}"
-    )
-
-    execute_process(
-      COMMAND "${GIT_EXECUTABLE}" ${optional_protocol_arg} submodule update --init --force ${optional_recursive_arg} "${submodule_path}"
+      COMMAND "${GIT_EXECUTABLE}" ${optional_protocol_arg} submodule update --init ${optional_recursive_arg} "${submodule_path}"
       RESULT_VARIABLE process_exit_code
       WORKING_DIRECTORY "${working_directory}"
     )

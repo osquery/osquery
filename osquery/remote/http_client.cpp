@@ -71,7 +71,6 @@ void Client::callNetworkOperation(std::function<void(std::uint64_t)> callback) {
   const auto operation_generation = beginNetworkOperation();
   network_operation_completed_ = false;
   if (client_options_.timeout_) {
-    timer_.expires_after(std::chrono::seconds(client_options_.timeout_));
     timer_.async_wait(makeGenerationGuardedHandler(
         operation_generation,
         [this](boost::system::error_code const& ec) { timeoutHandler(ec); }));
@@ -488,6 +487,10 @@ bool Client::initHTTPRequest(Request& req) {
 }
 
 Response Client::sendHTTPRequest(Request& req) {
+  if (client_options_.timeout_) {
+    timer_.expires_after(std::chrono::seconds(client_options_.timeout_));
+  }
+
   size_t redirect_attempts = 0;
   bool init_request = true;
   do {
