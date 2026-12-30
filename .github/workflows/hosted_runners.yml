@@ -1391,7 +1391,7 @@ jobs:
 
     - name: Locate Visual C++ toolchain
       id: vc_toolchain
-      shell: powershell
+      shell: pwsh
       run: |
         $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
         if (-not (Test-Path $vswhere)) {

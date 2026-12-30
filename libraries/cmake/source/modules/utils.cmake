@@ -101,6 +101,7 @@ function(patchSubmoduleSourceCode library_name patches_dir source_dir apply_to_d
   # Apply patches to a temporary copy. Resetting the submodule source directory
   # would destroy local edits and untracked files belonging to the developer.
   set(patched_dir "${apply_to_dir}.patched.tmp")
+  get_filename_component(patched_dir_parent "${patched_dir}" DIRECTORY)
   file(REMOVE_RECURSE "${patched_dir}")
   file(MAKE_DIRECTORY "${patched_dir}")
 
@@ -123,6 +124,7 @@ function(patchSubmoduleSourceCode library_name patches_dir source_dir apply_to_d
       COMMAND "${GIT_EXECUTABLE}" apply --no-index --ignore-space-change --whitespace=nowarn "${patch}"
       RESULT_VARIABLE process_exit_code
       WORKING_DIRECTORY "${patched_dir}"
+      ENVIRONMENT "GIT_CEILING_DIRECTORIES=${patched_dir_parent}"
     )
 
     if(NOT ${process_exit_code} EQUAL 0)
