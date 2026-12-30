@@ -87,8 +87,7 @@ void Client::callNetworkOperation(std::function<void(std::uint64_t)> callback) {
     }
   }
 
-  if (!network_operation_completed_ &&
-      ec_ != boost::asio::error::timed_out) {
+  if (!network_operation_completed_ && ec_ != boost::asio::error::timed_out) {
     ec_ = boost::asio::error::operation_aborted;
   }
   ioc_.restart();
