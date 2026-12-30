@@ -372,10 +372,12 @@ Status archive(const std::set<boost::filesystem::path>& path,
  *
  * @param in The file to compress
  * @param out Where to write the compressed file to
+ * @param perms The filesystem permissions to request when creating out
  * @return A status containing the success or failure of the operation
  */
 Status compress(const boost::filesystem::path& in,
-                const boost::filesystem::path& out);
+                const boost::filesystem::path& out,
+                int perms = -1);
 
 /*
  * @brief Given a path, decompress it with zstd and save to out.

@@ -199,13 +199,12 @@ class DaemonTests(test_base.ProcessGenerator, unittest.TestCase):
         test_base.expectTrue(results_exists)
 
         info_path = glob.glob(info_path)[0]
-        # Both log files should exist, the results should have the given mode.
+        # Both log files should exist and have the given mode.
         for pth in [info_path, results_path]:
             self.assertTrue(os.path.exists(pth))
 
-            # Only apply the mode checks to .log files.
             # TODO: Add ACL checks for Windows logs
-            if pth.find('.log') > 0 and os.name != "nt":
+            if os.name != "nt":
                 rpath = os.path.realpath(pth)
                 mode = os.stat(rpath).st_mode & 0o777
                 # NOTE: We are converting test_mode in this way because
