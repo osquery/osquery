@@ -105,9 +105,16 @@ function(patchSubmoduleSourceCode library_name patches_dir source_dir apply_to_d
   file(MAKE_DIRECTORY "${patched_dir}")
 
   if(exclude_filter)
-    file(COPY "${source_dir}/." DESTINATION "${patched_dir}" REGEX "${exclude_filter}" EXCLUDE)
+    file(COPY "${source_dir}/."
+      DESTINATION "${patched_dir}"
+      PATTERN ".git" EXCLUDE
+      REGEX "${exclude_filter}" EXCLUDE
+    )
   else()
-    file(COPY "${source_dir}/." DESTINATION "${patched_dir}")
+    file(COPY "${source_dir}/."
+      DESTINATION "${patched_dir}"
+      PATTERN ".git" EXCLUDE
+    )
   endif()
 
   foreach(patch ${submodule_patches})
