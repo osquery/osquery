@@ -491,6 +491,31 @@ TEST_F(NpmPackagesUnitTest, test_user_pattern_skips_unmounted_automount_homes) {
   EXPECT_EQ(site, (homes / "mounted" / ".npm-global" / "lib").string());
 }
 
+TEST_F(NpmPackagesUnitTest, test_user_pattern_keeps_home_paths) {
+  // A home directory that links elsewhere is reported under its own path, as
+  // when the pattern was resolved in one go, not where it links to.
+  auto root = fs::canonical(temp_dir_);
+  auto homes = root / "homes";
+  auto target = root / "elsewhere" / "alice";
+  createPackageJson(
+      target / ".npm-global" / "lib" / "node_modules" / "pkg" / "package.json",
+      R"({"name": "pkg", "version": "1.0.0"})");
+  fs::create_directories(homes);
+  fs::create_directory_symlink(target, homes / "alice");
+
+  AutomountHomeFilter automount_filter({{"/", "xfs"}});
+  std::set<std::string> paths;
+  tables::resolveNodeModulesPattern(
+      (homes / "%" / ".npm-global" / "lib").string(), automount_filter, paths);
+
+  ASSERT_EQ(paths.size(), 1U);
+  auto site = *paths.begin();
+  if (site.back() == '/') {
+    site.pop_back();
+  }
+  EXPECT_EQ(site, (homes / "alice" / ".npm-global" / "lib").string());
+}
+
 TEST_F(NpmPackagesUnitTest, test_user_pattern_does_not_list_unmounted_home) {
   auto homes = fs::canonical(temp_dir_);
   createPackageJson(homes / "user" / ".npm-global" / "lib" / "node_modules" /

@@ -24,6 +24,10 @@ struct MountPoint {
   /// each entry of a direct map are instead an autofs mount on the mount
   /// point itself.
   bool indirect_map{false};
+
+  /// The mount's ID and its parent's, or -1 if unknown.
+  int id{-1};
+  int parent_id{-1};
 };
 
 /**
@@ -38,10 +42,13 @@ std::vector<MountPoint> parseMountInfo(const std::string& content);
  *
  * Decided from the mount table alone, without accessing the path. The path is
  * on the mount whose mount point is the longest one that is the path or one of
- * its parents, and of mounts stacked on one mount point, the last one listed
- * is on top. If that mount is an autofs mount, which is also what a systemd
- * automount uses, nothing is mounted at the path yet, and looking up the path
- * or anything under it makes the automounter mount it.
+ * its parents, among the mounts that are not covered. A mount is covered by
+ * one listed after it on the same mount point or on a parent of it, unless
+ * that one is its parent or another ancestor: stacked mounts are listed bottom
+ * first, and a mount on a parent directory hides the mounts that were already
+ * under it. If the mount the path is on is an autofs mount, which is also what
+ * a systemd automount uses, nothing is mounted at the path yet, and looking up
+ * the path or anything under it makes the automounter mount it.
  *
  * @param mounts The mount table, in the order it lists mounts.
  * @param path An absolute path. A relative or empty path is never reported.

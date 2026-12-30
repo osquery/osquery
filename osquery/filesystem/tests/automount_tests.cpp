@@ -73,12 +73,16 @@ TEST_F(AutomountTests, test_parse_mountinfo) {
   EXPECT_EQ(mounts[0].path, "/");
   EXPECT_EQ(mounts[0].type, "xfs");
   EXPECT_FALSE(mounts[0].indirect_map);
+  EXPECT_EQ(mounts[0].id, 22);
+  EXPECT_EQ(mounts[0].parent_id, 1);
   EXPECT_EQ(mounts[1].path, "/home");
   EXPECT_EQ(mounts[1].type, "autofs");
   EXPECT_FALSE(mounts[1].indirect_map);
   EXPECT_EQ(mounts[2].path, "/home/alice");
   EXPECT_EQ(mounts[2].type, "nfs4");
   EXPECT_FALSE(mounts[2].indirect_map);
+  EXPECT_EQ(mounts[2].id, 61);
+  EXPECT_EQ(mounts[2].parent_id, 45);
   EXPECT_EQ(mounts[3].path, "/mnt/my homes");
   EXPECT_EQ(mounts[3].type, "autofs");
   EXPECT_TRUE(mounts[3].indirect_map);
@@ -130,6 +134,41 @@ TEST_F(AutomountTests, test_systemd_automount_mounted) {
   std::vector<MountPoint> mounts = {
       {"/", "xfs"}, {"/home", "autofs"}, {"/home", "xfs"}};
   EXPECT_FALSE(isUnmountedAutomount(mounts, "/home/alice"));
+}
+
+TEST_F(AutomountTests, test_overmounted_home) {
+  // An NFS mount on /home/alice, and later an indirect map mounted on /home,
+  // over it: the NFS mount is still listed but hidden, and looking up
+  // /home/alice goes through the autofs mount, which mounts it.
+  const std::string mountinfo =
+      "22 1 253:0 / / rw,relatime shared:1 - xfs /dev/mapper/root rw\n"
+      "61 22 0:52 / /home/alice rw shared:31 - nfs4 srv:/alice rw\n"
+      "70 22 0:60 / /home rw shared:32 - autofs /etc/auto.home "
+      "rw,fd=6,pgrp=901,timeout=300,minproto=5,maxproto=5,indirect,"
+      "pipe_ino=2145\n";
+
+  auto mounts = parseMountInfo(mountinfo);
+  ASSERT_EQ(mounts.size(), 3U);
+  EXPECT_TRUE(isUnmountedAutomount(mounts, "/home/alice"));
+  EXPECT_TRUE(isUnmountedAutomount(mounts, "/home/alice/.bash_history"));
+  EXPECT_TRUE(isUnmountedAutomount(mounts, "/home/bob"));
+  EXPECT_TRUE(isUnmountedAutomountToList(mounts, "/home/alice"));
+  EXPECT_FALSE(isUnmountedAutomountToList(mounts, "/home"));
+
+  // Once the map mounts alice's home on its own mount point, it's mounted.
+  mounts.push_back({"/home/alice", "nfs4", false, 80, 70});
+  EXPECT_FALSE(isUnmountedAutomount(mounts, "/home/alice"));
+}
+
+TEST_F(AutomountTests, test_mount_listed_before_its_parent) {
+  // A mount moved under another keeps its place in the table, so it can be
+  // listed before its parent, as /proc and /sys often are before /. Its
+  // parent doesn't cover it.
+  std::vector<MountPoint> mounts = {{"/home/alice", "nfs4", false, 61, 70},
+                                    {"/", "xfs", false, 22, 1},
+                                    {"/home", "autofs", true, 70, 22}};
+  EXPECT_FALSE(isUnmountedAutomount(mounts, "/home/alice"));
+  EXPECT_TRUE(isUnmountedAutomount(mounts, "/home/bob"));
 }
 
 TEST_F(AutomountTests, test_nested_automount) {

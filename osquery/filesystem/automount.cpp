@@ -15,6 +15,7 @@
 #include <osquery/filesystem/automount.h>
 #include <osquery/filesystem/filesystem.h>
 #include <osquery/logger/logger.h>
+#include <osquery/utils/conversions/tryto.h>
 
 namespace osquery {
 
@@ -101,12 +102,58 @@ bool hasOption(const std::string& options, const std::string& option) {
   return false;
 }
 
+/// A mount whose mount point is a path or one of its parents, and that mount
+/// point, normalized.
+struct Candidate {
+  const MountPoint* mount;
+  std::string mount_point;
+};
+
+/// Tells whether ancestor is the parent of mount, or the parent of one of its
+/// parents. A mount point is always at or under its parent's mount point, so
+/// the ancestors of a candidate are candidates too.
+bool isAncestor(const std::vector<Candidate>& candidates,
+                const MountPoint& ancestor,
+                const MountPoint& mount) {
+  if (ancestor.id < 0) {
+    return false;
+  }
+
+  const auto* current = &mount;
+  // Bounded, in case a malformed table has a cycle.
+  for (size_t step = 0; step < candidates.size(); ++step) {
+    if (current->parent_id < 0) {
+      return false;
+    }
+    if (current->parent_id == ancestor.id) {
+      return true;
+    }
+
+    auto parent =
+        std::find_if(candidates.begin(),
+                     candidates.end(),
+                     [current](const Candidate& candidate) {
+                       return candidate.mount->id == current->parent_id;
+                     });
+    if (parent == candidates.end()) {
+      return false;
+    }
+    current = parent->mount;
+  }
+  return false;
+}
+
 /**
  * @brief Finds the mount a path is on.
  *
  * That is the mount whose mount point is the longest one that is the path or
- * one of its parents, and of mounts stacked on one mount point, the last one
- * listed, which is on top.
+ * one of its parents, among the mounts that are not covered. A mount is
+ * covered by one listed after it whose mount point is the same or a parent,
+ * unless that one is its ancestor. This is how stacked mounts are ordered,
+ * bottom first, and how a mount made later on a parent directory, such as an
+ * autofs mount on /home, hides one already under it, such as an NFS mount on
+ * /home/alice. Where the IDs are unknown, every later mount on the same or a
+ * parent mount point covers.
  *
  * @param target A normalized absolute path.
  * @param mount_point Receives the normalized mount point of the mount found.
@@ -115,14 +162,27 @@ bool hasOption(const std::string& options, const std::string& option) {
 const MountPoint* findContainingMount(const std::vector<MountPoint>& mounts,
                                       const std::string& target,
                                       std::string& mount_point) {
-  const MountPoint* containing = nullptr;
+  std::vector<Candidate> candidates;
   for (const auto& mount : mounts) {
     auto candidate = normalizeAbsolutePath(mount.path);
-    // A later mount on an equally long mount point replaces an earlier one.
-    if (isAtOrUnder(candidate, target) &&
-        (containing == nullptr || candidate.size() >= mount_point.size())) {
-      containing = &mount;
-      mount_point = std::move(candidate);
+    if (isAtOrUnder(candidate, target)) {
+      candidates.push_back({&mount, std::move(candidate)});
+    }
+  }
+
+  const MountPoint* containing = nullptr;
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    const auto& candidate = candidates[i];
+    bool covered = false;
+    for (size_t j = i + 1; j < candidates.size() && !covered; ++j) {
+      covered = isAtOrUnder(candidates[j].mount_point, candidate.mount_point) &&
+                !isAncestor(candidates, *candidates[j].mount, *candidate.mount);
+    }
+
+    if (!covered && (containing == nullptr ||
+                     candidate.mount_point.size() >= mount_point.size())) {
+      containing = candidate.mount;
+      mount_point = candidate.mount_point;
     }
   }
   return containing;
@@ -159,6 +219,13 @@ std::vector<MountPoint> parseMountInfo(const std::string& content) {
     }
 
     MountPoint mount{std::move(mount_point), *(separator + 1)};
+    // The IDs tell a mount's ancestors apart from mounts that cover it.
+    auto id = tryTo<int>(fields[0]);
+    auto parent_id = tryTo<int>(fields[1]);
+    if (id.isValue() && parent_id.isValue()) {
+      mount.id = id.get();
+      mount.parent_id = parent_id.get();
+    }
     // An autofs mount's superblock options say which kind of map it is:
     // "indirect", or "direct" (including systemd automounts) and "offset",
     // which are mounted on as soon as they are accessed.

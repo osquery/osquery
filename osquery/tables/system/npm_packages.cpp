@@ -268,8 +268,12 @@ void resolveNodeModulesPattern(const std::string& pattern,
       continue;
     }
 
+    // As when the whole pattern was resolved at once, only the directory
+    // before the first wildcard is canonicalized, which is now home's parent.
+    // Canonicalizing more would change the reported directories, for example
+    // to where a home directory links to.
     std::vector<std::string> sites;
-    resolveFilePattern(fs::path(home) / rest, sites);
+    resolveFilePattern(fs::path(home) / rest, sites, GLOB_ALL | GLOB_NO_CANON);
     paths.insert(sites.begin(), sites.end());
   }
 }
