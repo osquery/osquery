@@ -123,7 +123,7 @@ function(thriftMain)
 
   if(PLATFORM_WINDOWS)
     set_target_properties(thirdparty_thrift_thrift PROPERTIES
-      CXX_STANDARD 14
+      CXX_STANDARD 17
       CXX_STANDARD_REQUIRED ON
     )
   endif()

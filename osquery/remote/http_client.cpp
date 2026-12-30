@@ -87,14 +87,11 @@ void Client::callNetworkOperation(std::function<void(std::uint64_t)> callback) {
     }
   }
 
-  {
-    auto handlers_executed = ioc_.poll();
-    (void)handlers_executed;
-    if (!network_operation_completed_ && ec_ != boost::asio::error::timed_out) {
-      ec_ = boost::asio::error::operation_aborted;
-    }
-    ioc_.restart();
+  if (!network_operation_completed_ &&
+      ec_ != boost::asio::error::timed_out) {
+    ec_ = boost::asio::error::operation_aborted;
   }
+  ioc_.restart();
 }
 
 void Client::cancelTimerAndSetError(boost::system::error_code const& ec) {

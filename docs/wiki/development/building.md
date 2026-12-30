@@ -8,7 +8,7 @@ The supported compilers are: the osquery toolchain (LLVM/Clang 18.1.8) on Linux,
 
 ## Prerequisites
 
-Git (>= 2.14.0), CMake (>= 4.0.3), Python 3 are required to build. Additional dependencies are required on each platform, as documented below.
+Git (>= 2.14.0), CMake (>= 4.2), Python 3 are required to build. Additional dependencies are required on each platform, as documented below.
 
 The default build type is `RelWithDebInfo` (optimizations active + debug symbols) and can be changed in the CMake configure phase by setting the `CMAKE_BUILD_TYPE` flag to `Release` or `Debug`.
 
