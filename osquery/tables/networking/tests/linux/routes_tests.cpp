@@ -10,10 +10,12 @@
 #include <gtest/gtest.h>
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #include <vector>
 
 #include <osquery/core/tables.h>
@@ -23,6 +25,7 @@ namespace osquery {
 namespace tables {
 
 void genNetlinkRoutes(const struct nlmsghdr* netlink_msg, QueryData& results);
+Status readNetlinkRoutes(int socket_fd, __u32 seq, QueryData& results);
 
 namespace {
 
@@ -85,6 +88,179 @@ std::vector<char> bytes(std::initializer_list<unsigned char> init) {
 } // namespace
 
 class RoutesNetlinkTests : public testing::Test {};
+
+// Plays the kernel side of a route dump over a socket pair, which keeps
+// datagram boundaries the same way a netlink socket does.
+class RoutesDumpTests : public testing::Test {
+ protected:
+  static constexpr __u32 kSeq{7};
+
+  void SetUp() override {
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_DGRAM, 0, fds_), 0);
+  }
+
+  void TearDown() override {
+    close(fds_[0]);
+    close(fds_[1]);
+  }
+
+  static void appendMessage(std::vector<char>& datagram,
+                            std::vector<char> message,
+                            int type,
+                            __u32 seq = kSeq,
+                            int flags = NLM_F_MULTI) {
+    auto* header = reinterpret_cast<struct nlmsghdr*>(message.data());
+    header->nlmsg_type = type;
+    header->nlmsg_flags = flags;
+    header->nlmsg_seq = seq;
+    header->nlmsg_pid = getpid();
+    message.resize(NLMSG_ALIGN(message.size()));
+    datagram.insert(datagram.end(), message.begin(), message.end());
+  }
+
+  static void appendRoutes(std::vector<char>& datagram,
+                           size_t count,
+                           __u32 seq = kSeq,
+                           int flags = NLM_F_MULTI) {
+    for (size_t i = 0; i < count; i++) {
+      appendMessage(
+          datagram,
+          makeRouteMessage(AF_INET, {{RTA_DST, bytes({10, 0, 0, 1})}}),
+          RTM_NEWROUTE,
+          seq,
+          flags);
+    }
+  }
+
+  static void appendDone(std::vector<char>& datagram, int dump_status = 0) {
+    std::vector<char> message(NLMSG_LENGTH(sizeof(dump_status)), '\0');
+    struct nlmsghdr header;
+    memset(&header, 0, sizeof(header));
+    header.nlmsg_len = static_cast<__u32>(message.size());
+    memcpy(message.data(), &header, sizeof(header));
+    memcpy(message.data() + NLMSG_HDRLEN, &dump_status, sizeof(dump_status));
+    appendMessage(datagram, message, NLMSG_DONE);
+  }
+
+  void sendDone() {
+    std::vector<char> datagram;
+    appendDone(datagram);
+    sendDatagram(datagram);
+  }
+
+  void sendDatagram(const std::vector<char>& datagram) {
+    ASSERT_EQ(send(fds_[1], datagram.data(), datagram.size(), MSG_DONTWAIT),
+              static_cast<ssize_t>(datagram.size()));
+  }
+
+  Status read() {
+    return readNetlinkRoutes(fds_[0], kSeq, results_);
+  }
+
+  int fds_[2]{-1, -1};
+  QueryData results_;
+};
+
+// The dump is larger than the 64 KiB read buffer; every route must be there.
+TEST_F(RoutesDumpTests, dump_larger_than_buffer) {
+  constexpr size_t kDatagrams{5};
+  constexpr size_t kRoutesPerDatagram{800};
+  size_t total_bytes = 0;
+  for (size_t i = 0; i < kDatagrams; i++) {
+    std::vector<char> datagram;
+    appendRoutes(datagram, kRoutesPerDatagram);
+    total_bytes += datagram.size();
+    sendDatagram(datagram);
+  }
+  ASSERT_GT(total_bytes, 2U * 64U * 1024U);
+  sendDone();
+
+  EXPECT_TRUE(read().ok());
+  EXPECT_EQ(results_.size(), kDatagrams * kRoutesPerDatagram);
+}
+
+// The end of the dump can share a datagram with the last routes.
+TEST_F(RoutesDumpTests, done_after_routes_in_same_datagram) {
+  std::vector<char> datagram;
+  appendRoutes(datagram, 2);
+  appendDone(datagram);
+  sendDatagram(datagram);
+
+  EXPECT_TRUE(read().ok());
+  EXPECT_EQ(results_.size(), 2U);
+}
+
+TEST_F(RoutesDumpTests, ignores_other_sequence_numbers) {
+  std::vector<char> datagram;
+  appendRoutes(datagram, 3, kSeq + 1);
+  appendRoutes(datagram, 1);
+  appendDone(datagram);
+  sendDatagram(datagram);
+
+  EXPECT_TRUE(read().ok());
+  EXPECT_EQ(results_.size(), 1U);
+}
+
+// A dump that changed while it was read is still returned.
+TEST_F(RoutesDumpTests, interrupted_dump_keeps_routes) {
+  std::vector<char> datagram;
+  appendRoutes(datagram, 2, kSeq, NLM_F_MULTI | NLM_F_DUMP_INTR);
+  appendDone(datagram);
+  sendDatagram(datagram);
+
+  EXPECT_TRUE(read().ok());
+  EXPECT_EQ(results_.size(), 2U);
+}
+
+// The failure tests also send the end of the dump. Without it, a reader that
+// skips the bad message would still fail, on the timeout.
+
+// An error after some routes must not pass as a complete dump.
+TEST_F(RoutesDumpTests, error_after_routes_fails) {
+  std::vector<char> datagram;
+  appendRoutes(datagram, 2);
+  appendMessage(datagram,
+                makeRouteMessage(AF_INET, {{RTA_DST, bytes({10, 0, 0, 1})}}),
+                NLMSG_ERROR);
+  sendDatagram(datagram);
+  sendDone();
+
+  EXPECT_FALSE(read().ok());
+}
+
+TEST_F(RoutesDumpTests, done_with_error_fails) {
+  std::vector<char> datagram;
+  appendRoutes(datagram, 2);
+  appendDone(datagram, -EMSGSIZE);
+  sendDatagram(datagram);
+
+  EXPECT_FALSE(read().ok());
+}
+
+// These messages are 32 bytes, so the 64 KiB buffer cuts the datagram between
+// two of them and what is left still parses.
+TEST_F(RoutesDumpTests, datagram_larger_than_buffer_fails) {
+  std::vector<char> datagram;
+  for (size_t i = 0; i < 2100; i++) {
+    appendMessage(
+        datagram, makeRouteMessage(AF_INET, {{RTA_DST, {}}}), RTM_NEWROUTE);
+  }
+  ASSERT_EQ(datagram.size(), 2100U * 32U);
+  sendDatagram(datagram);
+  sendDone();
+
+  EXPECT_FALSE(read().ok());
+}
+
+TEST_F(RoutesDumpTests, malformed_length_fails) {
+  std::vector<char> datagram;
+  appendRoutes(datagram, 1);
+  reinterpret_cast<struct nlmsghdr*>(datagram.data())->nlmsg_len = 4096;
+  sendDatagram(datagram);
+  sendDone();
+
+  EXPECT_FALSE(read().ok());
+}
 
 // A truncated RTA_DST at the end of the message passes RTA_OK() with a
 // two-byte payload; the destination read must not run past the message.

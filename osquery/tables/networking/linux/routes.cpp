@@ -12,6 +12,12 @@
 #include <net/if.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <vector>
 
 #include <boost/algorithm/string/trim.hpp>
 
@@ -24,11 +30,12 @@
 namespace osquery {
 namespace tables {
 
-#define MAX_NETLINK_SIZE 64 * 1024
+// The kernel sends a route dump as a series of datagrams of up to 32 KiB each.
+constexpr size_t kNetlinkBufferSize{64 * 1024};
 
 constexpr auto kDefaultIpv6Route = "::";
 constexpr auto kDefaultIpv4Route = "0.0.0.0";
-constexpr unsigned kMaxPollWaitInMS{5000}; // MAX poll wait in milliseconds
+constexpr int kMaxPollWaitInMS{5000}; // MAX poll wait in milliseconds
 
 std::string getNetlinkIP(int family, const char* buffer) {
   char dst[INET6_ADDRSTRLEN] = {0};
@@ -60,80 +67,114 @@ std::string getDefaultRouteIP(int family) {
   }
 }
 
-Status readNetlink(int socket_fd, int seq, char* output, size_t* size) {
-  struct nlmsghdr* nl_hdr = nullptr;
+void genNetlinkRoutes(const struct nlmsghdr* netlink_msg, QueryData& results);
+
+/**
+ * @brief Read a whole route dump from a netlink socket.
+ *
+ * Each datagram is parsed before the next one is received, so the size of the
+ * route table is not limited by the receive buffer.
+ *
+ * @param socket_fd socket the dump was requested on.
+ * @param seq sequence number of the request, other messages are ignored.
+ * @param results rows are appended here, and are incomplete on failure.
+ *
+ * @return success only if the kernel reported the end of the dump.
+ */
+Status readNetlinkRoutes(int socket_fd, __u32 seq, QueryData& results) {
+  std::vector<char> buffer(kNetlinkBufferSize);
   pollfd fds[] = {{socket_fd, POLLIN, 0}};
-  auto start_time_pt = std::chrono::steady_clock::now();
-  do {
-    ssize_t bytes = 0;
-    while (bytes == 0) {
-      auto cur_time_pt = std::chrono::steady_clock::now();
-      auto time_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                              cur_time_pt - start_time_pt)
-                              .count();
-      if (time_elapsed >= kMaxPollWaitInMS) {
-        LOG(WARNING) << "Netlink timeout";
-        return Status(1, "Netlink timeout");
-      }
+  const auto pid = static_cast<__u32>(getpid());
+  bool interrupted = false;
 
-      int poll_status = ::poll(fds, 1, kMaxPollWaitInMS - time_elapsed);
-      if (poll_status == 0) {
-        LOG(WARNING) << "Netlink timeout";
-        return Status(1, "Netlink timeout");
-      } else if (poll_status < 0) {
-        if (errno != EINTR) {
-          LOG(WARNING) << "poll() failed with error " << errno;
-          return Status(1, "poll() failed");
-        }
+  // The limit is on the time without a reply. A limit on the whole dump would
+  // fail on large route tables.
+  auto last_reply = std::chrono::steady_clock::now();
+  while (true) {
+    const auto elapsed =
+        static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - last_reply)
+                             .count());
+    if (elapsed >= kMaxPollWaitInMS) {
+      return Status::failure("Netlink timeout");
+    }
+
+    const int poll_status = ::poll(fds, 1, kMaxPollWaitInMS - elapsed);
+    if (poll_status == 0) {
+      return Status::failure("Netlink timeout");
+    }
+    if (poll_status < 0) {
+      if (errno == EINTR) {
         continue;
       }
+      return Status::failure("poll() failed with error " +
+                             std::to_string(errno));
+    }
 
-      if ((fds[0].revents & POLLIN) == 0) {
+    iovec io_vector{buffer.data(), buffer.size()};
+    msghdr message{};
+    message.msg_iov = &io_vector;
+    message.msg_iovlen = 1;
+    const ssize_t bytes = ::recvmsg(socket_fd, &message, MSG_DONTWAIT);
+    if (bytes < 0) {
+      if (errno == EINTR || errno == EAGAIN) {
         continue;
       }
+      return Status::failure("Could not read from NETLINK, error " +
+                             std::to_string(errno));
+    }
+    if (bytes == 0) {
+      return Status::failure("No data returned from NETLINK");
+    }
+    if ((message.msg_flags & MSG_TRUNC) != 0) {
+      return Status::failure("NETLINK message larger than the read buffer");
+    }
 
-      if (MAX_NETLINK_SIZE - *size >= sizeof(struct nlmsghdr)) {
-        bytes = recv(socket_fd, output, MAX_NETLINK_SIZE - *size, 0);
-        if (bytes < 0) {
-          // Unrecoverable NETLINK error, bail.
-          return Status(1, "Could not read from NETLINK");
+    // Signed: NLMSG_NEXT() subtracts the aligned length, which can be larger
+    // than what is left after the last message.
+    int remaining = static_cast<int>(bytes);
+    const auto* header = reinterpret_cast<const nlmsghdr*>(buffer.data());
+    for (; NLMSG_OK(header, remaining);
+         header = NLMSG_NEXT(header, remaining)) {
+      if (header->nlmsg_seq != seq || header->nlmsg_pid != pid) {
+        continue;
+      }
+      last_reply = std::chrono::steady_clock::now();
+
+      if ((header->nlmsg_flags & NLM_F_DUMP_INTR) != 0) {
+        interrupted = true;
+      }
+
+      if (header->nlmsg_type == NLMSG_ERROR) {
+        return Status::failure("NETLINK returned an error");
+      }
+
+      if (header->nlmsg_type == NLMSG_DONE) {
+        // The kernel reports a dump that failed part way in this payload.
+        int dump_status = 0;
+        if (NLMSG_PAYLOAD(header, 0) >= sizeof(dump_status)) {
+          std::memcpy(&dump_status, NLMSG_DATA(header), sizeof(dump_status));
         }
-      } else {
-        break;
+        if (dump_status < 0) {
+          return Status::failure("NETLINK dump failed with error " +
+                                 std::to_string(-dump_status));
+        }
+        if (interrupted) {
+          LOG(WARNING) << "Routes changed while they were being read, the "
+                          "routes table may be inconsistent";
+        }
+        return Status::success();
+      }
+
+      if (header->nlmsg_type == RTM_NEWROUTE) {
+        genNetlinkRoutes(header, results);
       }
     }
 
-    if (bytes == 0 && *size == 0) {
-      return Status(1, "No data returned from NETLINK");
+    if (remaining > 0) {
+      return Status::failure("Read invalid NETLINK message");
     }
-
-    // Assure valid header response, and not an error type.
-    nl_hdr = (struct nlmsghdr*)output;
-    if (NLMSG_OK(nl_hdr, bytes) == 0 || nl_hdr->nlmsg_type == NLMSG_ERROR) {
-      if (*size) {
-        return Status(0, "Process whatever we received");
-      }
-      return Status(1, "Read invalid NETLINK message");
-    }
-
-    if (static_cast<pid_t>(nl_hdr->nlmsg_seq) != seq ||
-        static_cast<pid_t>(nl_hdr->nlmsg_pid) != getpid()) {
-      continue;
-    }
-
-    if (nl_hdr->nlmsg_type == NLMSG_DONE) {
-      break;
-    }
-
-    *size += bytes;
-    output += bytes;
-
-    if ((nl_hdr->nlmsg_flags & NLM_F_MULTI)) {
-      continue;
-    }
-  } while (true);
-
-  return Status::success();
+  }
 }
 
 void genNetlinkRoutes(const struct nlmsghdr* netlink_msg, QueryData& results) {
@@ -253,46 +294,33 @@ QueryData genRoutes(QueryContext& context) {
     return {};
   }
 
-  // Create netlink message header
-  auto netlink_buffer = (void*)malloc(MAX_NETLINK_SIZE);
-  if (netlink_buffer == nullptr) {
-    close(socket_fd);
-    return {};
-  }
-
-  memset(netlink_buffer, 0, MAX_NETLINK_SIZE);
-  auto netlink_msg = (struct nlmsghdr*)netlink_buffer;
-  netlink_msg->nlmsg_len = NLMSG_LENGTH(sizeof(struct rtmsg));
-  netlink_msg->nlmsg_type = RTM_GETROUTE; // routes from kernel routing table
-  netlink_msg->nlmsg_flags = NLM_F_DUMP | NLM_F_REQUEST | NLM_F_ATOMIC;
-  netlink_msg->nlmsg_seq = 0;
-  netlink_msg->nlmsg_pid = getpid();
+  // A zeroed rtmsg requests the routes of every address family and table
+  struct {
+    nlmsghdr header;
+    rtmsg message;
+  } request{};
+  request.header.nlmsg_len = NLMSG_LENGTH(sizeof(request.message));
+  request.header.nlmsg_type = RTM_GETROUTE; // routes from kernel routing table
+  request.header.nlmsg_flags = NLM_F_DUMP | NLM_F_REQUEST | NLM_F_ATOMIC;
+  request.header.nlmsg_seq = 0;
+  request.header.nlmsg_pid = getpid();
 
   // Send the netlink request to the kernel
-  if (send(socket_fd, netlink_msg, netlink_msg->nlmsg_len, 0) < 0) {
+  if (send(socket_fd, &request, request.header.nlmsg_len, 0) < 0) {
     TLOG << "Cannot write NETLINK request header to socket";
     close(socket_fd);
-    free(netlink_buffer);
     return {};
   }
 
-  // Wrap the read socket to support multi-netlink messages
-  size_t size = 0;
-  if (!readNetlink(socket_fd, 0, (char*)netlink_msg, &size).ok()) {
-    TLOG << "Cannot read NETLINK response from socket";
-    close(socket_fd);
-    free(netlink_buffer);
-    return {};
-  }
-
-  // Treat the netlink response as route information
-  while (NLMSG_OK(netlink_msg, size)) {
-    genNetlinkRoutes(netlink_msg, results);
-    netlink_msg = NLMSG_NEXT(netlink_msg, size);
-  }
-
+  const auto status =
+      readNetlinkRoutes(socket_fd, request.header.nlmsg_seq, results);
   close(socket_fd);
-  free(netlink_buffer);
+  if (!status.ok()) {
+    // Part of the route table would look like a complete one
+    LOG(WARNING) << "Cannot read the route table: " << status.getMessage();
+    return {};
+  }
+
   return results;
 }
 } // namespace tables
