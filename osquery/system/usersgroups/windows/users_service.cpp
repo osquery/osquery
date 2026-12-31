@@ -80,9 +80,9 @@ std::optional<std::vector<std::string>> getRoamingProfileSids() {
 
   reg_handle_t registry_handle(hkey, close_reg_handle);
 
-  // RegEnumKeyW counts the terminating null in the buffer size it is given, so
-  // a subkey name of the maximum 255 characters needs one character more.
-  const auto max_key_length = 255 + 1;
+  // RegEnumKeyExW counts the terminating null in the buffer size it is given,
+  // so a subkey name of the maximum 255 characters needs one character more.
+  const DWORD max_subkey_name_length = 255 + 1;
   DWORD subkeys_count;
   DWORD ret_code;
 
@@ -106,20 +106,28 @@ std::optional<std::vector<std::string>> getRoamingProfileSids() {
     return {};
   }
 
-  std::wstring key_name;
-  key_name.resize(max_key_length);
+  std::wstring subkey_name;
+  subkey_name.resize(max_subkey_name_length);
 
   std::vector<std::string> subkeys_names;
 
   // Process registry subkeys
   for (DWORD i = 0; i < subkeys_count; i++) {
-    ret_code =
-        RegEnumKeyW(registry_handle.get(), i, key_name.data(), max_key_length);
+    DWORD subkey_name_length = max_subkey_name_length;
+    ret_code = RegEnumKeyExW(registry_handle.get(),
+                             i,
+                             subkey_name.data(),
+                             &subkey_name_length,
+                             nullptr,
+                             nullptr,
+                             nullptr,
+                             nullptr);
     if (ret_code != ERROR_SUCCESS) {
       return std::nullopt;
     }
 
-    subkeys_names.emplace_back(wstringToString(key_name));
+    // Convert only the name, not the rest of the fixed-size buffer.
+    subkeys_names.emplace_back(wstringToString(subkey_name.c_str()));
   }
 
   return subkeys_names;
