@@ -164,6 +164,7 @@ function(generateOsqueryUtilsUtilstestsTest)
   set(source_files
     tests/affixes.cpp
     tests/base64.cpp
+    tests/bounds_checks.cpp
     tests/chars.cpp
     tests/map_take.cpp
     tests/property_tree.cpp
