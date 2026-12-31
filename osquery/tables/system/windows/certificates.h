@@ -35,5 +35,9 @@ void parseSystemStoreString(LPCWSTR sysStoreW,
 /// GENERAL_NAME_print uses on the other platforms.
 std::string getSubjectAltNames(const PCERT_INFO& certInfo);
 
+/// Whether the certificate is an authority, by the rules OpenSSL's
+/// X509_check_ca uses on the other platforms.
+bool isCertificateAuthority(const PCERT_INFO& certInfo);
+
 } // namespace tables
 } // namespace osquery

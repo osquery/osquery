@@ -592,6 +592,36 @@ std::string getSubjectAltNames(const PCERT_INFO& certInfo) {
   return join(names, ", ");
 }
 
+bool isCertificateAuthority(const PCERT_INFO& certInfo) {
+  uint32_t keyUsage = 0;
+  auto const hasKeyUsage =
+      CertGetIntendedKeyUsage(CERT_ENCODING,
+                              certInfo,
+                              reinterpret_cast<BYTE*>(&keyUsage),
+                              sizeof(keyUsage)) != FALSE;
+  if (hasKeyUsage && (keyUsage & CERT_KEY_CERT_SIGN_KEY_USAGE) == 0) {
+    return false;
+  }
+
+  auto extension = CertFindExtension(
+      szOID_BASIC_CONSTRAINTS2, certInfo->cExtension, certInfo->rgExtension);
+  if (extension != nullptr) {
+    std::vector<BYTE> buffer;
+    if (!decodeCertExtension(X509_BASIC_CONSTRAINTS2, extension, buffer)) {
+      return false;
+    }
+    return reinterpret_cast<PCERT_BASIC_CONSTRAINTS2_INFO>(buffer.data())
+               ->fCA != FALSE;
+  }
+
+  // Without basic constraints, OpenSSL accepts a key usage that allows signing
+  // certificates, and self-signed version 1 certificates, which predate
+  // extensions. Windows still ships roots of that kind.
+  return hasKeyUsage ||
+         (certInfo->dwVersion == CERT_V1 &&
+          WTHelperCertIsSelfSigned(CERT_ENCODING, certInfo) != FALSE);
+}
+
 void getCertCtxProp(const PCCERT_CONTEXT& certContext,
                     unsigned long propId,
                     std::vector<BYTE>& dataBuff) {
@@ -947,8 +977,8 @@ void addCertRow(PCCERT_CONTEXT certContext,
   r["issuer2"] =
       nameBlobToString(&(certContext->pCertInfo->Issuer), CERT_X500_NAME_STR);
 
-  // TODO(#5654) 1: Find the right API calls to get whether a cert is for a CA
-  r["ca"] = INTEGER(-1);
+  r["ca"] =
+      isCertificateAuthority(certContext->pCertInfo) ? INTEGER(1) : INTEGER(0);
 
   r["self_signed"] =
       WTHelperCertIsSelfSigned(CERT_ENCODING, certContext->pCertInfo)

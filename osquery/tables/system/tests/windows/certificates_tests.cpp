@@ -16,8 +16,10 @@
 #include <osquery/registry/registry.h>
 
 #include <osquery/tables/system/windows/certificates.h>
-#include <osquery/utils/scope_guard.h>
 
+#include "../certificate_authority_cases.h"
+
+#include <memory>
 #include <vector>
 
 namespace osquery {
@@ -163,8 +165,12 @@ TEST_F(CertificatesTablesTest, test_user_classes) {
   EXPECT_EQ(storeName, "Trusted Root Certification Authorities");
 }
 
-/// The subject alternative names of a PEM certificate, through CryptoAPI.
-static std::string subjectAltNamesOf(const char* pem) {
+using UniqueCertContext =
+    std::unique_ptr<const CERT_CONTEXT, decltype(&CertFreeCertificateContext)>;
+
+/// The CryptoAPI context of a PEM certificate, or nullptr if it doesn't parse.
+static UniqueCertContext certificateFromPem(const char* pem) {
+  UniqueCertContext context(nullptr, CertFreeCertificateContext);
   DWORD size = 0;
   if (!CryptStringToBinaryA(pem,
                             0,
@@ -173,7 +179,7 @@ static std::string subjectAltNamesOf(const char* pem) {
                             &size,
                             nullptr,
                             nullptr)) {
-    return "<cannot decode PEM>";
+    return context;
   }
   std::vector<BYTE> der(size);
   if (!CryptStringToBinaryA(pem,
@@ -183,17 +189,19 @@ static std::string subjectAltNamesOf(const char* pem) {
                             &size,
                             nullptr,
                             nullptr)) {
-    return "<cannot decode PEM>";
+    return context;
   }
 
-  auto context =
-      CertCreateCertificateContext(X509_ASN_ENCODING, der.data(), size);
-  if (context == nullptr) {
-    return "<cannot parse certificate>";
-  }
-  auto const free_context =
-      scope_guard::create([context]() { CertFreeCertificateContext(context); });
-  return getSubjectAltNames(context->pCertInfo);
+  context.reset(
+      CertCreateCertificateContext(X509_ASN_ENCODING, der.data(), size));
+  return context;
+}
+
+/// The subject alternative names of a PEM certificate, through CryptoAPI.
+static std::string subjectAltNamesOf(const char* pem) {
+  auto context = certificateFromPem(pem);
+  return context == nullptr ? "<cannot parse certificate>"
+                            : getSubjectAltNames(context->pCertInfo);
 }
 
 TEST_F(CertificatesTablesTest, test_subject_alt_names) {
@@ -204,6 +212,15 @@ TEST_F(CertificatesTablesTest, test_subject_alt_names) {
 TEST_F(CertificatesTablesTest, test_legacy_subject_alt_names) {
   EXPECT_EQ(subjectAltNamesOf(kLegacySubjectAltNamesCertificate),
             "DNS:legacy.example.com");
+}
+
+TEST_F(CertificatesTablesTest, test_certificate_authority) {
+  for (const auto& item : kCertificateAuthorityCases) {
+    SCOPED_TRACE(item.description);
+    auto context = certificateFromPem(item.pem);
+    ASSERT_NE(context, nullptr);
+    EXPECT_EQ(isCertificateAuthority(context->pCertInfo), item.is_ca);
+  }
 }
 
 } // namespace tables

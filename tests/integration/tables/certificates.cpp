@@ -49,7 +49,7 @@ TEST_F(certificates, test_sanity) {
       {"subject2", NormalType},
       {"issuer", NormalType},
       {"issuer2", NormalType},
-      {"ca", IntType},
+      {"ca", IntMinMaxCheck(0, 1)},
       {"self_signed", IntType},
       {"not_valid_before", NormalType},
       {"not_valid_after", NormalType},
