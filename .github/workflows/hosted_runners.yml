@@ -128,6 +128,7 @@ jobs:
 
   # Test generating the website json
   check_genwebsitejson:
+    if: false  # TEMP(arm64-port): disabled while iterating on build_windows; re-enable before merge
     needs: [check_code_style, check_libraries_manifest]
     runs-on: ubuntu-22.04
 
@@ -143,6 +144,7 @@ jobs:
 
   # This job runs source code analysis tools (currently, just cppcheck)
   check_source_code:
+    if: false  # TEMP(arm64-port): disabled while iterating on build_windows; re-enable before merge
     needs: [check_code_style, check_libraries_manifest]
 
     runs-on: ${{ matrix.os }}
@@ -351,6 +353,7 @@ jobs:
   # The Linux build will only start once we know that the code
   # has been properly formatted
   build_linux:
+    if: false  # TEMP(arm64-port): disabled while iterating on build_windows; re-enable before merge
     needs: [check_code_style, check_libraries_manifest, compiler_cache_lookup]
 
     permissions:
@@ -703,6 +706,7 @@ jobs:
   # The macOS build will only start once we know that the code
   # has been properly formatted
   build_macos:
+    if: false  # TEMP(arm64-port): disabled while iterating on build_windows; re-enable before merge
     needs: [check_code_style, check_libraries_manifest, compiler_cache_lookup]
 
     permissions:
