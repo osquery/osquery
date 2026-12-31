@@ -593,12 +593,17 @@ std::string getSubjectAltNames(const PCERT_INFO& certInfo) {
 }
 
 bool isCertificateAuthority(const PCERT_INFO& certInfo) {
+  // A key usage that can't be decoded leaves this at 0, and so allows nothing.
+  // The call fails without an error both then and when there is no key usage,
+  // so look for the extension to tell them apart.
   uint32_t keyUsage = 0;
-  auto const hasKeyUsage =
-      CertGetIntendedKeyUsage(CERT_ENCODING,
-                              certInfo,
-                              reinterpret_cast<BYTE*>(&keyUsage),
-                              sizeof(keyUsage)) != FALSE;
+  CertGetIntendedKeyUsage(CERT_ENCODING,
+                          certInfo,
+                          reinterpret_cast<BYTE*>(&keyUsage),
+                          sizeof(keyUsage));
+  auto const hasKeyUsage = CertFindExtension(szOID_KEY_USAGE,
+                                             certInfo->cExtension,
+                                             certInfo->rgExtension) != nullptr;
   if (hasKeyUsage && (keyUsage & CERT_KEY_CERT_SIGN_KEY_USAGE) == 0) {
     return false;
   }
