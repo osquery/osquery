@@ -277,6 +277,11 @@ class Client {
 
   ~Client() {
     closeSocket();
+    timer_.cancel();
+    r_.cancel();
+    ioc_.restart();
+    // Drain cancellation handlers while their captured Client is still alive.
+    ioc_.run();
   }
 
  private:
