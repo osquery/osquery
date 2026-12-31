@@ -51,8 +51,12 @@ void unmetafyZshCommand(std::string& command) {
 }
 
 // The history files belong to the users, who can write lines of any length.
-// Parsing them with std::regex takes a few hundred bytes of memory for each
-// byte of the line, so the two timestamp formats are parsed by hand.
+// Lines are cut at this length, so that they can't use up the memory of the
+// worker.
+constexpr std::size_t kMaxLineLength = 1024 * 1024;
+
+// Parsing the lines with std::regex takes a few hundred bytes of memory for
+// each byte, so the two timestamp formats are parsed by hand.
 
 /// Removes the digits at the start of `text` and returns them.
 std::string_view takeDigits(std::string_view& text) {
@@ -117,7 +121,9 @@ bool parseZshEntry(std::string_view line,
 } // namespace
 
 struct HistoryState {
+  /// The line that is being read, at most kMaxLineLength bytes of it
   std::string content;
+  bool truncated{false};
   std::string prev_bash_timestamp;
 };
 
@@ -134,7 +140,8 @@ void genShellHistoryFromFile(
     std::string zsh_timestamp;
     std::string zsh_command;
 
-    if (history_state.prev_bash_timestamp.empty() &&
+    // If the line was cut, there can be something else after the digits
+    if (!history_state.truncated && history_state.prev_bash_timestamp.empty() &&
         parseBashTimestamp(line, history_state.prev_bash_timestamp)) {
       return;
     }
@@ -163,24 +170,26 @@ void genShellHistoryFromFile(
   };
 
   auto parseChunk = [&history_state, &parseLine](std::string_view buffer) {
-    // There are no newlines in what is left of the earlier chunks
-    auto new_content = history_state.content.size();
-    history_state.content += buffer;
+    while (!buffer.empty()) {
+      auto newline = buffer.find('\n');
+      auto part = buffer.substr(0, newline);
 
-    // Search for newlines and parse each.
-    size_t last_newline = 0;
-    auto newline = history_state.content.find('\n', new_content);
-    while (newline != std::string::npos) {
-      auto line =
-          history_state.content.substr(last_newline, newline - last_newline);
-      parseLine(line);
+      auto room = kMaxLineLength - history_state.content.size();
+      history_state.content += part.substr(0, room);
+      if (part.size() > room) {
+        history_state.truncated = true;
+      }
 
-      last_newline = newline + 1;
-      newline = history_state.content.find('\n', last_newline);
+      if (newline == std::string_view::npos) {
+        // The line continues in the next chunk
+        break;
+      }
+
+      parseLine(history_state.content);
+      history_state.content.clear();
+      history_state.truncated = false;
+      buffer.remove_prefix(newline + 1);
     }
-
-    // We need to buffer the end of the string.
-    history_state.content.erase(0, last_newline);
   };
 
   if (!readFile(history_file, parseChunk)) {

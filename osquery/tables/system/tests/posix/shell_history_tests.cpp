@@ -36,10 +36,6 @@ TEST_F(ShellHistoryTests, timestamp_formats) {
       fs::unique_path("osquery.shell_history_tests.timestamps.%%%%-%%%%");
   ASSERT_TRUE(fs::create_directory(directory));
 
-  // Much longer than any real line, but a user can write them
-  const std::string long_command(4 * 1024 * 1024, 'a');
-  const std::string long_number(4 * 1024 * 1024, '1');
-
   struct Entry {
     std::string line;
     std::string time;
@@ -54,12 +50,12 @@ TEST_F(ShellHistoryTests, timestamp_formats) {
       {":          12345678901:0;ten spaces", "12345678901", "ten spaces"},
       {": 1:0;", "1", ""},
       {": 1:0;a;b:2:3;c", "1", "a;b:2:3;c"},
-      {": 1:0;" + long_command, "1", long_command},
+      {": 1:0;a\rb", "1", "a\rb"},
+      {": 1:0;Windows line ending\r", "1", "Windows line ending\r"},
       // These are not timestamps
       {"#", "0", "#"},
       {"# 1234567890", "0", "# 1234567890"},
       {"#1234567890 ", "0", "#1234567890 "},
-      {"#" + long_number + "x", "0", "#" + long_number + "x"},
       {":           1:0;eleven spaces", "0", ":           1:0;eleven spaces"},
       {": 123456789012:0;too long", "0", ": 123456789012:0;too long"},
       {": :0;no timestamp", "0", ": :0;no timestamp"},
@@ -88,10 +84,75 @@ TEST_F(ShellHistoryTests, timestamp_formats) {
 
   ASSERT_EQ(results.size(), entries.size());
   for (size_t i = 0; i < entries.size(); ++i) {
-    auto name = entries[i].line.substr(0, 40);
-    EXPECT_EQ(results[i]["time"], entries[i].time) << name;
+    EXPECT_EQ(results[i]["time"], entries[i].time) << entries[i].line;
+    EXPECT_EQ(results[i]["command"], entries[i].command);
+  }
+}
+
+TEST_F(ShellHistoryTests, long_lines_are_cut) {
+  std::vector<DynamicTableRowHolder> results;
+  auto predicate = [&results](DynamicTableRowHolder& r) {
+    results.push_back(std::move(r));
+  };
+
+  auto directory =
+      fs::temp_directory_path() /
+      fs::unique_path("osquery.shell_history_tests.long_lines.%%%%-%%%%");
+  ASSERT_TRUE(fs::create_directory(directory));
+
+  const std::size_t limit = 1024 * 1024;
+  const std::string text(4 * limit, 'a');
+  const std::string digits(4 * limit, '1');
+
+  struct Entry {
+    std::string name;
+    std::string line;
+    std::string time;
+    std::string command;
+  };
+  const std::vector<Entry> entries = {
+      {"longest", text.substr(0, limit), "0", text.substr(0, limit)},
+      {"one more", text.substr(0, limit + 1), "0", text.substr(0, limit)},
+      {"after a cut line", "ls", "0", "ls"},
+      {"bash command", "#1\n" + text, "1", text.substr(0, limit)},
+      {"zsh command", ": 1:0;" + text, "1", text.substr(0, limit - 6)},
+      // The digits that are left are not a timestamp for the next line
+      {"digits",
+       "#" + digits.substr(0, limit - 1) + "x",
+       "0",
+       "#" + digits.substr(0, limit - 1)},
+      {"after the digits", "ls", "0", "ls"},
+      {"zsh digits",
+       ": 1:" + digits + ";a",
+       "0",
+       ": 1:" + digits.substr(0, limit - 4)},
+      {"no newline at the end",
+       "#" + digits,
+       "0",
+       "#" + digits.substr(1, limit - 1)},
+  };
+
+  {
+    auto filepath = directory / ".bash_history";
+    auto fout =
+        std::ofstream(filepath.native(), std::ios::out | std::ios::binary);
+    for (size_t i = 0; i < entries.size(); ++i) {
+      fout << (i == 0 ? "" : "\n") << entries[i].line;
+    }
+  }
+
+  genShellHistoryForUser(std::to_string(geteuid()),
+                         std::to_string(getegid()),
+                         directory.native(),
+                         predicate);
+  fs::remove_all(directory);
+
+  ASSERT_EQ(results.size(), entries.size());
+  for (size_t i = 0; i < entries.size(); ++i) {
+    EXPECT_EQ(results[i]["time"], entries[i].time) << entries[i].name;
     // Compared like this because the long ones shouldn't be printed
-    EXPECT_TRUE(results[i]["command"] == entries[i].command) << name;
+    EXPECT_TRUE(results[i]["command"] == entries[i].command)
+        << entries[i].name << ": " << results[i]["command"].size() << " bytes";
   }
 }
 
