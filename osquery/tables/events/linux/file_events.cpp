@@ -16,9 +16,12 @@
 #include <osquery/events/linux/inotify.h>
 #include <osquery/logger/logger.h>
 #include <osquery/registry/registry_factory.h>
-#include <osquery/tables/events/event_utils.h>
+#include <osquery/tables/events/linux/file_events.h>
 
 namespace osquery {
+
+/// How often at most a file that keeps being written is hashed again.
+constexpr std::uint64_t kModifyRehashInterval = 30;
 
 /**
  * @brief Track time, action changes to /etc/passwd
@@ -43,7 +46,32 @@ class FileEventSubscriber : public EventSubscriber<INotifyEventPublisher> {
    * @return Was the callback successful.
    */
   Status Callback(const ECRef& ec, const SCRef& sc);
+
+ private:
+  /// Rehash limiter for files still being written.
+  FilePathRateLimiter rehash_limiter_{kModifyRehashInterval};
 };
+
+/// Whether this event should hash its path: on creation, on close, or at
+/// most once per interval while the file keeps being written.
+bool fileEventShouldHash(const std::string& action,
+                         uint32_t mask,
+                         const std::string& path,
+                         FilePathRateLimiter& limiter) {
+  if (action == "CREATED") {
+    limiter.record(path);
+    return true;
+  }
+  if (action != "UPDATED") {
+    return false;
+  }
+  if (mask & IN_CLOSE_WRITE) {
+    limiter.record(path);
+    return true;
+  }
+  // A write in progress: hash again at most once per interval.
+  return limiter.allow(path);
+}
 
 /**
  * @brief EventSubscribers must register so their init method is called.
@@ -114,10 +142,21 @@ Status FileEventSubscriber::Callback(const ECRef& ec, const SCRef& sc) {
   r["category"] = sc->category;
   r["transaction_id"] = INTEGER(ec->event->cookie);
 
+  if (ec->action == "DELETED" || ec->action == "MOVED_FROM") {
+    // The path no longer holds the content that was hashed; drop it so
+    // the limiter does not keep it around.
+    rehash_limiter_.forget(ec->path);
+  }
+
   if ((sc->mask & kFileAccessMasks) != kFileAccessMasks) {
-    // Add hashing and 'join' against the file table for stat-information.
+    // Hash on creation and on close; hashing a file on every write that
+    // stays open would dominate the publisher, so a write in progress is
+    // hashed again at most once per rehash interval.
     decorateFileEvent(
-        ec->path, (ec->action == "CREATED" || ec->action == "UPDATED"), r);
+        ec->path,
+        fileEventShouldHash(
+            ec->action, ec->event->mask, ec->path, rehash_limiter_),
+        r);
   } else {
     // The access event on Linux would generate additional events if hashed.
     decorateFileEvent(ec->path, false, r);

@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <chrono>
 #include <filesystem>
 
 #include <osquery/filesystem/filesystem.h>
@@ -80,5 +81,60 @@ void decorateFileEvent(const std::string& path, bool hash, Row& r) {
     // Alternatively if hashing wasn't needed hashed is a 0.
     r["hashed"] = "0";
   }
+}
+
+namespace {
+
+/// The default limiter clock, as seconds. Steady, not wall time, so the
+/// interval does not jump when the system clock is adjusted.
+std::int64_t limiterClock() {
+  return std::chrono::duration_cast<std::chrono::seconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+} // namespace
+
+FilePathRateLimiter::FilePathRateLimiter(std::uint64_t interval_seconds)
+    : FilePathRateLimiter(interval_seconds, limiterClock) {}
+
+FilePathRateLimiter::FilePathRateLimiter(std::uint64_t interval_seconds,
+                                         Clock clock)
+    : interval_(interval_seconds), clock_(std::move(clock)) {}
+
+void FilePathRateLimiter::sweep(std::int64_t now) {
+  // An entry older than the interval behaves exactly like a missing one;
+  // drop them so paths that stop appearing do not accumulate. The sweep
+  // itself runs at most once per interval.
+  if (now - last_sweep_ < static_cast<std::int64_t>(interval_)) {
+    return;
+  }
+  last_sweep_ = now;
+  for (auto it = last_.begin(); it != last_.end();) {
+    if (now - it->second >= static_cast<std::int64_t>(interval_)) {
+      it = last_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+bool FilePathRateLimiter::allow(const std::string& path) {
+  const auto now = clock_();
+  sweep(now);
+
+  auto it = last_.find(path);
+  if (it != last_.end() &&
+      now - it->second < static_cast<std::int64_t>(interval_)) {
+    return false;
+  }
+  last_[path] = now;
+  return true;
+}
+
+void FilePathRateLimiter::record(const std::string& path) {
+  const auto now = clock_();
+  sweep(now);
+  last_[path] = now;
 }
 } // namespace osquery
