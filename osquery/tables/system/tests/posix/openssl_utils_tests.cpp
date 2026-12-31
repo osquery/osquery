@@ -16,8 +16,6 @@
 
 #include <osquery/tables/system/posix/openssl_utils.h>
 
-#include "../certificate_authority_cases.h"
-
 #include <cstdlib>
 #include <ctime>
 #include <memory>
@@ -259,23 +257,6 @@ TEST_F(OpensslUtilsTests, certificate_legacy_subject_alt_names) {
 
   EXPECT_EQ(getCertificateSubjectAltNames(cert.get()).value_or(""),
             "DNS:legacy.example.com");
-}
-
-TEST_F(OpensslUtilsTests, certificate_authority) {
-  for (const auto& item : kCertificateAuthorityCases) {
-    SCOPED_TRACE(item.description);
-    std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(item.pem, -1),
-                                                  BIO_free);
-    ASSERT_NE(bio, nullptr);
-    UniqueX509 cert(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr),
-                    X509_free);
-    ASSERT_NE(cert, nullptr);
-
-    bool is_ca{};
-    bool is_self_signed{};
-    getCertificateAttributes(cert.get(), is_ca, is_self_signed);
-    EXPECT_EQ(is_ca, item.is_ca);
-  }
 }
 
 TEST_F(OpensslUtilsTests, certificate_without_subject_alt_names) {

@@ -74,6 +74,10 @@ TEST_F(certificates, test_sanity) {
   }
 
   validate_rows(data, row_map);
+
+  // Every platform ships root certificates
+  EXPECT_FALSE(
+      execute_query("select 1 from certificates where ca = 1").empty());
 }
 
 TEST_F(certificates, test_certificate_common_name) {
