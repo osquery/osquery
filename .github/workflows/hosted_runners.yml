@@ -1277,16 +1277,30 @@ jobs:
         echo "SCCACHE_DIR=$base_dir\$rel_sccache_path" >> $env:GITHUB_ENV
 
 
+    # Locate Visual Studio with vswhere rather than hardcoding its path,
+    # since the edition and version installed differ between runner images
     - name: Setup the VC arch
       shell: powershell
       id: vc_arch
       run: |
-        $arch = switch ("${{ matrix.bitness }}")
+        $arch, $component = switch ("${{ matrix.bitness }}")
         {
-            "64" { "x64" }
-            "arm64" { "arm64" }
+            "64" { "x64", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64" }
+            "arm64" { "arm64", "Microsoft.VisualStudio.Component.VC.Tools.ARM64" }
         }
+
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs_path = & $vswhere -latest -products * -requires $component -property installationPath
+        $vcvarsall = "$vs_path\VC\Auxiliary\Build\vcvarsall.bat"
+
+        if (-not $vs_path -or -not (Test-Path $vcvarsall)) {
+          & $vswhere -all -products * -format text
+          throw "Could not find a Visual Studio installation with $component"
+        }
+
+        echo "Using $vcvarsall"
         echo "VC_ARCH=$arch" >> $env:GITHUB_OUTPUT
+        echo "VCVARSALL=$vcvarsall" >> $env:GITHUB_ENV
 
     # Symbolic links are supported by default on Linux and macOS. On
     # Windows, we have to enable them explicitly. They are used to
@@ -1428,7 +1442,7 @@ jobs:
       working-directory: ${{ steps.build_paths.outputs.BINARY }}
 
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ steps.vc_arch.outputs.VC_ARCH }}
+        call "%VCVARSALL%" ${{ steps.vc_arch.outputs.VC_ARCH }} || exit /b 1
         @echo on
 
         cmake -G Ninja ^
@@ -1465,7 +1479,7 @@ jobs:
       working-directory: ${{ steps.build_paths.outputs.BINARY }}
 
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ steps.vc_arch.outputs.VC_ARCH }}
+        call "%VCVARSALL%" ${{ steps.vc_arch.outputs.VC_ARCH }} || exit /b 1
         @echo on
 
         sccache.exe --zero-stats
@@ -1536,7 +1550,7 @@ jobs:
       working-directory: ${{ steps.build_paths.outputs.BINARY }}
       shell: cmd
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ steps.vc_arch.outputs.VC_ARCH }}
+        call "%VCVARSALL%" ${{ steps.vc_arch.outputs.VC_ARCH }} || exit /b 1
         @echo on
         if not defined CTEST_PARALLEL_LEVEL set "CTEST_PARALLEL_LEVEL=%NUMBER_OF_PROCESSORS%"
         ctest --build-nocmake -C Release --output-on-failure
@@ -1554,7 +1568,7 @@ jobs:
       shell: cmd
 
       run: |
-        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ steps.vc_arch.outputs.VC_ARCH }}
+        call "%VCVARSALL%" ${{ steps.vc_arch.outputs.VC_ARCH }} || exit /b 1
         @echo on
 
         7z ^
