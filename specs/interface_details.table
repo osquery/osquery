@@ -4,7 +4,7 @@ schema([
     Column("interface", TEXT, "Interface name"),
     Column("mac", TEXT, "MAC of interface (optional)", collate="nocase"),
     Column("type", INTEGER, "Interface type (includes virtual)"),
-    Column("mtu", INTEGER, "Network MTU"),
+    Column("mtu", BIGINT, "Network MTU"),
     Column("metric", INTEGER, "Metric based on the speed of the interface"),
     Column("flags", INTEGER, "Flags (netdevice) for the device"),
     Column("ipackets", BIGINT, "Input packets"),
