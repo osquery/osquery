@@ -70,11 +70,6 @@ bool Client::isCurrentOperation(std::uint64_t generation) const {
 void Client::callNetworkOperation(std::function<void(std::uint64_t)> callback) {
   const auto operation_generation = beginNetworkOperation();
   network_operation_completed_ = false;
-  if (client_options_.timeout_) {
-    timer_.async_wait(makeGenerationGuardedHandler(
-        operation_generation,
-        [this](boost::system::error_code const& ec) { timeoutHandler(ec); }));
-  }
 
   callback(operation_generation);
 
@@ -90,13 +85,11 @@ void Client::callNetworkOperation(std::function<void(std::uint64_t)> callback) {
   if (!network_operation_completed_ && ec_ != boost::asio::error::timed_out) {
     ec_ = boost::asio::error::operation_aborted;
   }
-  if (ec_ == boost::asio::error::timed_out) {
-    ioc_.run_for(std::chrono::milliseconds(200));
-  }
   ioc_.restart();
 }
 
-void Client::cancelTimerAndSetError(boost::system::error_code const& ec) {
+void Client::setErrorAndCompleteNetworkOperation(
+    boost::system::error_code const& ec) {
   network_operation_completed_ = true;
 
   if (ec_ != boost::asio::error::timed_out) {
@@ -146,15 +139,15 @@ void Client::timeoutHandler(boost::system::error_code const& ec) {
 
 void Client::connectHandler(boost::system::error_code const& ec,
                             boost::asio::ip::tcp::endpoint const&) {
-  cancelTimerAndSetError(ec);
+  setErrorAndCompleteNetworkOperation(ec);
 }
 
 void Client::handshakeHandler(boost::system::error_code const& ec) {
-  cancelTimerAndSetError(ec);
+  setErrorAndCompleteNetworkOperation(ec);
 }
 
 void Client::writeHandler(boost::system::error_code const& ec, size_t) {
-  cancelTimerAndSetError(ec);
+  setErrorAndCompleteNetworkOperation(ec);
 }
 
 void Client::readHandler(boost::system::error_code const& ec, size_t) {
@@ -476,8 +469,15 @@ bool Client::initHTTPRequest(Request& req) {
 
 Response Client::sendHTTPRequest(Request& req) {
   ec_.clear();
+  const auto request_generation = ++request_generation_;
   if (client_options_.timeout_) {
     timer_.expires_after(std::chrono::seconds(client_options_.timeout_));
+    timer_.async_wait(
+        [this, request_generation](boost::system::error_code const& ec) {
+          if (request_generation == request_generation_) {
+            timeoutHandler(ec);
+          }
+        });
   }
 
   size_t redirect_attempts = 0;

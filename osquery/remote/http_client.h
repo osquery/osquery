@@ -377,12 +377,8 @@ class Client {
     };
   }
 
-  /**
-   * @brief Used in callbacks to cancel timers and set ec_.
-   *
-   * Note that one side-effect is ec_ will be overwritten.
-   */
-  void cancelTimerAndSetError(boost::system::error_code const& ec);
+  /// Record the error and mark the active network operation complete.
+  void setErrorAndCompleteNetworkOperation(boost::system::error_code const& ec);
 
   /**
    * @brief Decompress gzip-compressed HTTP response if needed.
@@ -402,6 +398,7 @@ class Client {
   bool network_operation_completed_{false};
   bool new_client_options_{true};
   std::uint64_t operation_generation_{0U};
+  std::uint64_t request_generation_{0U};
 };
 
 /**
