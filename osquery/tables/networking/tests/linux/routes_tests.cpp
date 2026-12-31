@@ -25,7 +25,11 @@ namespace osquery {
 namespace tables {
 
 void genNetlinkRoutes(const struct nlmsghdr* netlink_msg, QueryData& results);
-Status readNetlinkRoutes(int socket_fd, __u32 seq, QueryData& results);
+Status readNetlinkRoutes(int socket_fd,
+                         __u32 seq,
+                         QueryData& results,
+                         bool& interrupted);
+Status dumpNetlinkRoutes(int socket_fd, QueryData& results);
 
 namespace {
 
@@ -132,14 +136,16 @@ class RoutesDumpTests : public testing::Test {
     }
   }
 
-  static void appendDone(std::vector<char>& datagram, int dump_status = 0) {
+  static void appendDone(std::vector<char>& datagram,
+                         int dump_status = 0,
+                         __u32 seq = kSeq) {
     std::vector<char> message(NLMSG_LENGTH(sizeof(dump_status)), '\0');
     struct nlmsghdr header;
     memset(&header, 0, sizeof(header));
     header.nlmsg_len = static_cast<__u32>(message.size());
     memcpy(message.data(), &header, sizeof(header));
     memcpy(message.data() + NLMSG_HDRLEN, &dump_status, sizeof(dump_status));
-    appendMessage(datagram, message, NLMSG_DONE);
+    appendMessage(datagram, message, NLMSG_DONE, seq);
   }
 
   void sendDone() {
@@ -153,8 +159,27 @@ class RoutesDumpTests : public testing::Test {
               static_cast<ssize_t>(datagram.size()));
   }
 
+  // Queues a whole dump, as the reply to the request with this number.
+  void sendDump(__u32 seq, size_t routes, int flags = NLM_F_MULTI) {
+    std::vector<char> datagram;
+    appendRoutes(datagram, routes, seq, flags);
+    appendDone(datagram, 0, seq);
+    sendDatagram(datagram);
+  }
+
+  // Number of dump requests the reader sent.
+  size_t countRequests() {
+    size_t count = 0;
+    char request[256];
+    while (recv(fds_[1], request, sizeof(request), MSG_DONTWAIT) > 0) {
+      count++;
+    }
+    return count;
+  }
+
   Status read() {
-    return readNetlinkRoutes(fds_[0], kSeq, results_);
+    bool interrupted = false;
+    return readNetlinkRoutes(fds_[0], kSeq, results_, interrupted);
   }
 
   int fds_[2]{-1, -1};
@@ -201,15 +226,25 @@ TEST_F(RoutesDumpTests, ignores_other_sequence_numbers) {
   EXPECT_EQ(results_.size(), 1U);
 }
 
-// A dump that changed while it was read is still returned.
-TEST_F(RoutesDumpTests, interrupted_dump_keeps_routes) {
-  std::vector<char> datagram;
-  appendRoutes(datagram, 2, kSeq, NLM_F_MULTI | NLM_F_DUMP_INTR);
-  appendDone(datagram);
-  sendDatagram(datagram);
+// Routes changed during the first dump, so only the second one counts.
+TEST_F(RoutesDumpTests, interrupted_dump_is_read_again) {
+  sendDump(1, 2, NLM_F_MULTI | NLM_F_DUMP_INTR);
+  sendDump(2, 1);
 
-  EXPECT_TRUE(read().ok());
+  EXPECT_TRUE(dumpNetlinkRoutes(fds_[0], results_).ok());
+  EXPECT_EQ(results_.size(), 1U);
+  EXPECT_EQ(countRequests(), 2U);
+}
+
+// Routes that never stop changing must not leave the table empty.
+TEST_F(RoutesDumpTests, last_interrupted_dump_is_kept) {
+  for (__u32 seq = 1; seq <= 4; seq++) {
+    sendDump(seq, 2, NLM_F_MULTI | NLM_F_DUMP_INTR);
+  }
+
+  EXPECT_TRUE(dumpNetlinkRoutes(fds_[0], results_).ok());
   EXPECT_EQ(results_.size(), 2U);
+  EXPECT_EQ(countRequests(), 3U);
 }
 
 // The failure tests also send the end of the dump. Without it, a reader that
@@ -260,6 +295,19 @@ TEST_F(RoutesDumpTests, malformed_length_fails) {
   sendDone();
 
   EXPECT_FALSE(read().ok());
+}
+
+// Without the length check, the fields of the next message are read as a route.
+TEST_F(RoutesDumpTests, route_without_payload_fails) {
+  std::vector<char> message(NLMSG_HDRLEN, '\0');
+  reinterpret_cast<struct nlmsghdr*>(message.data())->nlmsg_len = NLMSG_HDRLEN;
+  std::vector<char> datagram;
+  appendMessage(datagram, message, RTM_NEWROUTE);
+  appendDone(datagram);
+  sendDatagram(datagram);
+
+  EXPECT_FALSE(read().ok());
+  EXPECT_TRUE(results_.empty());
 }
 
 // A truncated RTA_DST at the end of the message passes RTA_OK() with a

@@ -36,6 +36,7 @@ constexpr size_t kNetlinkBufferSize{64 * 1024};
 constexpr auto kDefaultIpv6Route = "::";
 constexpr auto kDefaultIpv4Route = "0.0.0.0";
 constexpr int kMaxPollWaitInMS{5000}; // MAX poll wait in milliseconds
+constexpr __u32 kMaxDumpAttempts{3};
 
 std::string getNetlinkIP(int family, const char* buffer) {
   char dst[INET6_ADDRSTRLEN] = {0};
@@ -78,14 +79,19 @@ void genNetlinkRoutes(const struct nlmsghdr* netlink_msg, QueryData& results);
  * @param socket_fd socket the dump was requested on.
  * @param seq sequence number of the request, other messages are ignored.
  * @param results rows are appended here, and are incomplete on failure.
+ * @param interrupted set if routes changed during the dump, which can leave
+ * some out or repeat them.
  *
  * @return success only if the kernel reported the end of the dump.
  */
-Status readNetlinkRoutes(int socket_fd, __u32 seq, QueryData& results) {
+Status readNetlinkRoutes(int socket_fd,
+                         __u32 seq,
+                         QueryData& results,
+                         bool& interrupted) {
   std::vector<char> buffer(kNetlinkBufferSize);
   pollfd fds[] = {{socket_fd, POLLIN, 0}};
   const auto pid = static_cast<__u32>(getpid());
-  bool interrupted = false;
+  interrupted = false;
 
   // The limit is on the time without a reply. A limit on the whole dump would
   // fail on large route tables.
@@ -159,14 +165,14 @@ Status readNetlinkRoutes(int socket_fd, __u32 seq, QueryData& results) {
           return Status::failure("NETLINK dump failed with error " +
                                  std::to_string(-dump_status));
         }
-        if (interrupted) {
-          LOG(WARNING) << "Routes changed while they were being read, the "
-                          "routes table may be inconsistent";
-        }
         return Status::success();
       }
 
       if (header->nlmsg_type == RTM_NEWROUTE) {
+        // NLMSG_OK() only checks the netlink header.
+        if (header->nlmsg_len < NLMSG_LENGTH(sizeof(rtmsg))) {
+          return Status::failure("NETLINK route message is too short");
+        }
         genNetlinkRoutes(header, results);
       }
     }
@@ -175,6 +181,47 @@ Status readNetlinkRoutes(int socket_fd, __u32 seq, QueryData& results) {
       return Status::failure("Read invalid NETLINK message");
     }
   }
+}
+
+/**
+ * @brief Request a route dump, again if routes changed while it was read.
+ *
+ * On a host where routes change all the time every attempt can be interrupted,
+ * so the last one is kept with a warning instead of returning no routes.
+ */
+Status dumpNetlinkRoutes(int socket_fd, QueryData& results) {
+  // A zeroed rtmsg requests the routes of every address family and table
+  struct {
+    nlmsghdr header;
+    rtmsg message;
+  } request{};
+  request.header.nlmsg_len = NLMSG_LENGTH(sizeof(request.message));
+  request.header.nlmsg_type = RTM_GETROUTE; // routes from kernel routing table
+  request.header.nlmsg_flags = NLM_F_DUMP | NLM_F_REQUEST | NLM_F_ATOMIC;
+  request.header.nlmsg_pid = getpid();
+
+  bool interrupted = true;
+  for (__u32 attempt = 1; interrupted && attempt <= kMaxDumpAttempts;
+       attempt++) {
+    results.clear();
+    request.header.nlmsg_seq = attempt;
+    if (send(socket_fd, &request, request.header.nlmsg_len, 0) < 0) {
+      return Status::failure("Could not write to NETLINK, error " +
+                             std::to_string(errno));
+    }
+
+    const auto status =
+        readNetlinkRoutes(socket_fd, attempt, results, interrupted);
+    if (!status.ok()) {
+      return status;
+    }
+  }
+
+  if (interrupted) {
+    LOG(WARNING) << "Routes kept changing while they were being read, the "
+                    "routes table may be inconsistent";
+  }
+  return Status::success();
 }
 
 void genNetlinkRoutes(const struct nlmsghdr* netlink_msg, QueryData& results) {
@@ -294,26 +341,7 @@ QueryData genRoutes(QueryContext& context) {
     return {};
   }
 
-  // A zeroed rtmsg requests the routes of every address family and table
-  struct {
-    nlmsghdr header;
-    rtmsg message;
-  } request{};
-  request.header.nlmsg_len = NLMSG_LENGTH(sizeof(request.message));
-  request.header.nlmsg_type = RTM_GETROUTE; // routes from kernel routing table
-  request.header.nlmsg_flags = NLM_F_DUMP | NLM_F_REQUEST | NLM_F_ATOMIC;
-  request.header.nlmsg_seq = 0;
-  request.header.nlmsg_pid = getpid();
-
-  // Send the netlink request to the kernel
-  if (send(socket_fd, &request, request.header.nlmsg_len, 0) < 0) {
-    TLOG << "Cannot write NETLINK request header to socket";
-    close(socket_fd);
-    return {};
-  }
-
-  const auto status =
-      readNetlinkRoutes(socket_fd, request.header.nlmsg_seq, results);
+  const auto status = dumpNetlinkRoutes(socket_fd, results);
   close(socket_fd);
   if (!status.ok()) {
     // Part of the route table would look like a complete one
