@@ -1211,7 +1211,28 @@ jobs:
       matrix:
         build_type: [Release]
         bitness: [64, arm64]
-        os: [windows-2022]
+        # Each architecture builds natively on its own runner, so that
+        # the tests can run on the arm64 build too.
+        include:
+          - bitness: 64
+            os: windows-2022
+            python_arch: x64
+            expected_machine: "8664"
+            sccache_target: x86_64-pc-windows-msvc
+            sccache_sha256: 28be8c61f6b2c89b9eb2869f6af7f78e6f992e78a8abae0ce855fcc129cbeac1
+            ninja_version: 1.10.0
+            ninja_archive: ninja-win.zip
+            ninja_sha256: 919fd158c16bf135e8a850bb4046ec1ce28a7439ee08b977cd0b7f6b3463d178
+          - bitness: arm64
+            os: windows-11-arm
+            python_arch: arm64
+            expected_machine: "AA64"
+            sccache_target: aarch64-pc-windows-msvc
+            sccache_sha256: 66d20f1ea5e29f4f309136323635b864e1d8f0a8b587abbc22271bc22d439a5a
+            # 1.10.0 has no arm64 build
+            ninja_version: 1.13.2
+            ninja_archive: ninja-winarm64.zip
+            ninja_sha256: e52f0bdef9dfb1003229dbd6508a508c4073fd017247002adc66e5e806cb0391
 
     steps:
     - name: Select the build job count
@@ -1263,7 +1284,7 @@ jobs:
         $arch = switch ("${{ matrix.bitness }}")
         {
             "64" { "x64" }
-            "arm64" { "x64_arm64" }
+            "arm64" { "arm64" }
         }
         echo "VC_ARCH=$arch" >> $env:GITHUB_OUTPUT
 
@@ -1328,11 +1349,11 @@ jobs:
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: "3.13.x"
-        architecture: x64
+        architecture: ${{ matrix.python_arch }}
 
-    # The runners will likely have both the x86 and x64 versions of
-    # Python but we always need the 64-bit one regardless of which
-    # architecture we are building for.
+    # The runners may have several architectures of Python installed,
+    # and we need the one matching the runner, since the tests load
+    # native modules (pywin32, psutil) into it.
     #
     # The setup-python action should have put the right Python version
     # in the PATH variable for us, so locate the installation directory
@@ -1366,10 +1387,10 @@ jobs:
       shell: powershell
       run: |
         $version = "0.19.0"
-        $directory_name = "sccache-v${version}-x86_64-pc-windows-msvc"
+        $directory_name = "sccache-v${version}-${{ matrix.sccache_target }}"
         $archive_name = "${directory_name}.zip"
         $url = "https://github.com/mozilla/sccache/releases/download/v${version}/${archive_name}"
-        $expected_sha256 = "28be8c61f6b2c89b9eb2869f6af7f78e6f992e78a8abae0ce855fcc129cbeac1"
+        $expected_sha256 = "${{ matrix.sccache_sha256 }}"
 
         (New-Object System.Net.WebClient).DownloadFile($url, $archive_name)
         if ((Get-FileHash $archive_name -Algorithm SHA256).Hash -ne $expected_sha256) {
@@ -1387,12 +1408,17 @@ jobs:
       working-directory: ${{ steps.build_paths.outputs.DOWNLOADS }}
       shell: powershell
       run: |
-        $long_version = "1.10.0"
+        $long_version = "${{ matrix.ninja_version }}"
 
-        $archive_name = "ninja-win.zip"
+        $archive_name = "${{ matrix.ninja_archive }}"
         $url = $("https://github.com/ninja-build/ninja/releases/download/v" + $long_version + "/" + $archive_name)
+        $expected_sha256 = "${{ matrix.ninja_sha256 }}"
 
         (New-Object System.Net.WebClient).DownloadFile($url, $archive_name)
+        if ((Get-FileHash $archive_name -Algorithm SHA256).Hash -ne $expected_sha256) {
+          throw "ninja archive SHA256 mismatch"
+        }
+
         7z x -o${{ steps.build_paths.outputs.INSTALL }}\ninja -y $archive_name
 
         echo "${{ steps.build_paths.outputs.INSTALL }}\ninja" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
@@ -1405,13 +1431,6 @@ jobs:
         call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ steps.vc_arch.outputs.VC_ARCH }}
         @echo on
 
-        set cross_compilation=
-        if ${{ matrix.bitness }}==arm64 (
-            echo set (CMAKE_SYSTEM_NAME Windows^) > cross.cmake
-            echo set (CMAKE_SYSTEM_PROCESSOR ARM64^) >> cross.cmake
-            set cross_compilation=-DCMAKE_TOOLCHAIN_FILE=cross.cmake
-        )
-
         cmake -G Ninja ^
           -DCMAKE_C_COMPILER=cl.exe ^
           -DCMAKE_CXX_COMPILER=cl.exe ^
@@ -1420,8 +1439,7 @@ jobs:
           -DCMAKE_C_COMPILER_LAUNCHER="sccache.exe" ^
           -DCMAKE_CXX_COMPILER_LAUNCHER="sccache.exe" ^
           -DPython3_ROOT_DIR=${{ steps.python_root_directory.outputs.VALUE }} ^
-          ${{ steps.build_paths.outputs.SOURCE }} ^
-          %cross_compilation%
+          ${{ steps.build_paths.outputs.SOURCE }}
 
     - name: Download compiler cache artifact
       id: compiler_cache_download
@@ -1455,6 +1473,27 @@ jobs:
         cmake --build . -j ${{ steps.build_job_count.outputs.VALUE }}
 
         if %errorlevel% neq 0 exit /b %errorlevel%
+
+    # Guard against the toolchain silently building for the wrong
+    # architecture, for example under x64 emulation on the arm64 runner
+    - name: Verify the binary architecture
+      shell: powershell
+      working-directory: ${{ steps.build_paths.outputs.BINARY }}
+
+      env:
+        EXPECTED_MACHINE: ${{ matrix.expected_machine }}
+
+      run: |
+        # The COFF Machine field follows the PE signature, whose offset
+        # is stored at 0x3C
+        $bytes = [System.IO.File]::ReadAllBytes("osquery\osqueryd.exe")
+        $pe_offset = [BitConverter]::ToInt32($bytes, 0x3C)
+        $machine = "{0:X4}" -f [BitConverter]::ToUInt16($bytes, $pe_offset + 4)
+
+        echo "osqueryd.exe machine type: $machine (expected $env:EXPECTED_MACHINE)"
+        if ($machine -ne $env:EXPECTED_MACHINE) {
+          throw "osqueryd.exe was built for the wrong architecture"
+        }
 
     - name: Print sccache stats
       if: always()
@@ -1494,8 +1533,6 @@ jobs:
         echo "Binary dir size: $bindir_size MBs"
 
     - name: Run the tests
-      # arm64 tests can't be run on x64 machine
-      if: matrix.bitness != 'arm64'
       working-directory: ${{ steps.build_paths.outputs.BINARY }}
       shell: cmd
       run: |
@@ -1526,6 +1563,7 @@ jobs:
 
         if %errorlevel% neq 0 exit /b %errorlevel%
 
+        rem WiX is not available on the windows-11-arm runner image
         if ${{ matrix.bitness }}==arm64 (
            echo Do not create other packages for arm64
            exit 0
