@@ -755,7 +755,16 @@ bool safePermissions(const fs::path& dir,
 }
 
 #ifndef WIN32
-Status selectOsqueryHome(const fs::path& home, std::string& osquery_home) {
+Status selectOsqueryHome(const fs::path& home_path, std::string& osquery_home) {
+  // Resolve HOME, or whoever owns a symlink in it could repoint it after these
+  // checks.
+  boost::system::error_code ec;
+  const auto home = fs::canonical(home_path, ec);
+  if (ec) {
+    return Status::failure(home_path.string() +
+                           " could not be resolved: " + ec.message());
+  }
+
   // sudo can keep the user's HOME, and whoever can rename entries in HOME can
   // replace ~/.osquery, so check both.
   struct stat sb;
@@ -767,7 +776,9 @@ Status selectOsqueryHome(const fs::path& home, std::string& osquery_home) {
     return Status::failure(home.string() +
                            " is not owned by the effective user");
   }
-  if ((sb.st_mode & (S_IWOTH | S_ISVTX)) == S_IWOTH) {
+  // A normal user's group is often theirs alone, so check it only for root.
+  const mode_t others = ::geteuid() == 0 ? S_IWGRP | S_IWOTH : S_IWOTH;
+  if ((sb.st_mode & others) != 0 && (sb.st_mode & S_ISVTX) == 0) {
     return Status::failure(home.string() + " is writable by other users");
   }
 

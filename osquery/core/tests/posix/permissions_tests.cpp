@@ -163,7 +163,9 @@ TEST_F(PermissionsTests, test_nobody_drop) {
 }
 
 TEST_F(PermissionsTests, test_select_osquery_home) {
-  auto osquery_dir = perm_path_ / ".osquery";
+  // The result is resolved, and macOS has its temp directory behind a symlink.
+  auto home = fs::canonical(perm_path_);
+  auto osquery_dir = home / ".osquery";
   auto mode = [&osquery_dir]() -> mode_t {
     struct stat sb;
     return ::lstat(osquery_dir.c_str(), &sb) == 0 ? sb.st_mode & 0777 : 0;
@@ -186,11 +188,20 @@ TEST_F(PermissionsTests, test_select_osquery_home) {
   EXPECT_EQ(selected, osquery_dir.string());
   EXPECT_EQ(mode(), static_cast<mode_t>(S_IRWXU));
 
+  // A symlinked HOME is resolved, so changing the symlink later has no effect.
+  fs::create_symlink(home, home / "link");
+  ASSERT_TRUE(selectOsqueryHome(home / "link", selected).ok());
+  EXPECT_EQ(selected, osquery_dir.string());
+
   // Other users can replace it in a world-writable HOME that is not sticky.
   ASSERT_EQ(0, ::chmod(perm_path_.c_str(), 0777));
-  EXPECT_EQ(refusal(), perm_path_.string() + " is writable by other users");
+  EXPECT_EQ(refusal(), home.string() + " is writable by other users");
   ASSERT_EQ(0, ::chmod(perm_path_.c_str(), 01777));
   EXPECT_TRUE(selectOsqueryHome(perm_path_, selected).ok());
+
+  // A group-writable HOME is refused only for root.
+  ASSERT_EQ(0, ::chmod(perm_path_.c_str(), 0775));
+  EXPECT_EQ(selectOsqueryHome(perm_path_, selected).ok(), geteuid() != 0);
   ASSERT_EQ(0, ::chmod(perm_path_.c_str(), 0755));
 
   // A symlink is refused, even to a directory this user owns.
@@ -216,8 +227,7 @@ TEST_F(PermissionsTests, test_select_osquery_home) {
   // So is one that root owns in another user's HOME.
   ASSERT_EQ(0, chown(osquery_dir.c_str(), 0, 0));
   ASSERT_EQ(0, chown(perm_path_.c_str(), nobody->pw_uid, nobody->pw_gid));
-  EXPECT_EQ(refusal(),
-            perm_path_.string() + " is not owned by the effective user");
+  EXPECT_EQ(refusal(), home.string() + " is not owned by the effective user");
 }
 
 std::string kMultiThreadPermissionPath;

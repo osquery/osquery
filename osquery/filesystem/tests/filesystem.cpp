@@ -1328,7 +1328,7 @@ TEST_F(FilesystemTests, test_osquery_home_directory_is_private) {
   });
 
   auto osquery_home = osqueryHomeDirectory();
-  ASSERT_EQ(osquery_home, (home / ".osquery").string());
+  ASSERT_EQ(osquery_home, (fs::canonical(home) / ".osquery").string());
 
   struct stat sb;
   ASSERT_EQ(0, ::stat(osquery_home.c_str(), &sb));

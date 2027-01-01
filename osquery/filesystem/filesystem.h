@@ -289,11 +289,12 @@ const std::string& osqueryHomeDirectory();
  * @brief Select, and create if needed, the .osquery directory in a home.
  *
  * The effective user must own both home and a real (not symlinked) .osquery,
- * which is made 0700, and home must not be world-writable unless it is sticky.
- * Group write access and the parents of home are not checked.
+ * which is made 0700. Unless it is sticky, home must not be world-writable, or
+ * group-writable if the effective user is root. Symlinks in home are resolved
+ * first, and its parents are not checked.
  *
  * @param home the home directory to look in.
- * @param osquery_home set to the .osquery path on success.
+ * @param osquery_home set to the resolved .osquery path on success.
  * @return failure, with the reason, if the directory must not be used.
  */
 Status selectOsqueryHome(const boost::filesystem::path& home,
