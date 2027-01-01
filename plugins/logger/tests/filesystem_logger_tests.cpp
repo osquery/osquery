@@ -22,6 +22,10 @@
 
 #include <gtest/gtest.h>
 
+#ifndef WIN32
+#include <sys/stat.h>
+#endif
+
 #include <memory>
 #include <string>
 #include <vector>
@@ -39,6 +43,11 @@ DECLARE_uint64(logger_rotate_size);
 class FilesystemLoggerTests : public testing::Test {
  public:
   void SetUp() override {
+#ifndef WIN32
+    // The tests check file modes, do not depend on the inherited umask.
+    previous_umask_ = umask(022);
+#endif
+
     platformSetup();
     registryAndPluginInit();
     initDatabasePluginForTesting();
@@ -69,7 +78,11 @@ class FilesystemLoggerTests : public testing::Test {
     EXPECT_EQ(content, "");
   }
 
-  void TearDown() override {}
+  void TearDown() override {
+#ifndef WIN32
+    umask(previous_umask_);
+#endif
+  }
 
   std::string getContent() {
     return std::string();
@@ -82,6 +95,11 @@ class FilesystemLoggerTests : public testing::Test {
 
   /// Results log path.
   std::string results_path_;
+
+#ifndef WIN32
+ private:
+  mode_t previous_umask_{0};
+#endif
 };
 
 TEST_F(FilesystemLoggerTests, test_log_string) {

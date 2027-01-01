@@ -170,6 +170,10 @@ class DaemonTests(test_base.ProcessGenerator, unittest.TestCase):
     def test_logger_mode(self):
         logger_path = test_base.getTestDirectory(test_base.TEMP_DIR)
         test_mode = "0754" # Strange mode that should never exist
+
+        # The daemon inherits the umask, which limits the mode of new files.
+        self.addCleanup(os.umask, os.umask(0o022))
+
         daemon = self._run_daemon(
             {
                 "disable_watchdog": True,
