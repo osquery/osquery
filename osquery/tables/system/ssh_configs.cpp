@@ -33,14 +33,9 @@ const std::string kWindowsSystemwideSshConfig =
     "\\ProgramData\\ssh\\ssh_config";
 
 void genSshConfig(const std::string& uid,
-                  const std::string& gid,
                   const fs::path& filepath,
+                  const std::string& ssh_config_content,
                   QueryData& results) {
-  std::string ssh_config_content;
-  if (!readFile(filepath, ssh_config_content).ok()) {
-    VLOG(1) << "Cannot read ssh_config file " << filepath;
-    return;
-  }
   // the ssh_config file consists of a number of host or match
   // blocks containing newline-separated options for each
   // block; a block is defined as everything following a
@@ -72,8 +67,26 @@ void genSshConfigForUser(const std::string& uid,
   boost::filesystem::path ssh_config_file = directory;
   ssh_config_file /= kUserSshConfig;
 
-  genSshConfig(uid, gid, ssh_config_file, results);
+  auto file = openUserFile(uid, gid, directory, ssh_config_file);
+  std::string ssh_config_content;
+  if (file == nullptr || !readFile(*file, ssh_config_content).ok()) {
+    VLOG(1) << "Cannot read ssh_config file " << ssh_config_file;
+    return;
+  }
+
+  genSshConfig(uid, ssh_config_file, ssh_config_content, results);
 }
+
+void genSystemwideSshConfig(const std::string& filepath, QueryData& results) {
+  std::string ssh_config_content;
+  if (!readFile(filepath, ssh_config_content).ok()) {
+    VLOG(1) << "Cannot read ssh_config file " << filepath;
+    return;
+  }
+
+  genSshConfig("0", filepath, ssh_config_content, results);
+}
+
 QueryData getSshConfigs(QueryContext& context) {
   QueryData results;
 
@@ -89,9 +102,9 @@ QueryData getSshConfigs(QueryContext& context) {
   }
 
   if (isPlatform(PlatformType::TYPE_WINDOWS)) {
-    genSshConfig("0", "0", kWindowsSystemwideSshConfig, results);
+    genSystemwideSshConfig(kWindowsSystemwideSshConfig, results);
   } else {
-    genSshConfig("0", "0", kSystemwideSshConfig, results);
+    genSystemwideSshConfig(kSystemwideSshConfig, results);
   }
   return results;
 }

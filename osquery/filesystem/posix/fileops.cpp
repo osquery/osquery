@@ -52,30 +52,18 @@ int openDirectoryAt(int dir_fd, const char* name) {
 }
 
 /**
- * @brief Opens the regular file at path without following a symlink that was
- * not there when the path was resolved.
+ * @brief Opens the regular file at real_path, an absolute path, not through any
+ * symlink.
  *
- * The path's symlinks are resolved first, and the result must be a regular
- * file before it is opened. On macOS 11 and later it is then opened with
- * O_NOFOLLOW_ANY, which fails if any component of the path is a symlink.
- * Elsewhere each directory of the result is opened from the one before it, and
- * the file from the last one, none of them through a symlink. Either way a path
- * changed after it was resolved makes the open fail, or leads it only to what
- * was put in those directories themselves, never through a symlink to a device
- * elsewhere.
+ * It must be a regular file before it is opened. On macOS 11 and later it is
+ * then opened with O_NOFOLLOW_ANY, which fails if any component of the path is
+ * a symlink. Elsewhere each directory of the path is opened from the one before
+ * it, and the file from the last one, none of them through a symlink.
  */
-int openResolvedRegularFile(const fs::path& path,
-                            int oflag,
-                            int perms,
-                            struct stat& expected) {
-  char* resolved = ::realpath(path.c_str(), nullptr);
-  if (resolved == nullptr) {
-    return -1;
-  }
-
-  std::string real_path(resolved);
-  ::free(resolved);
-
+int openRegularFileNoSymlinks(const std::string& real_path,
+                              int oflag,
+                              int perms,
+                              struct stat& expected) {
 #if defined(__APPLE__) && defined(O_NOFOLLOW_ANY)
   if (__builtin_available(macos 11.0, *)) {
     if (::lstat(real_path.c_str(), &expected) < 0 ||
@@ -114,6 +102,46 @@ int openResolvedRegularFile(const fs::path& path,
 }
 
 /**
+ * @brief Opens the regular file at path without following a symlink that was
+ * not there when the path was resolved.
+ *
+ * The path's symlinks are resolved first, and the result is opened with
+ * openRegularFileNoSymlinks. A path changed after it was resolved makes the
+ * open fail, or leads it only to what was put in those directories themselves,
+ * never through a symlink to a device elsewhere.
+ */
+int openResolvedRegularFile(const fs::path& path,
+                            int oflag,
+                            int perms,
+                            struct stat& expected) {
+  char* resolved = ::realpath(path.c_str(), nullptr);
+  if (resolved == nullptr) {
+    return -1;
+  }
+
+  std::string real_path(resolved);
+  ::free(resolved);
+
+  return openRegularFileNoSymlinks(real_path, oflag, perms, expected);
+}
+
+/// Returns fd, or closes it and returns -1 if it is not the expected file.
+int checkOpenedFile(int fd, const struct stat& expected) {
+  if (fd < 0) {
+    return -1;
+  }
+
+  struct stat opened;
+  if (::fstat(fd, &opened) < 0 || !S_ISREG(opened.st_mode) ||
+      opened.st_dev != expected.st_dev || opened.st_ino != expected.st_ino) {
+    ::close(fd);
+    return -1;
+  }
+
+  return fd;
+}
+
+/**
  * @brief Opens path with oflag, only if it is a regular file.
  *
  * On Linux the type is read through an O_PATH descriptor, which neither blocks
@@ -121,12 +149,22 @@ int openResolvedRegularFile(const fs::path& path,
  * /proc/self/fd. Without /proc, and on other platforms, the file is opened by
  * openResolvedRegularFile, where O_NONBLOCK and O_NOCTTY keep a FIFO swapped
  * in from blocking the open or a terminal from becoming the controlling one.
- * Either way the opened file must be the regular file that was checked.
+ * With no_symlinks it is always opened by openRegularFileNoSymlinks. In every
+ * case the opened file must be the regular file that was checked.
  */
-int openRegularFile(const fs::path& path, int oflag, int perms) {
+int openRegularFile(const fs::path& path,
+                    int oflag,
+                    int perms,
+                    bool no_symlinks) {
   oflag |= O_NONBLOCK | O_NOCTTY | O_CLOEXEC;
 
   struct stat expected;
+  if (no_symlinks) {
+    return checkOpenedFile(
+        openRegularFileNoSymlinks(path.string(), oflag, perms, expected),
+        expected);
+  }
+
   int fd = -1;
 #ifdef __linux__
   // Kernels older than O_PATH ignore it and open the file for reading, which
@@ -154,19 +192,9 @@ int openRegularFile(const fs::path& path, int oflag, int perms) {
 
   if (fd < 0) {
     fd = openResolvedRegularFile(path, oflag, perms, expected);
-    if (fd < 0) {
-      return -1;
-    }
   }
 
-  struct stat opened;
-  if (::fstat(fd, &opened) < 0 || !S_ISREG(opened.st_mode) ||
-      opened.st_dev != expected.st_dev || opened.st_ino != expected.st_ino) {
-    ::close(fd);
-    return -1;
-  }
-
-  return fd;
+  return checkOpenedFile(fd, expected);
 }
 
 } // namespace
@@ -224,7 +252,8 @@ PlatformFile::PlatformFile(const fs::path& path, int mode, int perms)
   }
 
   if ((mode & PF_REGULAR_ONLY) == PF_REGULAR_ONLY) {
-    handle_ = openRegularFile(fname_, oflag, perms);
+    handle_ = openRegularFile(
+        fname_, oflag, perms, (mode & PF_NO_SYMLINKS) == PF_NO_SYMLINKS);
   } else {
     handle_ = ::open(fname_.c_str(), oflag, perms);
   }

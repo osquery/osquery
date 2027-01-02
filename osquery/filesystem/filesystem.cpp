@@ -137,10 +137,15 @@ Status readFile(const fs::path& path,
                 bool shouldLog) {
   PlatformFile file_handle(
       path, PF_OPEN_EXISTING | PF_READ | PF_NONBLOCK | PF_REGULAR_ONLY);
+  return readFile(file_handle, std::move(predicate), shouldLog);
+}
 
+Status readFile(PlatformFile& file_handle,
+                std::function<void(std::string_view)> predicate,
+                bool shouldLog) {
+  const auto& path = file_handle.getFilePath();
   if (!file_handle.isValid()) {
-    return Status::failure("Cannot open file for reading: " +
-                           file_handle.getFilePath().string());
+    return Status::failure("Cannot open file for reading: " + path.string());
   }
 
   const std::uint64_t file_size = file_handle.size();
@@ -194,10 +199,15 @@ Status readFile(const fs::path& path,
 Status readFile(const fs::path& path, std::string& content, bool shouldLog) {
   PlatformFile file_handle(
       path, PF_OPEN_EXISTING | PF_READ | PF_NONBLOCK | PF_REGULAR_ONLY);
+  return readFile(file_handle, content, shouldLog);
+}
 
+Status readFile(PlatformFile& file_handle,
+                std::string& content,
+                bool shouldLog) {
+  const auto& path = file_handle.getFilePath();
   if (!file_handle.isValid()) {
-    return Status::failure("Cannot open file for reading: " +
-                           file_handle.getFilePath().string());
+    return Status::failure("Cannot open file for reading: " + path.string());
   }
 
   const std::uint64_t file_size = file_handle.size();

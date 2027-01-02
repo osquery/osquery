@@ -151,6 +151,13 @@ const PlatformHandle kInvalidHandle = (PlatformHandle)-1;
 #define PF_REGULAR_ONLY 0x0100
 
 /**
+ * With PF_REGULAR_ONLY, refuse a path that has a symlink in it, as its last
+ * component or before it. The path must be absolute. POSIX only: Windows
+ * ignores it.
+ */
+#define PF_NO_SYMLINKS 0x0200
+
+/**
  * @brief Modes for seeking through a file.
  *
  * Provides a platform agnostic enumeration for file seek operations. These

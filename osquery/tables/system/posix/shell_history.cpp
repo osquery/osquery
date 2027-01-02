@@ -61,6 +61,8 @@ struct HistoryState {
 
 void genShellHistoryFromFile(
     const std::string& uid,
+    const std::string& gid,
+    const std::string& directory,
     const boost::filesystem::path& history_file,
     std::function<void(DynamicTableRowHolder& row)> predicate) {
   struct HistoryState history_state;
@@ -128,7 +130,8 @@ void genShellHistoryFromFile(
     history_state.content.erase(0, last_newline);
   };
 
-  if (!readFile(history_file, parseChunk)) {
+  auto file = openUserFile(uid, gid, directory, history_file);
+  if (file == nullptr || !readFile(*file, parseChunk)) {
     return;
   }
 
@@ -146,12 +149,13 @@ void genShellHistoryForUser(
   for (const auto& hfile : kShellHistoryFiles) {
     boost::filesystem::path history_file = directory;
     history_file /= hfile;
-    genShellHistoryFromFile(uid, history_file, predicate);
+    genShellHistoryFromFile(uid, gid, directory, history_file, predicate);
   }
 }
 
 void genShellHistoryFromBashSessions(
     const std::string& uid,
+    const std::string& gid,
     const std::string& directory,
     std::function<void(DynamicTableRowHolder& row)> predicate) {
   boost::filesystem::path bash_sessions = directory;
@@ -164,7 +168,7 @@ void genShellHistoryFromBashSessions(
 
     for (const auto& hfile : session_hist_files) {
       boost::filesystem::path history_file = hfile;
-      genShellHistoryFromFile(uid, history_file, predicate);
+      genShellHistoryFromFile(uid, gid, directory, history_file, predicate);
     }
   }
 }
@@ -180,7 +184,8 @@ void genShellHistory(RowYield& yield, QueryContext& context) {
     auto dir = row.find("directory");
     if (uid != row.end() && gid != row.end() && dir != row.end()) {
       genShellHistoryForUser(uid->second, gid->second, dir->second, predicate);
-      genShellHistoryFromBashSessions(uid->second, dir->second, predicate);
+      genShellHistoryFromBashSessions(
+          uid->second, gid->second, dir->second, predicate);
     }
   }
 }
