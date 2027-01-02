@@ -21,6 +21,12 @@ namespace tables {
 
 const auto kPasswordHashAlgRegex = std::regex("^\\$(\\w+)\\$");
 
+namespace {
+// getspent() and getspnam() return a pointer to static storage, so only one
+// query at a time may use them
+Mutex spwdEnumerationMutex;
+} // namespace
+
 void genShadowForAccount(const struct spwd* spwd, QueryData& results) {
   Row r;
   r["last_change"] = BIGINT(spwd->sp_lstchg);
@@ -29,7 +35,10 @@ void genShadowForAccount(const struct spwd* spwd, QueryData& results) {
   r["warning"] = BIGINT(spwd->sp_warn);
   r["inactive"] = BIGINT(spwd->sp_inact);
   r["expire"] = BIGINT(spwd->sp_expire);
-  r["flag"] = BIGINT(spwd->sp_flag);
+
+  // sp_flag is unsigned, and the C library sets it to the largest value when
+  // the field is empty. Report that as -1, like the other empty fields.
+  r["flag"] = BIGINT(static_cast<long>(spwd->sp_flag));
 
   r["username"] = spwd->sp_namp != nullptr ? SQL_TEXT(spwd->sp_namp) : "";
 
@@ -56,7 +65,6 @@ void genShadowForAccount(const struct spwd* spwd, QueryData& results) {
 
 QueryData genShadow(QueryContext& context) {
   QueryData results;
-  Mutex spwdEnumerationMutex;
 
   struct spwd* spwd = nullptr;
   if (context.constraints["username"].exists(EQUALS)) {

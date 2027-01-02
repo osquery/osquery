@@ -22,30 +22,53 @@ class shadow : public testing::Test {
   }
 };
 
+namespace {
+ValidationMap shadowRowMap() {
+  auto valid_status = [](const std::string& value) {
+    return value == "active" || value == "locked" || value == "empty" ||
+           value == "not_set";
+  };
+
+  // A hash is never reported, only the name of its algorithm
+  auto valid_algorithm = [](const std::string& value) {
+    return value.size() < 32U && value.find('$') == std::string::npos;
+  };
+
+  return {
+      {"password_status", CustomCheckerType(valid_status)},
+      {"hash_alg", CustomCheckerType(valid_algorithm)},
+      {"last_change", IntType},
+      {"min", IntType},
+      {"max", IntType},
+      {"warning", IntType},
+      {"inactive", IntType},
+      {"expire", IntType},
+      {"flag", IntType},
+      {"username", NonEmptyString},
+  };
+}
+} // namespace
+
 TEST_F(shadow, test_sanity) {
-  // 1. Query data
+  // The table has rows only when the test can read /etc/shadow, which
+  // normally needs root. The rows that do exist are checked.
   auto const data = execute_query("select * from shadow");
-  // 2. Check size before validation
-  // ASSERT_GE(data.size(), 0ul);
-  // ASSERT_EQ(data.size(), 1ul);
-  // ASSERT_EQ(data.size(), 0ul);
-  // 3. Build validation map
-  // See helper.h for available flags
-  // Or use custom DataCheck object
-  // ValidationMap row_map = {
-  //      {"password_status", NormalType}
-  //      {"hash_alg", NormalType}
-  //      {"last_change", IntType}
-  //      {"min", IntType}
-  //      {"max", IntType}
-  //      {"warning", IntType}
-  //      {"inactive", IntType}
-  //      {"expire", IntType}
-  //      {"flag", IntType}
-  //      {"username", NormalType}
-  //}
-  // 4. Perform validation
-  // validate_rows(data, row_map);
+  validate_rows(data, shadowRowMap());
+}
+
+TEST_F(shadow, test_username_constraint) {
+  auto const data =
+      execute_query("select * from shadow where username = 'root'");
+  ASSERT_LE(data.size(), 1U);
+  validate_rows(data, shadowRowMap());
+
+  for (const auto& row : data) {
+    EXPECT_EQ(row.at("username"), "root");
+  }
+
+  auto const missing = execute_query(
+      "select * from shadow where username = 'no-such-user-for-osquery'");
+  EXPECT_TRUE(missing.empty());
 }
 
 } // namespace table_tests
