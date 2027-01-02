@@ -103,6 +103,7 @@ function(generateOsqueryTablesSystemSystemtable)
       linux/cpu_features.cpp
       linux/gpu_info.cpp
       linux/yum_sources.cpp
+      linux/zfs_encryption.cpp
     )
 
     if(OSQUERY_BUILD_DPKG)
@@ -372,6 +373,7 @@ function(generateOsqueryTablesSystemSystemtable)
       linux/smbios_utils.h
       linux/tpm_info.h
       linux/usb_devices.h
+      linux/zfs_encryption.h
     )
 
   elseif(DEFINED PLATFORM_MACOS)

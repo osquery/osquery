@@ -54,6 +54,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
       linux/tpm_info_tests.cpp
       linux/usb_devices_tests.cpp
       linux/yum_sources_tests.cpp
+      linux/zfs_encryption_tests.cpp
     )
   elseif(DEFINED PLATFORM_MACOS)
     list(APPEND source_files

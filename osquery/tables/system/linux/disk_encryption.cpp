@@ -10,6 +10,7 @@
 #include <osquery/core/core.h>
 #include <osquery/core/tables.h>
 #include <osquery/logger/logger.h>
+#include <osquery/tables/system/linux/zfs_encryption.h>
 #include <osquery/tables/system/posix/disk_encryption.h>
 #include <osquery/utils/conversions/join.h>
 #include <osquery/utils/linux/block_device_enumeration.h>
@@ -121,6 +122,12 @@ QueryData genFDEStatus(QueryContext& context) {
 
     results.push_back(encryption_status[block_device.name]);
   }
+
+  // ZFS datasets are not block devices, their encryption is reported by ZFS.
+  auto zfs_results = genZfsEncryptionStatus(query_context);
+  results.insert(results.end(),
+                 std::make_move_iterator(zfs_results.begin()),
+                 std::make_move_iterator(zfs_results.end()));
 
   return results;
 }
