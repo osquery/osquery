@@ -334,6 +334,10 @@ Status BufferedLogForwarder::logStatus(const std::vector<StatusLogLine>& log,
     status_json.addCopy("line", item.line);
     status_json.addRef("message", item.message);
     status_json.addRef("version", kVersion);
+    if (!item.query_name.empty()) {
+      status_json.addRef("queryName", item.query_name);
+      status_json.addRef("queryTrigger", item.query_trigger);
+    }
 
     if (!decorations.empty()) {
       if (!FLAGS_decorations_top_level) {

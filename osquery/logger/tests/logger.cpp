@@ -193,6 +193,45 @@ TEST_F(LoggerTests, test_logger_log_status) {
   EXPECT_EQ(getHostIdentifier(), LoggerTests::last_status.identifier);
 }
 
+TEST_F(LoggerTests, test_logger_log_status_query_context) {
+  // Status logs emitted outside of a query have no query context.
+  LOG(WARNING) << "Logger test warning outside a query";
+  EXPECT_EQ(1U, LoggerTests::statuses_logged);
+  EXPECT_TRUE(LoggerTests::last_status.query_name.empty());
+  EXPECT_TRUE(LoggerTests::last_status.query_trigger.empty());
+
+  {
+    QueryLogContext context("pack_test_query", kQueryTriggerDistributed);
+    LOG(WARNING) << "Logger test warning inside a query";
+  }
+  EXPECT_EQ(2U, LoggerTests::statuses_logged);
+  EXPECT_EQ("pack_test_query", LoggerTests::last_status.query_name);
+  EXPECT_EQ(kQueryTriggerDistributed, LoggerTests::last_status.query_trigger);
+
+  // The context ends with its scope.
+  // Each line above reached the logger plugin through
+  // serializeIntermediateLog() and deserializeIntermediateLog().
+  LOG(WARNING) << "Logger test warning after a query";
+  EXPECT_EQ(3U, LoggerTests::statuses_logged);
+  EXPECT_TRUE(LoggerTests::last_status.query_name.empty());
+  EXPECT_TRUE(LoggerTests::last_status.query_trigger.empty());
+}
+
+TEST_F(LoggerTests, test_logger_log_status_nested_query_context) {
+  QueryLogContext outer("outer_query", kQueryTriggerScheduled);
+  {
+    QueryLogContext inner("inner_query", kQueryTriggerDistributed);
+    LOG(WARNING) << "Logger test warning in the inner query";
+  }
+  EXPECT_EQ("inner_query", LoggerTests::last_status.query_name);
+  EXPECT_EQ(kQueryTriggerDistributed, LoggerTests::last_status.query_trigger);
+
+  // Leaving the inner context restores the outer one.
+  LOG(WARNING) << "Logger test warning in the outer query";
+  EXPECT_EQ("outer_query", LoggerTests::last_status.query_name);
+  EXPECT_EQ(kQueryTriggerScheduled, LoggerTests::last_status.query_trigger);
+}
+
 TEST_F(LoggerTests, test_logger_status_level) {
   const auto logger_min_status = FLAGS_logger_min_status;
   FLAGS_logger_min_status = 0;

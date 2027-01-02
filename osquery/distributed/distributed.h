@@ -266,9 +266,6 @@ class Distributed {
   /// Cleanup distributed queries marked as running that have expired.
   Status cleanupExpiredRunningQueries();
 
-  // Getter for ID of currently executing request
-  static std::string getCurrentRequestId();
-
  protected:
   /**
    * @brief Process several queries from a distributed plugin
@@ -343,9 +340,6 @@ class Distributed {
    */
   virtual Status flushCompleted();
 
-  // Setter for ID of currently executing request
-  static void setCurrentRequestId(const std::string& cReqId);
-
   // Run a query and record its performance statistics
   SQL monitorNonnumeric(const std::string& name, const std::string& query);
 
@@ -367,9 +361,6 @@ class Distributed {
 
   std::vector<DistributedQueryResult> results_;
 
-  // ID of the currently executing query
-  static std::string currentRequestId_;
-
   // Performance statistics recorded from distributed queries
   std::map<std::string, QueryPerformance> performance_;
 
@@ -379,6 +370,7 @@ class Distributed {
   FRIEND_TEST(DistributedTests, test_failed_results_kept_up_to_max_bytes);
   FRIEND_TEST(DistributedTests, test_failed_results_replaced_by_same_id);
   FRIEND_TEST(DistributedTests, test_run_queries_with_denylisted_query);
+  FRIEND_TEST(DistributedTests, test_run_queries_status_log_context);
   FRIEND_TEST(DistributedTests, test_check_and_set_as_running);
   FRIEND_TEST(DistributedTests, test_accept_work_basic);
   FRIEND_TEST(DistributedTests, test_accept_work_with_discovery);

@@ -73,6 +73,48 @@ struct StatusLogLine {
    * does not matter. In some cases the host identifier causes database lookups.
    */
   std::string identifier;
+
+  /// The name of the query executing when the status was emitted, if any.
+  std::string query_name;
+
+  /// How that query was triggered, "scheduled" or "distributed", if any.
+  std::string query_trigger;
+};
+
+/// Status log query trigger for scheduled queries.
+constexpr char kQueryTriggerScheduled[] = "scheduled";
+
+/// Status log query trigger for distributed queries.
+constexpr char kQueryTriggerDistributed[] = "distributed";
+
+/**
+ * @brief Attach a query name and trigger to status logs from this thread.
+ *
+ * Status logs emitted on the calling thread while an instance is in scope,
+ * such as warnings from a virtual table's generate method, include the query
+ * name and trigger. This lets them be tied back to the query that caused them.
+ */
+class QueryLogContext {
+ public:
+  QueryLogContext(std::string query_name, std::string query_trigger);
+  ~QueryLogContext();
+
+  QueryLogContext(const QueryLogContext&) = delete;
+  QueryLogContext& operator=(const QueryLogContext&) = delete;
+
+  /// The innermost context on the calling thread, or nullptr if none.
+  static const QueryLogContext* current();
+
+ public:
+  /// The name of the executing query.
+  const std::string name;
+
+  /// How the query was triggered.
+  const std::string trigger;
+
+ private:
+  /// The context this one replaced, restored on destruction.
+  const QueryLogContext* previous_{nullptr};
 };
 
 /**

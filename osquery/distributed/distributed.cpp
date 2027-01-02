@@ -57,8 +57,6 @@ FLAG(uint64,
 
 DECLARE_bool(verbose);
 
-std::string Distributed::currentRequestId_{""};
-
 Status DistributedPlugin::call(const PluginRequest& request,
                                PluginResponse& response) {
   if (request.count("action") == 0) {
@@ -187,6 +185,9 @@ Status Distributed::runQueries() {
       continue;
     }
 
+    // Tie status logs emitted while running the query back to it.
+    QueryLogContext query_log_context(request.id, kQueryTriggerDistributed);
+
     if (FLAGS_verbose) {
       VLOG(1) << "Executing distributed query: " << request.id << ": "
               << request.query;
@@ -194,9 +195,6 @@ Status Distributed::runQueries() {
       LOG(INFO) << "Executing distributed query: " << request.id << ": "
                 << request.query;
     }
-
-    // Keep track of the currently executing request
-    Distributed::setCurrentRequestId(request.id);
 
     auto sql = monitorNonnumeric(request.id, request.query);
     const auto ok = sql.getStatus().ok();
@@ -422,14 +420,6 @@ DistributedQueryRequest Distributed::popRequest(std::string query) {
   getDatabaseValue(kDistributedQueries, query, request.query);
   deleteDatabaseValue(kDistributedQueries, query);
   return request;
-}
-
-std::string Distributed::getCurrentRequestId() {
-  return currentRequestId_;
-}
-
-void Distributed::setCurrentRequestId(const std::string& cReqId) {
-  currentRequestId_ = cReqId;
 }
 
 SQL Distributed::monitorNonnumeric(const std::string& name,
