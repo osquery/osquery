@@ -9,7 +9,9 @@
 
 #include <boost/algorithm/string.hpp>
 #include <boost/filesystem.hpp>
+#include <boost/system/error_code.hpp>
 
+#include <set>
 #include <stdlib.h>
 #include <string>
 
@@ -61,7 +63,8 @@ const std::set<std::string> kDarwinPythonPath = {
 
 const std::set<std::string> kUserDirectoryPaths = {
     ".pyenv/versions",
-    ".local/lib/python%",
+    // User site packages, where pip install --user places metadata.
+    ".local/lib/python%/site-packages",
     // asdf
     ".asdf/installs/python",
     // uv (uv tool install)
@@ -75,10 +78,10 @@ const std::set<std::string> kUserDirectoryPaths = {
     // Poetry (Linux XDG)
     ".cache/pypoetry/virtualenvs",
     // conda/miniforge base envs
-    "miniforge3/lib/python%",
-    "miniconda3/lib/python%",
-    "anaconda3/lib/python%",
-    "mambaforge/lib/python%",
+    "miniforge3/lib/python%/site-packages",
+    "miniconda3/lib/python%/site-packages",
+    "anaconda3/lib/python%/site-packages",
+    "mambaforge/lib/python%/site-packages",
     // conda/miniforge named envs
     "miniforge3/envs",
     "miniconda3/envs",
@@ -91,7 +94,9 @@ const std::set<std::string> kUserDirectoryPaths = {
 };
 
 const std::set<std::string> kDarwinUserDirectoryPaths = {
-    "Library/Python",
+    // The macOS user site layout is ~/Library/Python/<version>/site-packages,
+    // with no lib/python level for the version walk to find.
+    "Library/Python/%/site-packages",
     // Poetry (macOS)
     "Library/Caches/pypoetry/virtualenvs",
     // pew (macOS)
@@ -149,10 +154,11 @@ void genPackage(const std::string& path, Row& r, Logger& logger) {
 void genSiteDirectories(const std::string& site,
                         QueryData& results,
                         Logger& logger,
-                        const std::int64_t& user_id) {
+                        const std::int64_t& user_id,
+                        bool recursive) {
   std::vector<std::string> directories;
 
-  if (!listDirectoriesInDirectory(site, directories, true).ok()) {
+  if (!listDirectoriesInDirectory(site, directories, recursive).ok()) {
     return;
   }
 
@@ -214,13 +220,22 @@ std::vector<std::string> traverseVersions(const std::string& path) {
   }
 
   std::vector<std::string> all_paths;
+  // Resolved versions, so an alias of an entry already in the listing
+  // (a pyenv version symlink pointing at a sibling) collapses to it.
+  std::set<std::string> seen;
   for (const auto& version : versions) {
-    auto version_path = fs::path(version);
-    if (fs::is_symlink(symlink_status(version_path))) {
+    // A symlinked environment is followed to its target, so a container
+    // of symlinked virtualenvs still resolves to real site directories.
+    boost::system::error_code ec;
+    auto resolved = fs::canonical(fs::path(version), ec);
+    if (ec) {
+      continue;
+    }
+    if (!seen.insert(resolved.string()).second) {
       continue;
     }
 
-    auto path = version + "/lib/python%/site-packages";
+    auto path = resolved.string() + "/lib/python%/site-packages";
     std::vector<std::string> sites;
     resolveFilePattern(path, sites);
     for (const auto& site : sites) {
@@ -229,6 +244,38 @@ std::vector<std::string> traverseVersions(const std::string& path) {
   }
 
   return all_paths;
+}
+
+/// The site directories under one home directory, from the
+/// kUserDirectoryPaths entries. Each is a site-packages or dist-packages
+/// directory, or a version tree containing them.
+std::vector<std::string> getSiteDirectoriesForHome(
+    const std::string& home_directory) {
+  std::set<std::string> user_paths = kUserDirectoryPaths;
+
+  if (isPlatform(PlatformType::TYPE_OSX)) {
+    user_paths.insert(kDarwinUserDirectoryPaths.begin(),
+                      kDarwinUserDirectoryPaths.end());
+  }
+
+  std::vector<std::string> site_paths;
+  for (const auto& path_postfix : user_paths) {
+    auto dir = home_directory + "/" + path_postfix + "/";
+
+    // check versioned pattern, nested
+    // versions/%d.%d/lib/python%d.%d
+    std::vector<std::string> versions = traverseVersions(dir);
+    if (!versions.empty()) {
+      site_paths.insert(site_paths.end(), versions.begin(), versions.end());
+    } else {
+      // check basic path, non-versioned
+      // lib/python%d.%d
+      std::vector<std::string> sites;
+      resolveFilePattern(dir, sites);
+      site_paths.insert(site_paths.end(), sites.begin(), sites.end());
+    }
+  }
+  return site_paths;
 }
 
 std::vector<std::map<std::string, UserPath>> getUserPathList(
@@ -253,38 +300,13 @@ std::vector<std::map<std::string, UserPath>> getUserPathList(
     const auto& path = user.at("directory");
 
     if (!isPlatform(PlatformType::TYPE_WINDOWS)) {
-      std::set<std::string> user_paths = kUserDirectoryPaths;
-
-      if (isPlatform(PlatformType::TYPE_OSX)) {
-        user_paths.insert(kDarwinUserDirectoryPaths.begin(),
-                          kDarwinUserDirectoryPaths.end());
-      }
-
-      for (const auto& path_postfix : user_paths) {
-        auto dir = path + "/" + path_postfix + "/";
-        std::vector<std::string> site_paths;
-
-        // check versioned pattern, nested
-        // versions/%d.%d/lib/python%d.%d
-        std::vector<std::string> versions = traverseVersions(dir);
-        if (!versions.empty()) {
-          site_paths.insert(site_paths.end(), versions.begin(), versions.end());
-        } else {
-          // check basic path, non-versioned
-          // lib/python%d.%d
-          std::vector<std::string> sites;
-          resolveFilePattern(dir, sites);
-          site_paths.insert(site_paths.end(), sites.begin(), sites.end());
-        }
-
-        for (const auto& site_path : site_paths) {
-          std::map<std::string, UserPath> user_path;
-          user_path = {
-              {"user_id", uid_as_big_int.get()},
-              {"path", site_path},
-          };
-          paths_list.push_back(user_path);
-        }
+      for (const auto& site_path : getSiteDirectoriesForHome(path)) {
+        std::map<std::string, UserPath> user_path;
+        user_path = {
+            {"user_id", uid_as_big_int.get()},
+            {"path", site_path},
+        };
+        paths_list.push_back(user_path);
       }
     }
 
@@ -326,7 +348,13 @@ QueryData genPythonPackagesImpl(QueryContext& context, Logger& logger) {
     }
   }
   for (const auto& key : paths) {
-    genSiteDirectories(key, results, logger, 0);
+    // A user-provided directory may be any parent of one or more
+    // site-packages trees, so keep searching it recursively. The
+    // enumerated paths are already site-packages directories, where
+    // PEP 376 places .dist-info/.egg-info directly inside, so listing
+    // them without recursion is enough and avoids walking every
+    // installed package subtree.
+    genSiteDirectories(key, results, logger, 0, directory_filter);
   }
   // If user has specified `where directory = "path"` then return results early.
   if (directory_filter) {
@@ -336,17 +364,21 @@ QueryData genPythonPackagesImpl(QueryContext& context, Logger& logger) {
   // Enumerate user installed python packages
   auto user_paths = getUserPathList(context);
   for (const auto& user_path : user_paths) {
+    // On Windows these are Python InstallPath values (for example
+    // C:\Python311\), with the packages beneath them; on POSIX they
+    // resolve to site-packages directories.
     genSiteDirectories(user_path.at("path").stringValue,
                        results,
                        logger,
-                       user_path.at("user_id").intValue);
+                       user_path.at("user_id").intValue,
+                       isPlatform(PlatformType::TYPE_WINDOWS));
   }
 
   if (isPlatform(PlatformType::TYPE_OSX)) {
     for (const auto& dir : kDarwinPythonPath) {
       std::vector<std::string> versions = traverseVersions(dir);
       for (const auto& site_path : versions) {
-        genSiteDirectories(site_path, results, logger, 0);
+        genSiteDirectories(site_path, results, logger, 0, false);
       }
     }
   } else if (isPlatform(PlatformType::TYPE_WINDOWS)) {
@@ -355,7 +387,7 @@ QueryData genPythonPackagesImpl(QueryContext& context, Logger& logger) {
     auto win_paths = listWinPythonPaths(installPathKey);
 
     for (const auto& win_path : win_paths) {
-      genSiteDirectories(win_path, results, logger, 0);
+      genSiteDirectories(win_path, results, logger, 0, true);
     }
   }
 
