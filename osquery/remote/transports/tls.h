@@ -44,6 +44,14 @@ const std::string kTLSCiphers =
     "ECDHE-ECDSA-AES256-CCM:ECDHE-ECDSA-AES256-CCM8:"
     "ECDHE-ECDSA-AES128-CCM:ECDHE-ECDSA-AES128-CCM8";
 
+/**
+ * @brief OpenSSL options that refuse every protocol version before TLS 1.2
+ * and turn on OpenSSL's interoperability workarounds.
+ */
+const long kTLSProtocolOptions =
+    static_cast<long>(SSL_OP_NO_SSLv3 | SSL_OP_NO_SSLv2 | SSL_OP_NO_TLSv1 |
+                      SSL_OP_NO_TLSv1_1 | SSL_OP_ALL);
+
 /// Path to optional TLS client secret key, used for enrollment/requests.
 DECLARE_string(tls_client_key);
 
@@ -53,6 +61,9 @@ DECLARE_string(tls_client_cert);
 
 /// TLS server hostname.
 DECLARE_string(tls_hostname);
+
+/// Optional HTTP proxy server hostname.
+DECLARE_string(proxy_hostname);
 
 /**
  * @brief HTTP verb selections.

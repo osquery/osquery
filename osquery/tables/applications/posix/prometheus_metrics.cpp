@@ -51,16 +51,28 @@ void parseScrapeResults(
   }
 }
 
-void scrapeTargets(std::map<std::string, PrometheusResponseData>& scrapeResults,
-                   size_t timeoutS) {
-  // Reuse the TLS transport options so scrape requests get the same TLS
-  // hardening (cipher suites, protocol versions, peer verification, and server
-  // certificate pinning) and redirect policy as the fleet transport, rather
-  // than a bare client that followed redirects with no TLS restrictions. The
+http::Client::Options getScrapeOptions(size_t timeoutS) {
+  // Start from the TLS transport's general options so scrape requests get the
+  // same peer verification, server certificate pinning and redirect policy as
+  // the fleet transport, then add its cipher suites and protocol versions. The
   // scrape URLs come from the (fleet-provided) config, so they are not fully
   // trusted.
-  auto options = TLSTransport().getInternalOptions();
-  options.timeout(timeoutS);
+  //
+  // TLSTransport::getInternalOptions() is not used here because it also
+  // carries the settings meant for the fleet server alone: --proxy_hostname
+  // and the TLS client certificate. Scrape targets are usually on this host
+  // or its network, and a request sent through the proxy would not reach
+  // them.
+  auto options = TLSTransport().getOptions();
+  options.openssl_ciphers(kTLSCiphers);
+  options.openssl_options(kTLSProtocolOptions);
+  options.timeout(static_cast<int>(timeoutS));
+  return options;
+}
+
+void scrapeTargets(std::map<std::string, PrometheusResponseData>& scrapeResults,
+                   size_t timeoutS) {
+  auto options = getScrapeOptions(timeoutS);
   http::Client client(options);
 
   for (auto& target : scrapeResults) {
