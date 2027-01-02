@@ -88,10 +88,12 @@ log "Found ${mem_total_gb} GB of RAM"
 command -v brew >/dev/null || \
   fail "Homebrew is required. Install it from https://brew.sh and re-run this script"
 
-# The build needs a full Xcode, not only the command-line tools: when only
-# the tools are installed, xcode-select points into /Library/Developer.
+# The build needs a full Xcode, not only the command-line tools. A full Xcode
+# may have any name and location, but its developer directory always ends in
+# Contents/Developer; when only the tools are installed, xcode-select points
+# to /Library/Developer/CommandLineTools.
 developer_dir="$(xcode-select -p 2>/dev/null)" || developer_dir=""
-if [[ "${developer_dir}" != /Applications/Xcode.app/* ]]; then
+if [[ "${developer_dir%/}" != */Contents/Developer ]]; then
   fail "a full Xcode ${MINIMUM_XCODE_MAJOR} or newer is required (the" \
     "command-line tools alone are not enough). Install Xcode from the App" \
     "Store, launch it once to install the additional components, and re-run" \

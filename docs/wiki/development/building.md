@@ -181,6 +181,8 @@ The use of an Administrator shell is recommended because the build process creat
 
 ## Testing
 
+On Linux and macOS:
+
 ```bash
 # One time: install the Python test prerequisites into a virtualenv
 tools/bootstrap-linux.sh --with-tests   # on macOS: tools/bootstrap-macos.sh --with-tests
@@ -198,6 +200,8 @@ cmake --preset linux -DOSQUERY_BUILD_TESTS=ON   # on macOS: --preset macos
 cmake --build --preset linux -j $(nproc)        # on macOS: -j $(sysctl -n hw.ncpu)
 ctest --preset linux
 ```
+
+On Windows, where the Makefile and the bootstrap scripts are not available, add `-DOSQUERY_BUILD_TESTS=ON` to the configure command in [Step 2](#step-2-download-and-build-source-on-windows), build the project, and then follow [Run tests on Windows](#run-tests-on-windows).
 
 ### How the tests run
 
