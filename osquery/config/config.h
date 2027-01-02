@@ -401,6 +401,9 @@ class Config : private boost::noncopyable {
   FRIEND_TEST(ViewsConfigParserPluginTests, test_update_view);
   FRIEND_TEST(OptionsConfigParserPluginTests, test_unknown_option);
   FRIEND_TEST(OptionsConfigParserPluginTests, test_json_option);
+  FRIEND_TEST(OptionsConfigParserPluginTests, test_numeric_option_values);
+  FRIEND_TEST(OptionsConfigParserPluginTests,
+              test_double_values_for_typed_flags);
   FRIEND_TEST(EventsConfigParserPluginTests, test_get_event);
   FRIEND_TEST(PacksTests, test_discovery_cache);
   FRIEND_TEST(PacksTests, test_multi_pack);

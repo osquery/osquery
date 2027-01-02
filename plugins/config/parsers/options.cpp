@@ -7,7 +7,10 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <cmath>
+#include <cstdint>
 #include <set>
+#include <string>
 
 #include <osquery/config/config.h>
 #include <osquery/core/flags.h>
@@ -33,6 +36,31 @@ const std::set<std::string> kVerboseOptions{
     "logtostderr",
     "alsologtostderr",
 };
+
+namespace {
+
+/**
+ * @brief Convert a JSON floating-point option value to a flag value string.
+ *
+ * A whole number such as 60.0 is written as an integer, so that numeric flags
+ * accept it. Other values use rapidjson's shortest representation, such as
+ * "1.5", instead of std::to_string's fixed six decimal places.
+ */
+std::string doubleOptionToString(double value) {
+  // 2^63 is exactly representable as a double, so both bounds are exact.
+  constexpr double kInt64Bound = 9223372036854775808.0;
+  if (std::trunc(value) == value && value >= -kInt64Bound &&
+      value < kInt64Bound) {
+    return std::to_string(static_cast<std::int64_t>(value));
+  }
+
+  rapidjson::StringBuffer buffer;
+  rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+  writer.Double(value);
+  return buffer.GetString();
+}
+
+} // namespace
 
 /**
  * @brief A simple ConfigParserPlugin for an "options" dictionary key.
@@ -81,10 +109,12 @@ Status OptionsConfigParserPlugin::update(const std::string& source,
       value = option.value.GetString();
     } else if (option.value.IsBool()) {
       value = (option.value.GetBool()) ? "true" : "false";
-    } else if (option.value.IsInt()) {
-      value = std::to_string(option.value.GetInt());
-    } else if (option.value.IsNumber()) {
+    } else if (option.value.IsInt64()) {
+      value = std::to_string(option.value.GetInt64());
+    } else if (option.value.IsUint64()) {
       value = std::to_string(option.value.GetUint64());
+    } else if (option.value.IsDouble()) {
+      value = doubleOptionToString(option.value.GetDouble());
     } else if (option.value.IsObject() || option.value.IsArray()) {
       auto doc = JSON::newFromValue(option.value);
       doc.toString(value);

@@ -26,6 +26,8 @@
 namespace osquery {
 
 FLAG(bool, test_options_race_parser, false, "");
+FLAG(uint64, test_options_uint64, 0, "");
+FLAG(double, test_options_double, 0, "");
 
 class OptionsConfigParserPluginTests : public testing::Test {
  protected:
@@ -128,6 +130,63 @@ TEST_F(OptionsConfigParserPluginTests, test_json_option) {
   EXPECT_FALSE(Flag::getValue("custom_nested_json").empty());
   EXPECT_EQ(R"raw({"foo":1,"bar":"baz"})raw",
             Flag::getValue("custom_nested_json"));
+}
+
+TEST_F(OptionsConfigParserPluginTests, test_numeric_option_values) {
+  Config c;
+  std::map<std::string, std::string> update;
+
+  update["awesome"] = R"raw({
+    "options": {
+      "custom_small_negative": -5,
+      "custom_int64_negative": -3000000000,
+      "custom_uint32_above_int_max": 3000000000,
+      "custom_uint64_max": 18446744073709551615,
+      "custom_whole_double": 60.0,
+      "custom_negative_whole_double": -60.0,
+      "custom_fraction": 1.5,
+      "custom_negative_fraction": -0.25,
+      "custom_large_double": 1e300
+    }
+  })raw";
+  auto s = c.update(update);
+  EXPECT_TRUE(s.ok()) << s.toString();
+
+  EXPECT_EQ("-5", Flag::getValue("custom_small_negative"));
+  EXPECT_EQ("-3000000000", Flag::getValue("custom_int64_negative"));
+  EXPECT_EQ("3000000000", Flag::getValue("custom_uint32_above_int_max"));
+  EXPECT_EQ("18446744073709551615", Flag::getValue("custom_uint64_max"));
+  EXPECT_EQ("60", Flag::getValue("custom_whole_double"));
+  EXPECT_EQ("-60", Flag::getValue("custom_negative_whole_double"));
+  EXPECT_EQ("1.5", Flag::getValue("custom_fraction"));
+  EXPECT_EQ("-0.25", Flag::getValue("custom_negative_fraction"));
+  EXPECT_EQ("1e300", Flag::getValue("custom_large_double"));
+
+  c.reset();
+}
+
+TEST_F(OptionsConfigParserPluginTests, test_double_values_for_typed_flags) {
+  const auto flags_guard = scope_guard::create([]() {
+    Flag::updateValue("test_options_uint64", "0");
+    Flag::updateValue("test_options_double", "0");
+  });
+
+  Config c;
+  std::map<std::string, std::string> update;
+
+  update["awesome"] = R"raw({
+    "options": {
+      "test_options_uint64": 60.0,
+      "test_options_double": 1.5
+    }
+  })raw";
+  auto s = c.update(update);
+  EXPECT_TRUE(s.ok()) << s.toString();
+
+  EXPECT_EQ(60U, FLAGS_test_options_uint64);
+  EXPECT_DOUBLE_EQ(1.5, FLAGS_test_options_double);
+
+  c.reset();
 }
 
 TEST_F(OptionsConfigParserPluginTests,
