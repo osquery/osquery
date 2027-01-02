@@ -718,6 +718,13 @@ GetObjectTypeEnumeration(HandleRecordCache& cache) {
     return ntStatus;
   }
 
+  // retLen is what the kernel reports having written; never trust it past
+  // the buffer it was given.
+  if (retLen > localBuffer.size() ||
+      retLen < offsetof(OBJECT_ALL_TYPES_INFORMATION, Types)) {
+    return STATUS_DATA_ERROR;
+  }
+
   pTypes = reinterpret_cast<POBJECT_ALL_TYPES_INFORMATION>(localBuffer.data());
   if (pTypes->NumberOfTypes > USHRT_MAX) {
     VLOG(1) << "Too many object types (" << pTypes->NumberOfTypes
@@ -725,19 +732,55 @@ GetObjectTypeEnumeration(HandleRecordCache& cache) {
     return STATUS_INTEGER_OVERFLOW;
   }
 
-  // Walk the serialized array of OBJECT_TYPE_INFORMATION entries.  Entries are
-  // variable-length: each struct is followed by its TypeName string data, and
-  // the next entry starts at the next pointer-aligned address.
-  POBJECT_TYPE_INFORMATION typeIter = &pTypes->Types[0];
+  // Walk the serialized array of OBJECT_TYPE_INFORMATION entries by byte
+  // offset, so no out-of-bounds pointer is ever formed.  Entries are
+  // variable-length: each struct is followed by its TypeName string data,
+  // and the next entry starts at the next pointer-aligned address.
+  size_t offset = offsetof(OBJECT_ALL_TYPES_INFORMATION, Types);
+  const auto bufferStart = reinterpret_cast<uintptr_t>(localBuffer.data());
   for (ULONG i = 0; i < pTypes->NumberOfTypes; i++) {
+    // The entry's struct must fit in what the kernel returned.
+    if (offset > retLen || sizeof(OBJECT_TYPE_INFORMATION) > retLen - offset) {
+      VLOG(1) << "Object type entry " << i << " is outside the returned buffer";
+      return STATUS_DATA_ERROR;
+    }
+
+    auto typeIter =
+        reinterpret_cast<POBJECT_TYPE_INFORMATION>(localBuffer.data() + offset);
+    const auto& name = typeIter->TypeName;
+
+    // The string data must fit too, before anything reads it.  Check the
+    // unaligned extent: padding after the final entry may sit outside what
+    // the kernel reports, and would make a valid buffer look malformed.
+    if (name.MaximumLength >
+        retLen - offset - sizeof(OBJECT_TYPE_INFORMATION)) {
+      VLOG(1) << "Object type name at index " << i
+              << " is outside the returned buffer";
+      return STATUS_DATA_ERROR;
+    }
+    if (name.Length > name.MaximumLength) {
+      VLOG(1) << "Object type name at index " << i
+              << " is longer than its buffer";
+      return STATUS_DATA_ERROR;
+    }
+    if (name.Length != 0) {
+      const auto nameData = reinterpret_cast<uintptr_t>(name.Buffer);
+      const auto entryEnd =
+          bufferStart + offset + sizeof(OBJECT_TYPE_INFORMATION);
+      if (nameData < entryEnd ||
+          nameData > bufferStart + retLen - name.Length) {
+        VLOG(1) << "Object type name pointer at index " << i
+                << " is outside the returned buffer";
+        return STATUS_DATA_ERROR;
+      }
+    }
+
     cache.CacheHandleType(typeIter->TypeIndex, &typeIter->TypeName);
 
-    // advance our iterator, accounting for the trailing serialized string
-    // buffer and alignment
-    typeIter = reinterpret_cast<POBJECT_TYPE_INFORMATION>(
-        reinterpret_cast<PBYTE>(typeIter) +
-        AlignUpPtr(sizeof(OBJECT_TYPE_INFORMATION) +
-                   typeIter->TypeName.MaximumLength));
+    // Advance to the next pointer-aligned entry.  The struct check above
+    // validates the next entry before it is read.
+    offset = AlignUpPtr(offset + sizeof(OBJECT_TYPE_INFORMATION) +
+                        name.MaximumLength);
   }
 
   return STATUS_SUCCESS;
@@ -1174,6 +1217,24 @@ class HandleEnumeration {
     // 3. Filter and process the basic enumeration into our record structure
     pHandleInfo =
         reinterpret_cast<PSYSTEM_HANDLE_INFORMATION_EX>(localBuffer.data());
+
+    // retLen is what the kernel reports having written; never trust it past
+    // the buffer it was given. The header must fit before NumberOfHandles
+    // can be read, and the whole entry array must fit in what was returned.
+    // Deriving the bound from retLen can't wrap, whatever NumberOfHandles
+    // holds, and it also bounds the loop below, whose counter is only a
+    // ULONG while NumberOfHandles is a ULONG_PTR.
+    constexpr size_t headerSize =
+        offsetof(SYSTEM_HANDLE_INFORMATION_EX, Handles);
+    if (retLen > localBuffer.size() || retLen < headerSize ||
+        pHandleInfo->NumberOfHandles >
+            (retLen - headerSize) / sizeof(SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX)) {
+      VLOG(1) << "Handle enumeration: NumberOfHandles ("
+              << pHandleInfo->NumberOfHandles
+              << ") exceeds the returned buffer";
+      return STATUS_DATA_ERROR;
+    }
+
     for (ULONG i = 0; i < pHandleInfo->NumberOfHandles; i++) {
       PSYSTEM_HANDLE_TABLE_ENTRY_INFO_EX entry = &pHandleInfo->Handles[i];
       if (IsPidFiltered(static_cast<DWORD>(entry->UniqueProcessId))) {
