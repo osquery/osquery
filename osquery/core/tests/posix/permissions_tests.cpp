@@ -162,6 +162,88 @@ TEST_F(PermissionsTests, test_nobody_drop) {
   EXPECT_EQ(getegid(), getgid());
 }
 
+TEST_F(PermissionsTests, test_select_osquery_home) {
+  // The result is resolved, and macOS has its temp directory behind a symlink.
+  auto home = fs::canonical(perm_path_);
+  auto osquery_dir = home / ".osquery";
+  auto mode = [&osquery_dir]() -> mode_t {
+    struct stat sb;
+    return ::lstat(osquery_dir.c_str(), &sb) == 0 ? sb.st_mode & 0777 : 0;
+  };
+  auto refusal = [this]() {
+    std::string unused;
+    return selectOsqueryHome(perm_path_, unused).getMessage();
+  };
+  std::string selected;
+
+  // A new directory is created private.
+  ASSERT_TRUE(selectOsqueryHome(perm_path_, selected).ok());
+  EXPECT_EQ(selected, osquery_dir.string());
+  EXPECT_EQ(mode(), static_cast<mode_t>(S_IRWXU));
+
+  // An existing one is made private.
+  ASSERT_EQ(0, ::chmod(osquery_dir.c_str(), 0755));
+  selected.clear();
+  ASSERT_TRUE(selectOsqueryHome(perm_path_, selected).ok());
+  EXPECT_EQ(selected, osquery_dir.string());
+  EXPECT_EQ(mode(), static_cast<mode_t>(S_IRWXU));
+
+  // A symlinked HOME is resolved, so changing the symlink later has no effect.
+  fs::create_symlink(home, home / "link");
+  ASSERT_TRUE(selectOsqueryHome(home / "link", selected).ok());
+  EXPECT_EQ(selected, osquery_dir.string());
+
+  // Other users can replace it in a world-writable HOME that is not sticky.
+  ASSERT_EQ(0, ::chmod(perm_path_.c_str(), 0777));
+  EXPECT_EQ(refusal(), home.string() + " is writable by other users");
+  ASSERT_EQ(0, ::chmod(perm_path_.c_str(), 01777));
+  EXPECT_TRUE(selectOsqueryHome(perm_path_, selected).ok());
+
+  // A group-writable HOME is refused only for root.
+  ASSERT_EQ(0, ::chmod(perm_path_.c_str(), 0775));
+  EXPECT_EQ(selectOsqueryHome(perm_path_, selected).ok(), geteuid() != 0);
+  ASSERT_EQ(0, ::chmod(perm_path_.c_str(), 0755));
+
+  // Other users can replace HOME itself if they can write to its parent.
+  auto parent = home / "parent";
+  ASSERT_TRUE(fs::create_directories(parent / "home"));
+  ASSERT_EQ(0, ::chmod(parent.c_str(), 0777));
+  EXPECT_EQ(selectOsqueryHome(parent / "home", selected).getMessage(),
+            parent.string() + " is writable by other users");
+  ASSERT_EQ(0, ::chmod(parent.c_str(), 01777));
+  EXPECT_TRUE(selectOsqueryHome(parent / "home", selected).ok());
+
+  // A symlink is refused, even to a directory this user owns.
+  fs::rename(osquery_dir, perm_path_ / "elsewhere");
+  fs::create_symlink(perm_path_ / "elsewhere", osquery_dir);
+  EXPECT_EQ(refusal(), osquery_dir.string() + " is a symlink");
+  fs::remove(osquery_dir);
+
+  if (getuid() != 0) {
+    LOG(WARNING) << "Not root, skipping osquery home ownership testing";
+    return;
+  }
+
+  auto nobody = getpwnam("nobody");
+  ASSERT_NE(nobody, nullptr);
+
+  // So can the owner of the parent.
+  ASSERT_EQ(0, chown(parent.c_str(), nobody->pw_uid, nobody->pw_gid));
+  EXPECT_EQ(selectOsqueryHome(parent / "home", selected).getMessage(),
+            parent.string() + " is not owned by root or the effective user");
+
+  // A directory that another user owns is refused.
+  ASSERT_TRUE(fs::create_directory(osquery_dir));
+  ASSERT_EQ(0, chown(osquery_dir.c_str(), nobody->pw_uid, nobody->pw_gid));
+  EXPECT_EQ(refusal(),
+            osquery_dir.string() + " is not owned by the effective user");
+
+  // So is one that root owns in another user's HOME.
+  ASSERT_EQ(0, chown(osquery_dir.c_str(), 0, 0));
+  ASSERT_EQ(0, chown(perm_path_.c_str(), nobody->pw_uid, nobody->pw_gid));
+  EXPECT_EQ(refusal(), home.string() + " is not owned by the effective user");
+}
+
 std::string kMultiThreadPermissionPath;
 
 class PermissionsRunnable : public InternalRunnable {

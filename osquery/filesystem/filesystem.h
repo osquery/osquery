@@ -294,6 +294,23 @@ bool safePermissions(const boost::filesystem::path& dir,
  */
 const std::string& osqueryHomeDirectory();
 
+#ifndef WIN32
+/**
+ * @brief Select, and create if needed, the .osquery directory in a home.
+ *
+ * The effective user must own both home and a real (not symlinked) .osquery,
+ * which is made 0700. Unless it is sticky, home must not be world-writable, or
+ * group-writable if the effective user is root. The same goes for its parents,
+ * which root can own too. Symlinks in home are resolved first.
+ *
+ * @param home the home directory to look in.
+ * @param osquery_home set to the resolved .osquery path on success.
+ * @return failure, with the reason, if the directory must not be used.
+ */
+Status selectOsqueryHome(const boost::filesystem::path& home,
+                         std::string& osquery_home);
+#endif
+
 /// Return bit-mask-style permissions.
 std::string lsperms(int mode);
 
