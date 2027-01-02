@@ -746,7 +746,7 @@ TEST_F(FilesystemTests, test_safe_permissions) {
 }
 
 TEST_F(FilesystemTests, test_safe_permissions_failure_reasons) {
-  // The owner-exec and world-writable checks follow POSIX semantics.
+  // The owner-exec and group- or world-writable checks follow POSIX semantics.
   if (isPlatform(PlatformType::TYPE_WINDOWS)) {
     GTEST_SKIP() << "POSIX permission semantics";
   }
@@ -772,9 +772,14 @@ TEST_F(FilesystemTests, test_safe_permissions_failure_reasons) {
   // An executable but world-writable file fails the permissions check.
   ::chmod(test_file.string().c_str(), 0777);
   EXPECT_FALSE(safePermissions(system_root_, test_file, true, &reason));
-  EXPECT_EQ(reason, "file is writable by other users");
+  EXPECT_EQ(reason, "file is writable by its group or by other users");
 
-  // Executable and not world-writable passes.
+  // So does an executable, group-writable file.
+  ::chmod(test_file.string().c_str(), 0775);
+  EXPECT_FALSE(safePermissions(system_root_, test_file, true, &reason));
+  EXPECT_EQ(reason, "file is writable by its group or by other users");
+
+  // Executable and writable only by its owner passes.
   ::chmod(test_file.string().c_str(), 0755);
   EXPECT_TRUE(safePermissions(system_root_, test_file, true, &reason));
 

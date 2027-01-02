@@ -573,6 +573,16 @@ TEST_F(FileOpsTests, test_safe_permissions) {
     if (isPlatform(PlatformType::TYPE_POSIX)) {
       // On POSIX, chmod on a file requires +x on the parent directory
       EXPECT_TRUE(platformChmod(root_dir, all_access));
+
+      // A group member can alter a group-writable executable without
+      // changing its ownership, so group write access must also be unsafe.
+      EXPECT_TRUE(platformChmod(temp_file,
+                                S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP |
+                                    S_IWGRP | S_IXGRP | S_IROTH | S_IXOTH));
+
+      status = fd.hasSafePermissions();
+      EXPECT_FALSE(status.ok());
+      EXPECT_EQ(1, status.getCode());
     }
 
     EXPECT_TRUE(platformChmod(temp_file, S_IRUSR | S_IRGRP | S_IROTH));
@@ -585,7 +595,7 @@ TEST_F(FileOpsTests, test_safe_permissions) {
       EXPECT_FALSE(status.ok());
       EXPECT_EQ(1, status.getCode());
     } else {
-      // On POSIX, we only check to see if temp_file has S_IWOTH
+      // On POSIX, temp_file itself has no group/other write bits
       EXPECT_TRUE(status.ok());
     }
 
@@ -603,7 +613,7 @@ TEST_F(FileOpsTests, test_safe_permissions) {
       EXPECT_FALSE(status.ok());
       EXPECT_EQ(1, status.getCode());
     } else {
-      // On POSIX, we only check to see if temp_file has S_IWOTH
+      // On POSIX, temp_file itself has no group/other write bits
       EXPECT_TRUE(status.ok());
     }
 
@@ -648,6 +658,13 @@ TEST_F(FileOpsTests, test_safe_db_permissions) {
 
     PlatformFile fd(sst_file, PF_CREATE_ALWAYS | PF_WRITE);
     ASSERT_TRUE(fd.isValid());
+
+#ifndef WIN32
+    // The new file's mode depends on the umask: under umask 002 it is group
+    // writable, which hasSafePermissions rejects. Set it, as the test is about
+    // the directory's permissions.
+    ASSERT_TRUE(platformChmod(sst_file, S_IRUSR | S_IWUSR));
+#endif
 
     // The 'hasSafePermissions' function ensures no low priv writes can occur
     auto status = fd.hasSafePermissions();

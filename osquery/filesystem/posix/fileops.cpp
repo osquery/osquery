@@ -301,13 +301,15 @@ Status PlatformFile::hasSafePermissions() const {
     return Status(-1, "fstat error");
   }
 
-  // We allow user write for now, since our main threat is external
-  // modification by other users
-  if ((file.st_mode & S_IWOTH) == 0) {
+  // Owner write is allowed; reject group and other write permissions.
+  // A group member can alter a group-writable file without changing its
+  // ownership, so group write is as unsafe as other write when the file
+  // is executed or loaded by a more privileged process.
+  if ((file.st_mode & (S_IWGRP | S_IWOTH)) == 0) {
     return Status::success();
   }
 
-  return Status(1, "Writable");
+  return Status(1, "Writable by group or others");
 }
 
 bool PlatformFile::getFileTimes(PlatformTime& times) {
