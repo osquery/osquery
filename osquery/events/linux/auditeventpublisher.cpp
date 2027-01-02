@@ -130,10 +130,19 @@ void AuditEventPublisher::ProcessEvents(
   for (const auto& audit_event_record : record_list) {
     auto audit_event_it = trace_context.find(audit_event_record.audit_id);
 
+    // USER_AVC is an SELinux record whose type is inside the user message
+    // range. The parser keeps such a record as raw text only, so it has to
+    // reach the SELinux subscriber. A USER_AVC record written by an AppArmor
+    // aware service is parsed into fields and remains a user message.
+    const bool selinux_user_message =
+        selinux_event_set.count(audit_event_record.type) != 0U &&
+        !audit_event_record.raw_data.empty();
+
     // We have two entry points here; the first one is for user messages, while
     // the second one is for syscalls
     if (audit_event_record.type >= AUDIT_FIRST_USER_MSG &&
-        audit_event_record.type <= AUDIT_LAST_USER_MSG) {
+        audit_event_record.type <= AUDIT_LAST_USER_MSG &&
+        !selinux_user_message) {
       UserAuditEventData data = {};
       data.user_event_id = static_cast<std::uint64_t>(audit_event_record.type);
 

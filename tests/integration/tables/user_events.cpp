@@ -23,30 +23,23 @@ class userEvents : public testing::Test {
 };
 
 TEST_F(userEvents, test_sanity) {
-  // 1. Query data
+  // The table only has rows when audit based events are enabled, so most
+  // hosts return nothing here. The rows that do exist are checked.
   auto const data = execute_query("select * from user_events");
-  // 2. Check size before validation
-  // ASSERT_GE(data.size(), 0ul);
-  // ASSERT_EQ(data.size(), 1ul);
-  // ASSERT_EQ(data.size(), 0ul);
-  // 3. Build validation map
-  // See helper.h for available flags
-  // Or use custom DataCheck object
-  // ValidationMap row_map = {
-  //      {"uid", IntType}
-  //      {"auid", IntType}
-  //      {"pid", IntType}
-  //      {"message", NormalType}
-  //      {"type", IntType}
-  //      {"path", NormalType}
-  //      {"address", NormalType}
-  //      {"terminal", NormalType}
-  //      {"time", IntType}
-  //      {"uptime", IntType}
-  //      {"eid", NormalType}
-  //}
-  // 4. Perform validation
-  // validate_rows(data, row_map);
+
+  ValidationMap row_map = {
+      {"uid", IntOrEmpty},
+      {"auid", IntOrEmpty},
+      {"pid", IntOrEmpty},
+      {"message", NormalType},
+      {"type", IntOrEmpty},
+      {"path", NormalType},
+      {"address", NormalType},
+      {"terminal", NormalType},
+      {"time", NonNegativeInt},
+      {"uptime", NonNegativeInt},
+  };
+  validate_rows(data, row_map);
 }
 
 } // namespace table_tests

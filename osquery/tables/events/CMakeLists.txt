@@ -111,6 +111,7 @@ function(generateOsqueryTablesEventsEventstable)
       linux/seccomp_events.h
       linux/apparmor_events.h
       linux/socket_events.h
+      linux/user_events.h
     )
 
     generateIncludeNamespace(osquery_tables_events_eventstable "osquery/tables/events" "FULL_PATH" ${platform_public_header_files})
@@ -118,6 +119,7 @@ function(generateOsqueryTablesEventsEventstable)
     add_test(NAME osquery_tables_events_tests_seccompeventstests-test COMMAND osquery_tables_events_tests_seccompeventstests-test)
     add_test(NAME osquery_tables_events_tests_selinuxeventstests-test COMMAND osquery_tables_events_tests_selinuxeventstests-test)
     add_test(NAME osquery_tables_events_tests_processeventstests-test COMMAND osquery_tables_events_tests_processeventstests-test)
+    add_test(NAME osquery_tables_events_tests_usereventstests-test COMMAND osquery_tables_events_tests_usereventstests-test)
 
     if(OSQUERY_BUILD_BPF)
       add_test(NAME osquery_tables_events_tests_bpftests-test COMMAND osquery_tables_events_tests_bpftests-test)
