@@ -10,6 +10,7 @@
 #include <osquery/core/core.h>
 #include <osquery/core/tables.h>
 #include <osquery/logger/logger.h>
+#include <osquery/tables/system/linux/disk_encryption.h>
 #include <osquery/tables/system/posix/disk_encryption.h>
 #include <osquery/utils/conversions/join.h>
 #include <osquery/utils/linux/block_device_enumeration.h>
@@ -86,10 +87,14 @@ void genFDEStatusForBlockDevice(const BlockDevice& block_device,
         }
       }
 
-      auto parent_row = encryption_status[block_device.parent];
-      r["encryption_status"] = parent_row["encryption_status"];
-      r["encrypted"] = parent_row["encrypted"];
-      r["type"] = parent_row["type"];
+      // A parent that could not be enumerated has no row. Keep this
+      // device's own status in that case.
+      if (auto parent_row = encryption_status.find(block_device.parent);
+          parent_row != encryption_status.end()) {
+        r["encryption_status"] = parent_row->second["encryption_status"];
+        r["encrypted"] = parent_row->second["encrypted"];
+        r["type"] = parent_row->second["type"];
+      }
     }
   }
 

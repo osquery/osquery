@@ -23,27 +23,62 @@ class diskEncryption : public testing::Test {
 };
 
 TEST_F(diskEncryption, test_sanity) {
-  // 1. Query data
   auto const data = execute_query("select * from disk_encryption");
-  // 2. Check size before validation
-  // ASSERT_GE(data.size(), 0ul);
-  // ASSERT_EQ(data.size(), 1ul);
-  // ASSERT_EQ(data.size(), 0ul);
-  // 3. Build validation map
-  // See helper.h for available flags
-  // Or use custom DataCheck object
-  // ValidationMap row_map = {
-  //      {"name", NormalType}
-  //      {"uuid", NormalType}
-  //      {"encrypted", IntType}
-  //      {"type", NormalType}
-  //      {"uid", NormalType}
-  //      {"user_uuid", NormalType}
-  //      ("filevault_status", NormalType)
-  //      {"encryption_status", NormalType}
-  //}
-  // 4. Perform validation
-  // validate_rows(data, row_map);
+
+  // The table can be empty: on Linux it returns no rows unless it runs as
+  // root, and a container may have no block devices.
+  ValidationMap row_map = {
+      {"name", NonEmptyString},
+      {"uuid", NormalType},
+#ifdef __APPLE__
+      // macOS leaves the column unset when it can't get a volume's status.
+      {"encrypted", SpecificValuesCheck{"0", "1", ""}},
+#else
+      {"encrypted", SpecificValuesCheck{"0", "1"}},
+#endif
+      {"type", NormalType},
+      {"encryption_status",
+       SpecificValuesCheck{"encrypted", "not encrypted", "undefined"}},
+#ifdef __APPLE__
+      {"uid", IntOrEmpty},
+      {"user_uuid", NormalType},
+      {"filevault_status", SpecificValuesCheck{"on", "off", "unknown"}},
+#endif
+  };
+  validate_rows(data, row_map);
+
+  for (const auto& row : data) {
+    const auto& name = row.at("name");
+    EXPECT_EQ(name.rfind("/dev/", 0), 0U) << name;
+
+    // The two ways of reporting the status have to agree.
+    EXPECT_EQ(row.at("encrypted") == "1",
+              row.at("encryption_status") == "encrypted")
+        << name;
+
+    if (row.at("encrypted") != "1") {
+      EXPECT_TRUE(row.at("type").empty()) << name;
+    }
+
+#ifdef __APPLE__
+    if (row.at("encrypted") == "1") {
+      EXPECT_FALSE(row.at("type").empty()) << name;
+    }
+#endif
+  }
+}
+
+TEST_F(diskEncryption, test_name_constraint) {
+  auto const all = execute_query("select name from disk_encryption");
+  if (all.empty()) {
+    GTEST_SKIP() << "The disk_encryption table has no rows on this host";
+  }
+
+  auto const& name = all.front().at("name");
+  auto const data = execute_query(
+      "select * from disk_encryption where name = '" + name + "'");
+  ASSERT_EQ(data.size(), 1U);
+  EXPECT_EQ(data.front().at("name"), name);
 }
 
 } // namespace table_tests

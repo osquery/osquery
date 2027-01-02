@@ -36,6 +36,7 @@ function(generateOsqueryTablesSystemTestsMergedtestsTest)
     list(APPEND source_files
       linux/apt_sources_tests.cpp
       linux/block_devices_tests.cpp
+      linux/disk_encryption_tests.cpp
       linux/extended_attributes_tests.cpp
       linux/flatpak_packages_tests.cpp
       linux/md_tables_tests.cpp
