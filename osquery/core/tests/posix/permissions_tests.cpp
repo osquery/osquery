@@ -204,6 +204,15 @@ TEST_F(PermissionsTests, test_select_osquery_home) {
   EXPECT_EQ(selectOsqueryHome(perm_path_, selected).ok(), geteuid() != 0);
   ASSERT_EQ(0, ::chmod(perm_path_.c_str(), 0755));
 
+  // Other users can replace HOME itself if they can write to its parent.
+  auto parent = home / "parent";
+  ASSERT_TRUE(fs::create_directories(parent / "home"));
+  ASSERT_EQ(0, ::chmod(parent.c_str(), 0777));
+  EXPECT_EQ(selectOsqueryHome(parent / "home", selected).getMessage(),
+            parent.string() + " is writable by other users");
+  ASSERT_EQ(0, ::chmod(parent.c_str(), 01777));
+  EXPECT_TRUE(selectOsqueryHome(parent / "home", selected).ok());
+
   // A symlink is refused, even to a directory this user owns.
   fs::rename(osquery_dir, perm_path_ / "elsewhere");
   fs::create_symlink(perm_path_ / "elsewhere", osquery_dir);
@@ -217,6 +226,11 @@ TEST_F(PermissionsTests, test_select_osquery_home) {
 
   auto nobody = getpwnam("nobody");
   ASSERT_NE(nobody, nullptr);
+
+  // So can the owner of the parent.
+  ASSERT_EQ(0, chown(parent.c_str(), nobody->pw_uid, nobody->pw_gid));
+  EXPECT_EQ(selectOsqueryHome(parent / "home", selected).getMessage(),
+            parent.string() + " is not owned by root or the effective user");
 
   // A directory that another user owns is refused.
   ASSERT_TRUE(fs::create_directory(osquery_dir));

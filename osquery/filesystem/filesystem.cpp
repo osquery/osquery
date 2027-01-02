@@ -782,6 +782,23 @@ Status selectOsqueryHome(const fs::path& home_path, std::string& osquery_home) {
     return Status::failure(home.string() + " is writable by other users");
   }
 
+  // Whoever can rename entries in a parent of home can replace home itself.
+  for (auto dir = home.parent_path(); !dir.empty(); dir = dir.parent_path()) {
+    if (::stat(dir.c_str(), &sb) != 0) {
+      return Status::failure(dir.string() + " could not be checked");
+    }
+    if (sb.st_uid != 0 && sb.st_uid != ::geteuid()) {
+      return Status::failure(dir.string() +
+                             " is not owned by root or the effective user");
+    }
+    if ((sb.st_mode & others) != 0 && (sb.st_mode & S_ISVTX) == 0) {
+      return Status::failure(dir.string() + " is writable by other users");
+    }
+    if (dir == dir.root_path()) {
+      break;
+    }
+  }
+
   auto osquery_dir = home / ".osquery";
   if (::lstat(osquery_dir.c_str(), &sb) == 0) {
     if (S_ISLNK(sb.st_mode)) {
