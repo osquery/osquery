@@ -59,7 +59,7 @@ MountTable parseMountInfo(std::istream& mountinfo);
 /**
  * @brief The current mount table, read without waiting on any file system.
  *
- * Empty on Windows.
+ * Empty on Windows, and where the table cannot be read.
  */
 MountTable getMountTable();
 
@@ -71,13 +71,14 @@ MountTable getMountTable();
  * automount point is only looked up if it is already mounted, so a path or
  * symlink into /net/<host> is refused, while a home directory that autofs has
  * already mounted is resolved as usual, whether it was mounted on a name
- * inside the automount point or on the automount point itself. A missing
- * component ends the walk; the rest of the path is then appended as text. On
- * macOS, where file systems usually ignore case, mount points are compared
- * without case.
+ * inside the automount point or on the automount point itself. Below a
+ * missing component the path is only text, until a ".." climbs out of the
+ * missing part and names are looked up again. On macOS, where file systems
+ * usually ignore case, mount points are compared without case.
  *
  * @return the resolved path, or nothing if the path is relative, would trigger
- * an automount, or has too many symlinks.
+ * an automount, ends on an automount point with nothing mounted on it, or has
+ * too many symlinks, or if the mount table is empty (it could not be read).
  */
 std::optional<std::string> resolvePathOutsideAutomounts(
     const std::string& path, const MountTable& mounts);

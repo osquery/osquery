@@ -8,8 +8,10 @@
  */
 
 #include <osquery/filesystem/local_path.h>
+#include <osquery/logger/logger.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <deque>
@@ -238,6 +240,16 @@ MountTable getMountTable() {
   table = parseMountInfo(mountinfo);
 #endif
 
+#if defined(__APPLE__) || defined(__linux__)
+  // resolvePathOutsideAutomounts refuses every path with an empty table, so
+  // say once why those paths are skipped.
+  static std::atomic<bool> warned{false};
+  if (table.mount_points.empty() && !warned.exchange(true)) {
+    LOG(WARNING) << "Could not read the mount table: paths read from files "
+                    "that other users can write will not be opened";
+  }
+#endif
+
   return table;
 }
 
@@ -250,6 +262,14 @@ std::optional<std::string> resolvePathOutsideAutomounts(
     return std::nullopt;
   }
 
+  // Every mount table lists "/", so an empty one is a table that could not be
+  // read. Without it nothing can be checked, so refuse rather than allow.
+  if (mounts.mount_points.empty()) {
+    return std::nullopt;
+  }
+
+#ifdef __APPLE__
+  // Mount points are compared without case, so key a copy of each set.
   std::set<std::string> automount_points;
   for (const auto& point : mounts.automount_points) {
     automount_points.insert(mountKey(point));
@@ -258,11 +278,22 @@ std::optional<std::string> resolvePathOutsideAutomounts(
   for (const auto& point : mounts.mount_points) {
     mount_points.insert(mountKey(point));
   }
+#else
+  // mountKey leaves a path unchanged here, so use the table's own sets rather
+  // than copying them for every path: a host with many containers has
+  // thousands of mounts.
+  const auto& automount_points = mounts.automount_points;
+  const auto& mount_points = mounts.mount_points;
+#endif
 
   // The same limit as the kernel's MAXSYMLINKS.
   int symlinks_left = 40;
   auto pending = splitComponents(path);
   std::string resolved;
+  // How many of the last components of resolved do not exist. Nothing below a
+  // missing component can be looked up, so those are only text, until a ".."
+  // leaves them and the walk goes back to looking names up.
+  std::size_t missing_depth = 0;
 
   while (!pending.empty()) {
     auto component = std::move(pending.front());
@@ -273,6 +304,9 @@ std::optional<std::string> resolvePathOutsideAutomounts(
     }
     if (component == "..") {
       removeLastComponent(resolved);
+      if (missing_depth > 0) {
+        --missing_depth;
+      }
       continue;
     }
 
@@ -287,28 +321,17 @@ std::optional<std::string> resolvePathOutsideAutomounts(
       return std::nullopt;
     }
 
+    if (missing_depth > 0) {
+      ++missing_depth;
+      resolved = std::move(next);
+      continue;
+    }
+
     struct stat st;
     if (::lstat(next.c_str(), &st) != 0) {
-      // Nothing to look up past a missing component, so the rest of the path
-      // is only text. A ".." can still climb back into an automount point,
-      // so keep the guard on what is appended.
-      resolved = next;
-      while (!pending.empty()) {
-        component = std::move(pending.front());
-        pending.pop_front();
-        if (component == "..") {
-          removeLastComponent(resolved);
-        } else if (component != ".") {
-          auto appended = resolved + "/" + component;
-          auto parent = resolved.empty() ? "/" : resolved;
-          if (automount_points.count(mountKey(parent)) > 0 &&
-              mount_points.count(mountKey(appended)) == 0) {
-            return std::nullopt;
-          }
-          resolved = std::move(appended);
-        }
-      }
-      break;
+      missing_depth = 1;
+      resolved = std::move(next);
+      continue;
     }
 
     if (S_ISLNK(st.st_mode)) {
@@ -339,7 +362,17 @@ std::optional<std::string> resolvePathOutsideAutomounts(
     resolved = std::move(next);
   }
 
-  return resolved.empty() ? std::string("/") : resolved;
+  // The path can end on an automount point that has nothing mounted on it. It
+  // was only lstat'ed, but a caller that opens it, as a folder listing does,
+  // would mount what it names.
+  if (resolved.empty()) {
+    resolved = "/";
+  }
+  if (automount_points.count(mountKey(resolved)) > 0) {
+    return std::nullopt;
+  }
+
+  return resolved;
 #endif
 }
 

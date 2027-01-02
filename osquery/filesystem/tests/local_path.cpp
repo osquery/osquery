@@ -159,9 +159,12 @@ TEST_F(LocalPathWalkTests, resolves_local_paths) {
   EXPECT_EQ(resolve(base_ / "auto" / "mounted" / "missing"),
             (base_ / "auto/mounted/missing").string());
 
-  // A missing component ends the walk; the rest is only text.
+  // Below a missing component the path is only text, and a ".." that leaves
+  // the missing part goes back to looking names up.
   EXPECT_EQ(resolve(base_ / "local" / "missing" / ".." / "ext"),
             (base_ / "local/ext").string());
+  EXPECT_EQ(resolve(base_ / "local" / "missing" / "deeper"),
+            (base_ / "local/missing/deeper").string());
 }
 
 TEST_F(LocalPathWalkTests, resolves_symlinks) {
@@ -226,6 +229,51 @@ TEST_F(LocalPathWalkTests, refuses_dotdot_escape_into_automount_points) {
   // What is already mounted still resolves.
   EXPECT_EQ(resolve(base_ / "missing" / ".." / "auto" / "mounted" / "ext"),
             (base_ / "auto/mounted/ext").string());
+}
+
+TEST_F(LocalPathWalkTests, resolves_symlinks_after_leaving_a_missing_part) {
+  fs::create_symlink(base_ / "auto" / "unmounted", base_ / "local" / "remote");
+  fs::create_symlink("ext", base_ / "local" / "relative");
+
+  // Once a ".." leaves the missing part, names are looked up again, so a
+  // symlink after it is followed and checked like any other.
+  const auto missing = base_ / "local" / "missing";
+  EXPECT_FALSE(resolve(missing / ".." / "remote" / "manifest.json"));
+  EXPECT_FALSE(resolve(missing / "deeper" / ".." / ".." / "remote"));
+  EXPECT_EQ(resolve(missing / ".." / "relative" / "manifest.json"),
+            (base_ / "local/ext/manifest.json").string());
+}
+
+TEST_F(LocalPathWalkTests, refuses_paths_ending_on_an_automount_point) {
+  // Opening an automount point with nothing mounted on it, as listing a
+  // folder does, would mount what it names.
+  EXPECT_FALSE(resolve(base_ / "auto"));
+  fs::create_symlink(base_ / "auto", base_ / "local" / "to-auto");
+  EXPECT_FALSE(resolve(base_ / "local" / "to-auto"));
+
+  // A direct automount point is refused until its file system is mounted on
+  // it, and then resolves as usual.
+  auto point = (base_ / "auto").string();
+  auto automount =
+      "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
+      "50 22 0:41 / " +
+      point + " rw - autofs systemd-1 rw,direct\n";
+  std::istringstream unmounted(automount);
+  auto table = parseMountInfo(unmounted);
+  EXPECT_FALSE(resolvePathOutsideAutomounts(point, table));
+
+  std::istringstream mounted(automount + "51 50 0:42 / " + point +
+                             " rw - nfs4 fileserver:/export rw\n");
+  table = parseMountInfo(mounted);
+  EXPECT_EQ(resolvePathOutsideAutomounts(point, table), point);
+}
+
+TEST_F(LocalPathWalkTests, refuses_every_path_without_a_mount_table) {
+  // Every mount table lists "/", so an empty one could not be read, and
+  // nothing in it can be checked.
+  EXPECT_FALSE(resolvePathOutsideAutomounts((base_ / "local/ext").string(),
+                                            MountTable{}));
+  EXPECT_FALSE(resolvePathOutsideAutomounts("/", MountTable{}));
 }
 
 TEST_F(LocalPathWalkTests, refuses_symlinks_into_automount_points) {
