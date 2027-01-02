@@ -10,6 +10,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 namespace osquery {
 
@@ -18,10 +19,20 @@ namespace base64 {
 /**
  * @brief Decode a base64 encoded string.
  *
- * @param encoded The encode base64 string.
+ * @param encoded The encoded base64 string.
  * @return Decoded string.
  */
-std::string decode(std::string encoded);
+std::string decode(const std::string_view encoded);
+
+/**
+ * @brief Decode a base64 encoded string in the form of rvalue reference.
+ *
+ * This function can change the encoded string content.
+ *
+ * @param encoded The encoded base64 string.
+ * @return Decoded string.
+ */
+std::string decode(std::string&& encoded);
 
 /**
  * @brief Encode a  string.

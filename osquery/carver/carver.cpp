@@ -30,6 +30,8 @@
 
 #include <boost/algorithm/string.hpp>
 
+#include <string_view>
+
 namespace fs = boost::filesystem;
 
 namespace osquery {
@@ -362,8 +364,8 @@ Status Carver::postCarve(const boost::filesystem::path& path) {
     params.addCopy("block_id", i);
     params.addRef("session_id", session_id);
     params.addRef("request_id", requestId_);
-    params.addCopy("data",
-                   base64::encode(std::string(block.begin(), block.end())));
+    params.addCopy(
+        "data", base64::encode(std::string_view(block.data(), block.size())));
 
     status = fireRequest(contRequest, params);
     if (!status.ok()) {
