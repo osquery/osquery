@@ -365,6 +365,7 @@ function(generateOsqueryTablesSystemSystemtable)
       linux/dbus/uniquedbusmessage.h
       linux/dbus/uniqueresource.h
       linux/apt_sources.h
+      linux/disk_encryption.h
       linux/md_tables.h
       linux/os_version.h
       linux/pci_devices.h
