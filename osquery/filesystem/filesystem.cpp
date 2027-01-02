@@ -741,7 +741,7 @@ bool safePermissions(const fs::path& dir,
 #else
         return fail(permissions.getCode() < 0
                         ? "could not read the file's permissions"
-                        : "file is writable by other users");
+                        : "file is writable by its group or by other users");
 #endif
       }
     }

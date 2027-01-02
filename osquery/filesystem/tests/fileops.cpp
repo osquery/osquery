@@ -659,6 +659,13 @@ TEST_F(FileOpsTests, test_safe_db_permissions) {
     PlatformFile fd(sst_file, PF_CREATE_ALWAYS | PF_WRITE);
     ASSERT_TRUE(fd.isValid());
 
+#ifndef WIN32
+    // The new file's mode depends on the umask: under umask 002 it is group
+    // writable, which hasSafePermissions rejects. Set it, as the test is about
+    // the directory's permissions.
+    ASSERT_TRUE(platformChmod(sst_file, S_IRUSR | S_IWUSR));
+#endif
+
     // The 'hasSafePermissions' function ensures no low priv writes can occur
     auto status = fd.hasSafePermissions();
 

@@ -15,7 +15,7 @@ When osquery refuses to load an extension, the error message names the specific 
 - The path must be a file, not a directory.
 - The file must be owned by root or by the user running osquery.
 - The file must be executable by its owner.
-- The file must not be writable by other users.
+- The file must not be writable by its group or by other users.
 - Autoloaded extensions must end in `.ext`.
 
 On Windows, because of permission inheritance, just changing the owner of a file is not sufficient. You must also change the owner of the parent directory, remove all inherited DACLs, and disable inheritance. For example, if your osquery extensions are in the `.\Extensions` directory, the following commands will set permissions that satisfy osquery:
