@@ -11,7 +11,6 @@
 #include <vector>
 
 #include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/path.hpp>
 
 #include <osquery/core/core.h>
@@ -38,21 +37,16 @@ QueryData parseEtcHostsContent(const std::string& content) {
   QueryData results;
 
   for (const auto& _line : osquery::split(content, "\n")) {
-    auto line = split(_line);
-    if (line.size() == 0 || boost::starts_with(line[0], "#")) {
+    // A comment starts at the first '#', wherever it is in the line
+    auto line = split(_line.substr(0, _line.find('#')));
+    if (line.empty()) {
       continue;
     }
 
     Row r;
     r["address"] = line[0];
     if (line.size() > 1) {
-      std::vector<std::string> hostnames;
-      for (size_t i = 1; i < line.size(); ++i) {
-        if (boost::starts_with(line[i], "#")) {
-          break;
-        }
-        hostnames.push_back(line[i]);
-      }
+      std::vector<std::string> hostnames(line.begin() + 1, line.end());
       r["hostnames"] = boost::algorithm::join(hostnames, " ");
     }
     r["pid_with_namespace"] = "0";

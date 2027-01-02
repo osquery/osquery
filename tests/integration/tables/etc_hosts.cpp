@@ -23,21 +23,34 @@ class etcHosts : public testing::Test {
 };
 
 TEST_F(etcHosts, test_sanity) {
-  // 1. Query data
   auto const data = execute_query("select * from etc_hosts");
-  // 2. Check size before validation
-  // ASSERT_GE(data.size(), 0ul);
-  // ASSERT_EQ(data.size(), 1ul);
-  // ASSERT_EQ(data.size(), 0ul);
-  // 3. Build validation map
-  // See helper.h for available flags
-  // Or use custom DataCheck object
-  // ValidationMap row_map = {
-  //      {"address", NormalType}
-  //      {"hostnames", NormalType}
-  //}
-  // 4. Perform validation
-  // validate_rows(data, row_map);
+
+  // A hosts file may have no entries, so there is no check on the number of
+  // rows. An address never contains whitespace or the start of a comment.
+  auto valid_address = [](const std::string& value) {
+    return !value.empty() &&
+           value.find_first_of(" \t\r\n#") == std::string::npos;
+  };
+
+  // Hostnames are separated by one space and are never part of a comment
+  auto valid_hostnames = [](const std::string& value) {
+    return value.find_first_of("\t\r\n#") == std::string::npos &&
+           value.find("  ") == std::string::npos &&
+           (value.empty() || (value.front() != ' ' && value.back() != ' '));
+  };
+
+  ValidationMap row_map = {
+      {"address", CustomCheckerType(valid_address)},
+      {"hostnames", CustomCheckerType(valid_hostnames)},
+  };
+  validate_rows(data, row_map);
+}
+
+TEST_F(etcHosts, test_hosts_alias) {
+  // "hosts" is another name for the same table
+  auto const data = execute_query("select * from etc_hosts");
+  auto const alias_data = execute_query("select * from hosts");
+  EXPECT_EQ(data, alias_data);
 }
 
 } // namespace table_tests
