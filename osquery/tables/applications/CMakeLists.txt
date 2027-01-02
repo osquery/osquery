@@ -93,6 +93,7 @@ function(generateOsqueryTablesApplications)
 
   if(DEFINED PLATFORM_POSIX)
     list(APPEND public_header_files
+      posix/docker.h
       posix/prometheus_metrics.h
     )
 
@@ -121,6 +122,7 @@ function(generateOsqueryTablesApplications)
   generateIncludeNamespace(osquery_tables_applications "osquery/tables/applications" "FULL_PATH" ${public_header_files})
 
   if(DEFINED PLATFORM_POSIX)
+    add_test(NAME osquery_tables_applications_posix_tests_dockertests-test COMMAND osquery_tables_applications_posix_tests_dockertests-test)
     add_test(NAME osquery_tables_applications_posix_tests_prometheusmetricstests-test COMMAND osquery_tables_applications_posix_tests_prometheusmetricstests-test)
   endif()
 

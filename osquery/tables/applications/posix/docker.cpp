@@ -26,7 +26,9 @@
 #include <osquery/core/flags.h>
 #include <osquery/core/tables.h>
 #include <osquery/logger/logger.h>
+#include <osquery/tables/applications/posix/docker.h>
 #include <osquery/utils/conversions/join.h>
+#include <osquery/utils/conversions/tryto.h>
 #include <osquery/utils/info/platform_type.h>
 #include <osquery/utils/json/json.h>
 
@@ -675,8 +677,11 @@ QueryData genContainerProcesses(QueryContext& context) {
           r["egid"] = BIGINT(vector.at(5));
           r["suid"] = BIGINT(vector.at(6));
           r["sgid"] = BIGINT(vector.at(7));
-          r["resident_size"] = BIGINT(vector.at(8) + "000");
-          r["total_size"] = BIGINT(vector.at(9) + "000");
+          // ps reports rss and vsz in KiB.
+          r["resident_size"] = BIGINT(
+              tryTo<uint64_t>(vector.at(8), 10).takeOr(uint64_t{0}) * 1024U);
+          r["total_size"] = BIGINT(
+              tryTo<uint64_t>(vector.at(9), 10).takeOr(uint64_t{0}) * 1024U);
           r["start_time"] = BIGINT(vector.at(10));
           r["parent"] = BIGINT(vector.at(11));
           r["pgroup"] = BIGINT(vector.at(12));
