@@ -530,6 +530,37 @@ TEST_F(SshKeysTests, glob_max_files_limits_the_walk) {
   EXPECT_EQ(unlimited.size(), 4u);
 }
 
+TEST_F(SshKeysTests, glob_max_files_reached_in_a_subdirectory) {
+  for (const auto& name : {"key1", "key2", "key3"}) {
+    writeKey(ssh_directory / "a" / name);
+  }
+  writeKey(ssh_directory / "key_b");
+  writeKey(ssh_directory / "key_c");
+
+  auto saved_limit = FLAGS_glob_max_files;
+  auto restore_limit = scope_guard::create(
+      [saved_limit]() { FLAGS_glob_max_files = saved_limit; });
+
+  GLOGLogger logger;
+  auto results = QueryData{};
+
+  // ~/.ssh has three entries, so one more is read from "a" before the limit.
+  // The keys directly in ~/.ssh were read before "a" was opened, so they are
+  // still reported.
+  FLAGS_glob_max_files = 4;
+  genSSHkeyForHosts(std::to_string(geteuid()),
+                    std::to_string(getegid()),
+                    directory.native(),
+                    results,
+                    logger);
+
+  ASSERT_EQ(results.size(), 3u);
+  auto found = paths(results);
+  auto keys_dir = fs::canonical(ssh_directory);
+  EXPECT_EQ(found.count((keys_dir / "key_b").native()), 1u);
+  EXPECT_EQ(found.count((keys_dir / "key_c").native()), 1u);
+}
+
 TEST_F(SshKeysTests, symlinked_subdirectory_loop_is_bounded) {
   auto results = QueryData{};
 

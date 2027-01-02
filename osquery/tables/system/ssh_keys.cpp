@@ -512,7 +512,9 @@ namespace {
 // ssh follows symlinked directories under ~/.ssh, so this walk does too. It
 // stays bounded: a directory is descended into only once, however many links
 // lead to it, the depth is capped, and --glob_max_files limits the number of
-// entries, as it does for a recursive glob.
+// entries read, as it does for a recursive glob. An entry counts when it is
+// read, so the limit also bounds the memory the walk uses and the number of
+// directories it opens.
 const size_t kMaxSshDirDepth = 64;
 
 struct SshKeyWalk {
@@ -522,9 +524,17 @@ struct SshKeyWalk {
   // Everything found that is not a directory.
   std::vector<std::string> files;
 
-  // Files and directories seen so far, for --glob_max_files.
+  // Files and directories read so far, for --glob_max_files.
   size_t entries{0};
   bool truncated{false};
+
+  // Whether another entry may be read.
+  bool canRead() {
+    if (FLAGS_glob_max_files > 0 && entries >= FLAGS_glob_max_files) {
+      truncated = true;
+    }
+    return !truncated;
+  }
 };
 
 void listSshKeyFiles(const boost::filesystem::path& dir,
@@ -537,25 +547,26 @@ void listSshKeyFiles(const boost::filesystem::path& dir,
   const boost::filesystem::directory_iterator end;
   for (boost::filesystem::directory_iterator it(dir, ec); !ec && it != end;
        it.increment(ec)) {
-    entries.push_back(it->path());
-  }
-  std::sort(entries.begin(), entries.end());
-
-  for (const auto& entry : entries) {
 #ifndef WIN32
     // Directly in ~/.ssh, hidden entries have never been listed: that level
     // used to be a glob, which does not match them.
-    if (depth == 0 && entry.filename().string().front() == '.') {
+    if (depth == 0 && it->path().filename().string().front() == '.') {
       continue;
     }
 #endif
 
-    if (FLAGS_glob_max_files > 0 && walk.entries >= FLAGS_glob_max_files) {
-      walk.truncated = true;
-      return;
+    if (!walk.canRead()) {
+      break;
     }
     ++walk.entries;
+    entries.push_back(it->path());
+  }
 
+  // Sorted, so that the rows come in the same order every time. When the limit
+  // was reached, which entries were read depends on the directory's order.
+  std::sort(entries.begin(), entries.end());
+
+  for (const auto& entry : entries) {
     // A path whose type cannot be read is not descended into.
     boost::system::error_code entry_ec;
     if (!boost::filesystem::is_directory(entry, entry_ec)) {
@@ -575,9 +586,10 @@ void listSshKeyFiles(const boost::filesystem::path& dir,
       continue;
     }
 
-    listSshKeyFiles(entry, depth + 1, walk);
-    if (walk.truncated) {
-      return;
+    // Don't open another directory once the limit is reached. The rest of
+    // this directory's entries have been read, so they are still reported.
+    if (walk.canRead()) {
+      listSshKeyFiles(entry, depth + 1, walk);
     }
   }
 }
