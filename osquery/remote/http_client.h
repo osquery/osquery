@@ -136,6 +136,11 @@ class Client {
       return *this;
     }
 
+    Options& openssl_groups(std::string const& groups) {
+      groups_ = groups;
+      return *this;
+    }
+
     Options& openssl_options(long so) {
       ssl_options_ = so;
       return *this;
@@ -186,7 +191,7 @@ class Client {
              (verify_path_ == ropts.verify_path_) &&
              (client_certificate_file_ == ropts.client_certificate_file_) &&
              (client_private_key_file_ == ropts.client_private_key_file_) &&
-             (ciphers_ == ropts.ciphers_) &&
+             (ciphers_ == ropts.ciphers_) && (groups_ == ropts.groups_) &&
              (proxy_hostname_ == ropts.proxy_hostname_) &&
              (remote_hostname_ == ropts.remote_hostname_) &&
              (remote_port_ == ropts.remote_port_) &&
@@ -207,6 +212,7 @@ class Client {
     boost::optional<std::string> client_certificate_file_;
     boost::optional<std::string> client_private_key_file_;
     boost::optional<std::string> ciphers_;
+    boost::optional<std::string> groups_;
     boost::optional<std::string> proxy_hostname_;
     boost::optional<std::string> remote_hostname_;
     boost::optional<std::string> remote_port_;

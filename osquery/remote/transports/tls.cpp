@@ -62,6 +62,13 @@ CLI_FLAG(string,
          "",
          "Optional path to a TLS client-auth PEM private key");
 
+/// TLS key-exchange groups offered by the TLS client.
+CLI_FLAG(string,
+         tls_groups,
+         kTLSGroups,
+         "TLS key-exchange groups to offer, in OpenSSL groups list syntax "
+         "(empty uses the OpenSSL default)");
+
 /// Reuse TLS session sockets.
 CLI_FLAG(bool, tls_session_reuse, true, "Reuse TLS session sockets");
 
@@ -204,6 +211,10 @@ http::Client::Options TLSTransport::getInternalOptions() {
   options.openssl_ciphers(kTLSCiphers);
   options.openssl_options(SSL_OP_NO_SSLv3 | SSL_OP_NO_SSLv2 | SSL_OP_NO_TLSv1 |
                           SSL_OP_NO_TLSv1_1 | SSL_OP_ALL);
+
+  if (!FLAGS_tls_groups.empty()) {
+    options.openssl_groups(FLAGS_tls_groups);
+  }
 
   if (client_certificate_file_.size() > 0) {
     if (!osquery::isReadable(client_certificate_file_).ok()) {
