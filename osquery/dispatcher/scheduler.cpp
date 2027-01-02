@@ -67,13 +67,14 @@ DECLARE_bool(verbose);
 
 namespace {
 
-/// Record how many result rows a scheduled query sent to the logger.
-void recordLoggedRows(const ScheduledQuery& query,
-                      const Status& log_status,
-                      std::size_t rows) {
-  // With logging disabled, the logger reports success without sending
-  // anything, so there are no sent rows to count.
-  if (FLAGS_disable_logging || !log_status.ok()) {
+/// Record how many result rows a scheduled query passed to the logger.
+///
+/// This counts rows handed to the logger, not rows a logger accepted: the
+/// logger's status only reflects its last event and last logger plugin, and a
+/// failed log call shuts the daemon down anyway.
+void recordLoggedRows(const ScheduledQuery& query, std::size_t rows) {
+  // With logging disabled, the logger returns without handling the results.
+  if (FLAGS_disable_logging) {
     return;
   }
 
@@ -182,7 +183,7 @@ Status launchQuery(const std::string& name, const ScheduledQuery& query) {
                             ": " + status.toString();
       requestShutdown(EXIT_CATASTROPHIC, message);
     }
-    recordLoggedRows(query, status, item.snapshot_results.size());
+    recordLoggedRows(query, item.snapshot_results.size());
     return status;
   }
 
@@ -235,8 +236,8 @@ Status launchQuery(const std::string& name, const ScheduledQuery& query) {
                           status.toString();
     requestShutdown(EXIT_CATASTROPHIC, message);
   }
-  recordLoggedRows(
-      query, status, diff_results.added.size() + diff_results.removed.size());
+  recordLoggedRows(query,
+                   diff_results.added.size() + diff_results.removed.size());
   return status;
 }
 

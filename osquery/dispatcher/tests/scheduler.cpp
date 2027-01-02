@@ -164,9 +164,9 @@ TEST_F(SchedulerTests, test_monitor_with_numeric_monitoring) {
   Dispatcher::instance().resetStopping();
 }
 
-// The rows metric counts the rows a query sent to the logger: all of a
-// snapshot's rows, a differential's added and removed rows, and nothing when
-// logging is disabled.
+// The rows metric counts the rows a query passed to the logger: all of a
+// snapshot's rows, a differential's added and reported removed rows, and
+// nothing when logging is disabled.
 TEST_F(SchedulerTests, test_rows_metric) {
   const auto numeric_monitoring = FLAGS_enable_numeric_monitoring;
   const auto plugins = FLAGS_numeric_monitoring_plugins;
@@ -220,6 +220,27 @@ TEST_F(SchedulerTests, test_rows_metric) {
   ASSERT_TRUE(launchQuery("pack_test_rows_metric_query", query).ok());
   ASSERT_TRUE(launchQuery("pack_test_rows_metric_query", query).ok());
   EXPECT_EQ(rows_values("test_query"), std::vector<std::string>{"2"});
+
+  // A changed result sends its added and its removed rows. Changing the SQL
+  // under the same query name changes the result and keeps the differential.
+  // With removed rows not reported, only the added rows are sent.
+  const auto first_sql = "select 1 as number union all select 2 as number";
+  const auto second_sql = "select 2 as number union all select 3 as number";
+  for (const bool removed : {true, false}) {
+    const auto query_name = removed ? "test_changing" : "test_changing_added";
+    ScheduledQuery changing("test_pack", query_name, first_sql);
+    changing.interval = 10;
+    changing.options["removed"] = removed;
+    const auto name = std::string("pack_test_rows_metric_") + query_name;
+    ASSERT_TRUE(launchQuery(name, changing).ok());
+    changing.query = second_sql;
+    ASSERT_TRUE(launchQuery(name, changing).ok());
+
+    // The first run adds 1 and 2. The second adds 3 and removes 1.
+    const auto expected = removed ? std::vector<std::string>{"2", "2"}
+                                  : std::vector<std::string>{"2", "1"};
+    EXPECT_EQ(rows_values(query_name), expected);
+  }
 
   // A snapshot sends all of its rows.
   ScheduledQuery snapshot("test_pack",
