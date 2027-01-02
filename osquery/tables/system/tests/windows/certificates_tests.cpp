@@ -206,5 +206,62 @@ TEST_F(CertificatesTablesTest, test_legacy_subject_alt_names) {
             "DNS:legacy.example.com");
 }
 
+TEST_F(CertificatesTablesTest, test_certificate_authority) {
+  // DER values of the basic constraints and key usage extensions
+  using Der = std::vector<BYTE>;
+  const Der kAbsent;
+  const Der kMalformed = {0x30, 0x03, 0x01};
+  const Der kCa = {0x30, 0x03, 0x01, 0x01, 0xFF};
+  const Der kNotCa = {0x30, 0x00};
+  const Der kCertSign = {0x03, 0x02, 0x02, 0x04};
+  const Der kDigitalSignature = {0x03, 0x02, 0x07, 0x80};
+
+  // OpenSSL's X509_check_ca gives the same answers.
+  struct {
+    const char* description;
+    DWORD version;
+    bool selfSigned;
+    Der basicConstraints;
+    Der keyUsage;
+    bool expected;
+  } cases[] = {
+      {"usual CA", CERT_V3, false, kCa, kCertSign, true},
+      {"CA without key usage", CERT_V3, false, kCa, kAbsent, true},
+      {"key usage forbids", CERT_V3, false, kCa, kDigitalSignature, false},
+      {"malformed key usage", CERT_V3, false, kCa, kMalformed, false},
+      {"constraints forbid", CERT_V3, false, kNotCa, kCertSign, false},
+      {"malformed constraints", CERT_V3, false, kMalformed, kCertSign, false},
+      {"key usage only", CERT_V3, false, kAbsent, kCertSign, true},
+      {"v3 with neither", CERT_V3, true, kAbsent, kAbsent, false},
+      {"v1 root", CERT_V1, true, kAbsent, kAbsent, true},
+      {"v1 not self-signed", CERT_V1, false, kAbsent, kAbsent, false},
+  };
+
+  for (auto& item : cases) {
+    std::vector<CERT_EXTENSION> extensions;
+    auto addExtension = [&extensions](const char* oid, Der& der) {
+      if (!der.empty()) {
+        extensions.push_back({const_cast<LPSTR>(oid),
+                              TRUE,
+                              {static_cast<DWORD>(der.size()), der.data()}});
+      }
+    };
+    addExtension(szOID_BASIC_CONSTRAINTS2, item.basicConstraints);
+    addExtension(szOID_KEY_USAGE, item.keyUsage);
+
+    BYTE name[] = {0x30, 0x00};
+    CERT_INFO certInfo{};
+    certInfo.dwVersion = item.version;
+    certInfo.Subject = {sizeof(name), name};
+    if (item.selfSigned) {
+      certInfo.Issuer = certInfo.Subject;
+    }
+    certInfo.cExtension = static_cast<DWORD>(extensions.size());
+    certInfo.rgExtension = extensions.data();
+    EXPECT_EQ(isCertificateAuthority(&certInfo), item.expected)
+        << item.description;
+  }
+}
+
 } // namespace tables
 } // namespace osquery
