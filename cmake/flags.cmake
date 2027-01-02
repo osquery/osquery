@@ -148,6 +148,23 @@ function(setupBuildFlags)
       ${posix_common_compile_options}
       ${posix_cxx_compile_options}
     )
+
+    # Check the accesses to standard library containers at run time: an
+    # out-of-range index of a std::vector or a std::string stops the program
+    # instead of reading or writing other memory. Each standard library ignores
+    # the macros of the others.
+    target_compile_definitions(cxx_settings INTERFACE
+      _GLIBCXX_ASSERTIONS
+      _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST
+    )
+    # libc++ has _LIBCPP_HARDENING_MODE since version 18. In the libc++ 11 of
+    # the osquery toolchain, _LIBCPP_DEBUG=0 turns on the cheap checks.
+    if(DEFINED PLATFORM_LINUX AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+      target_compile_definitions(cxx_settings INTERFACE
+        _LIBCPP_DEBUG=0
+      )
+    endif()
+
     target_link_options(cxx_settings INTERFACE
       ${posix_common_link_options}
       ${posix_cxx_link_options}
@@ -404,6 +421,15 @@ function(setupBuildFlags)
       BOOST_ALL_NO_LIB
       BOOST_ALL_STATIC_LINK
     )
+
+    # Check the accesses to standard library containers at run time, see the
+    # comment for POSIX above. Visual Studio 2022 17.14 has replaced
+    # _CONTAINER_DEBUG_LEVEL and stops with an error if it is defined.
+    if(MSVC_VERSION GREATER_EQUAL 1944)
+      list(APPEND windows_cxx_defines _MSVC_STL_HARDENING=1)
+    else()
+      list(APPEND windows_cxx_defines _CONTAINER_DEBUG_LEVEL=1)
+    endif()
 
     if(OSQUERY_BUILD_FUZZERS)
       list(APPEND windows_common_compile_options
