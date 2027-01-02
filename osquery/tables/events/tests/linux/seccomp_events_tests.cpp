@@ -7,6 +7,8 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <limits>
+
 #include <gtest/gtest.h>
 
 #include "osquery/events/linux/auditeventpublisher.h"
@@ -34,6 +36,23 @@ class SeccompEventsTests : public testing::Test {
 
     data.clear();
     SeccompEventSubscriber::processEvents(data, event_list);
+    result = data.back();
+    event_list.clear();
+  }
+
+  void ParseAndProcessRecord(const AuditEventRecord& record, Row& result) {
+    SeccompAuditEventData parsed_data;
+    parseSeccompEvent(record, parsed_data);
+
+    AuditEvent parsed_event;
+    parsed_event.type = AuditEvent::Type::Seccomp;
+    parsed_event.data = parsed_data;
+    parsed_event.record_list.push_back(record);
+
+    event_list.push_back(parsed_event);
+    data.clear();
+    SeccompEventSubscriber::processEvents(data, event_list);
+    ASSERT_FALSE(data.empty());
     result = data.back();
     event_list.clear();
   }
@@ -110,5 +129,50 @@ TEST_F(SeccompEventsTests, test_seccomp_value_decode_mips) {
   EXPECT_EQ(result["syscall"], "13");
   EXPECT_EQ(result["arch"], "MIPS64");
   EXPECT_EQ(result["code"], "ERRNO");
+}
+
+TEST_F(SeccompEventsTests, test_parse_seccomp_missing_code) {
+  AuditEventRecord record{};
+  record.fields["arch"] = "c000003e";
+  record.fields["syscall"] = "0";
+
+  Row result;
+  ParseAndProcessRecord(record, result);
+
+  const auto expected_unknown =
+      std::to_string(std::numeric_limits<std::uint64_t>::max()) + "(unknown)";
+  EXPECT_EQ(result["arch"], "X86_64");
+  EXPECT_EQ(result["syscall"], "read");
+  EXPECT_EQ(result["code"], expected_unknown);
+}
+
+TEST_F(SeccompEventsTests, test_parse_seccomp_invalid_code) {
+  AuditEventRecord record{};
+  record.fields["arch"] = "c000003e";
+  record.fields["syscall"] = "0";
+  record.fields["code"] = "invalid";
+
+  Row result;
+  ParseAndProcessRecord(record, result);
+
+  const auto expected_unknown =
+      std::to_string(std::numeric_limits<std::uint64_t>::max()) + "(unknown)";
+  EXPECT_EQ(result["arch"], "X86_64");
+  EXPECT_EQ(result["syscall"], "read");
+  EXPECT_EQ(result["code"], expected_unknown);
+}
+
+TEST_F(SeccompEventsTests, test_parse_seccomp_zero_code) {
+  AuditEventRecord record{};
+  record.fields["arch"] = "c000003e";
+  record.fields["syscall"] = "0";
+  record.fields["code"] = "0";
+
+  Row result;
+  ParseAndProcessRecord(record, result);
+
+  EXPECT_EQ(result["arch"], "X86_64");
+  EXPECT_EQ(result["syscall"], "read");
+  EXPECT_EQ(result["code"], "KILL_THREAD");
 }
 } // namespace osquery

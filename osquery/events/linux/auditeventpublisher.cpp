@@ -8,6 +8,7 @@
  */
 
 #include <array>
+#include <limits>
 
 #include <osquery/core/flags.h>
 #include <osquery/events/linux/apparmor_events.h>
@@ -497,10 +498,13 @@ void parseSeccompEvent(const AuditEventRecord& record,
       if (field.first == "arch" || field.first == "code") {
         base = 16;
       }
+      const std::uint64_t fallback =
+          (field.first == "code") ? std::numeric_limits<std::uint64_t>::max()
+                                  : 0;
       field.second =
           GetIntegerFieldFromMap(value, record.fields, field.first, base)
               ? value
-              : 0;
+              : fallback;
       break;
     }
     }
