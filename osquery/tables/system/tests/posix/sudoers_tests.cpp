@@ -8,6 +8,7 @@
  */
 
 #include <fstream>
+#include <set>
 
 #include <boost/filesystem.hpp>
 
@@ -335,6 +336,165 @@ TEST_F(SudoersTests, escaped_header_with_continuation) {
   EXPECT_EQ(results[0].at("source"), sudoers_file.string());
   EXPECT_EQ(results[0].at("header"), "%Domain\\ Admins");
   EXPECT_EQ(results[0].at("rule_details"), "ALL=(ALL) NOPASSWD: ALL");
+}
+
+TEST_F(SudoersTests, many_files_in_include_dir) {
+  auto directory =
+      real_temp_path() / fs::unique_path("osquery.sudoers_tests.%%%%-%%%%");
+
+  ASSERT_TRUE(fs::create_directories(directory));
+
+  auto const path_guard =
+      scope_guard::create([directory]() { fs::remove_all(directory); });
+
+  auto sudoers_top = directory / fs::path("sudoers");
+  auto sudoers_dir = directory / fs::path("sudoers.d");
+  ASSERT_TRUE(fs::create_directories(sudoers_dir));
+
+  {
+    auto fout_top = std::ofstream(sudoers_top.native());
+    fout_top << "@includedir " << sudoers_dir.string() << '\n';
+  }
+
+  // Every file sits one level below the top file, so the 128-file nesting
+  // limit must not stop any of them from being read.
+  const size_t file_count = 200;
+  for (size_t i = 0; i < file_count; ++i) {
+    auto fout = std::ofstream(
+        (sudoers_dir / fs::path("user" + std::to_string(i))).native());
+    fout << "user" << i << " ALL=(ALL) ALL\n";
+  }
+
+  auto results = QueryData{};
+  genSudoersFile(sudoers_top.string(), 1, results);
+
+  ASSERT_EQ(results.size(), file_count + 1);
+
+  std::set<std::string> headers;
+  for (size_t i = 1; i < results.size(); ++i) {
+    headers.insert(results[i].at("header"));
+  }
+
+  for (size_t i = 0; i < file_count; ++i) {
+    EXPECT_EQ(headers.count("user" + std::to_string(i)), 1U);
+  }
+}
+
+TEST_F(SudoersTests, many_includes_in_one_file) {
+  auto directory =
+      real_temp_path() / fs::unique_path("osquery.sudoers_tests.%%%%-%%%%");
+
+  ASSERT_TRUE(fs::create_directories(directory));
+
+  auto const path_guard =
+      scope_guard::create([directory]() { fs::remove_all(directory); });
+
+  auto sudoers_top = directory / fs::path("sudoers");
+
+  const size_t file_count = 200;
+  {
+    auto fout_top = std::ofstream(sudoers_top.native());
+    for (size_t i = 0; i < file_count; ++i) {
+      auto inc_name = "inc" + std::to_string(i);
+      fout_top << "@include " << inc_name << '\n';
+
+      auto fout_inc = std::ofstream((directory / fs::path(inc_name)).native());
+      fout_inc << "user" << i << " ALL=(ALL) ALL\n";
+    }
+  }
+
+  auto results = QueryData{};
+  genSudoersFile(sudoers_top.string(), 1, results);
+
+  // One row for each @include line and one for the rule in each file.
+  ASSERT_EQ(results.size(), file_count * 2);
+
+  EXPECT_EQ(results.back().at("header"),
+            "user" + std::to_string(file_count - 1));
+}
+
+TEST_F(SudoersTests, file_included_twice_is_read_once) {
+  auto directory =
+      real_temp_path() / fs::unique_path("osquery.sudoers_tests.%%%%-%%%%");
+
+  ASSERT_TRUE(fs::create_directories(directory));
+
+  auto const path_guard =
+      scope_guard::create([directory]() { fs::remove_all(directory); });
+
+  auto sudoers_file = directory / fs::path("sudoers");
+
+  {
+    auto fout = std::ofstream(sudoers_file.native());
+    fout << "@include sudoers\n"
+         << "@include sudoers\n";
+  }
+
+  auto results = QueryData{};
+  genSudoersFile(sudoers_file.string(), 1, results);
+
+  // Without the visited set, two edges back to the same file fan out to
+  // about 2^128 calls. Here the file is read once and gives its two rows.
+  ASSERT_EQ(results.size(), 2U);
+  EXPECT_EQ(results[0].at("header"), "@include");
+  EXPECT_EQ(results[1].at("header"), "@include");
+}
+
+TEST_F(SudoersTests, include_dir_loop_is_read_once) {
+  auto directory =
+      real_temp_path() / fs::unique_path("osquery.sudoers_tests.%%%%-%%%%");
+
+  ASSERT_TRUE(fs::create_directories(directory));
+
+  auto const path_guard =
+      scope_guard::create([directory]() { fs::remove_all(directory); });
+
+  auto sudoers_top = directory / fs::path("sudoers");
+  auto sudoers_dir = directory / fs::path("sudoers.d");
+  ASSERT_TRUE(fs::create_directories(sudoers_dir));
+
+  {
+    auto fout_top = std::ofstream(sudoers_top.native());
+    fout_top << "@includedir " << sudoers_dir.string() << '\n';
+
+    // Two files that each include the directory they live in.
+    for (const auto& name : {"a", "b"}) {
+      auto fout = std::ofstream((sudoers_dir / fs::path(name)).native());
+      fout << "@includedir " << sudoers_dir.string() << '\n';
+    }
+  }
+
+  auto results = QueryData{};
+  genSudoersFile(sudoers_top.string(), 1, results);
+
+  // One includedir row from the top file and one from each of a and b.
+  ASSERT_EQ(results.size(), 3U);
+}
+
+TEST_F(SudoersTests, include_chain_stops_at_max_nesting) {
+  auto directory =
+      real_temp_path() / fs::unique_path("osquery.sudoers_tests.%%%%-%%%%");
+
+  ASSERT_TRUE(fs::create_directories(directory));
+
+  auto const path_guard =
+      scope_guard::create([directory]() { fs::remove_all(directory); });
+
+  // A chain of distinct files, each including the next, so the visited set
+  // never fires and only kMaxNest stops the walk. This passes on master too:
+  // it checks that the depth limit still works, not the sibling-count bug.
+  const size_t chain_length = 200;
+  for (size_t i = 0; i < chain_length; ++i) {
+    auto fout = std::ofstream(
+        (directory / fs::path("inc" + std::to_string(i))).native());
+    fout << "@include inc" << i + 1 << '\n';
+  }
+
+  auto results = QueryData{};
+  genSudoersFile((directory / fs::path("inc0")).string(), 1, results);
+
+  // sudoers(5) allows 128 nested files, and each one adds its include row.
+  ASSERT_EQ(results.size(), 128U);
 }
 
 } // namespace tables
