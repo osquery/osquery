@@ -241,7 +241,9 @@ TEST_F(RegistryTablesTest, test_populate_subkeys_invalid_key) {
 TEST_F(RegistryTablesTest, test_populate_subkeys_invalid_middle_key) {
   Status status;
   std::string validKey1 = "HKEY_LOCAL_MACHINE\\SYSTEM\\ResourceManager";
-  std::string validKey2 = "HKEY_USERS\\.DEFAULT\\System";
+  // .DEFAULT\System has no subkeys on some images (windows-11-arm), while
+  // Control Panel always has some (Desktop, International, ...)
+  std::string validKey2 = "HKEY_USERS\\.DEFAULT\\Control Panel";
   std::string invalidKey = "HKEY_LOCAL_MACHINE\\Some\\Key";
   const std::set<std::string> origKeys = {
       validKey1,

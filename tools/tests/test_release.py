@@ -46,7 +46,6 @@ windows_expected_libraries = [
     "bcrypt.dll",
     "KERNEL32.dll",
     "WS2_32.dll",
-    "ncrypt.dll",
     "USERENV.dll",
     "VERSION.dll",
     "USER32.dll",
@@ -65,6 +64,21 @@ windows_expected_libraries = [
     "wevtapi.dll",
     "tdh.dll",
 ]
+
+# Linked only by the AWS SDK, which is not built on every platform
+windows_aws_libraries = [
+    "ncrypt.dll",
+]
+
+# Set from --without_aws
+BUILD_AWS = True
+
+
+def windows_expected_libraries_for(build_aws):
+    """Return a new expected-library list for a Windows build."""
+    if build_aws:
+        return windows_expected_libraries + windows_aws_libraries
+    return list(windows_expected_libraries)
 
 
 def linux_expected_libraries_for(machine):
@@ -228,7 +242,7 @@ class ReleaseTests(unittest.TestCase):
 
             self.assertGreaterEqual(len(libraries), 0)
 
-            for expected_library in windows_expected_libraries:
+            for expected_library in windows_expected_libraries_for(BUILD_AWS):
                 found_index = -1
 
                 for i, library in enumerate(libraries):
@@ -264,6 +278,12 @@ class ReleaseTestHelperTests(unittest.TestCase):
         for machine in ["", "i686", "armv7l", "riscv64"]:
             with self.subTest(machine=machine):
                 self.assertIsNone(linux_expected_libraries_for(machine))
+
+    def test_windows_expected_libraries_follow_aws(self):
+        original = list(windows_expected_libraries)
+        self.assertIn("ncrypt.dll", windows_expected_libraries_for(True))
+        self.assertNotIn("ncrypt.dll", windows_expected_libraries_for(False))
+        self.assertEqual(windows_expected_libraries, original)
 
     def test_expected_libraries_are_not_mutated(self):
         original = list(linux_expected_libraries)
@@ -336,9 +356,15 @@ if __name__ == "__main__":
         help="Path of the build directory",
     )
 
+    arg_parser.add_argument(
+        "--without_aws",
+        action="store_true",
+        help="osquery was built without the AWS SDK",
+    )
+
     args, remaining = arg_parser.parse_known_args()
-    global BUILD_DIR
     BUILD_DIR = args.build_dir
+    BUILD_AWS = not args.without_aws
 
     additional_argv = [sys.argv[0]]
     additional_argv.extend(remaining)

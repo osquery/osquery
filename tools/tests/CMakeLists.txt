@@ -115,6 +115,10 @@ function(generatePythonTests)
     "--verbose"
   )
 
+  if(NOT OSQUERY_BUILD_AWS)
+    list(APPEND release_test_args "--without_aws")
+  endif()
+
   addPythonTest(NAME tools_tests_testrelease SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/test_release.py" ARGS ${release_test_args})
 
   # TODO: Uncomment me when the query packs test is fully fixed
