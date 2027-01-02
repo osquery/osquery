@@ -10,8 +10,11 @@
 #include <osquery/core/system.h>
 #include <osquery/registry/registry_interface.h>
 #include <osquery/sql/sql.h>
+#include <osquery/utils/scope_guard.h>
 
 #include <gtest/gtest.h>
+
+#include <openssl/evp.h>
 
 namespace osquery {
 class SQLiteHashingTests : public testing::Test {
@@ -175,4 +178,25 @@ TEST_F(SQLiteHashingTests, test_community_id_v1_nulls) {
   EXPECT_EQ(sql.rows().size(), 1U);
   EXPECT_EQ(sql.rows()[0], r);
 }
+
+// With the FIPS property required and no FIPS provider loaded, OpenSSL refuses
+// every algorithm. A hash that fails is an SQL error, not an empty string, and
+// the non-strict community_id_v1 returns NULL as it does for its other errors.
+TEST_F(SQLiteHashingTests, test_refused_algorithm) {
+  ASSERT_EQ(EVP_default_properties_enable_fips(nullptr, 1), 1);
+  const auto restore = scope_guard::create(
+      []() { EVP_default_properties_enable_fips(nullptr, 0); });
+
+  EXPECT_FALSE(SQL("SELECT md5('HELLO') AS hash").ok());
+  EXPECT_FALSE(SQL("SELECT sha256('HELLO') AS hash").ok());
+
+  const std::string flow = "'66.35.250.204', '128.232.110.120', 80, 34855, 6";
+  EXPECT_FALSE(SQL("SELECT community_id_v1_strict(" + flow + ") AS hash").ok());
+
+  SQL sql("SELECT community_id_v1(" + flow + ") AS hash");
+  ASSERT_TRUE(sql.ok());
+  ASSERT_EQ(sql.rows().size(), 1U);
+  EXPECT_EQ(sql.rows()[0].at("hash"), "");
+}
+
 } // namespace osquery

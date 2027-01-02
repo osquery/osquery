@@ -76,7 +76,11 @@ void decorateFileEvent(const std::string& path, bool hash, Row& r) {
     r["sha1"] = std::move(hashes.sha1);
     r["sha256"] = std::move(hashes.sha256);
     // Hashed determines the success/status of hashing, -1 failed, 1 success.
-    r["hashed"] = (r.at("md5").empty()) ? "-1" : "1";
+    // A digest the provider refused, such as MD5 under a FIPS-only policy, is
+    // left empty while the others are still reported.
+    const bool any_digest = !r.at("md5").empty() || !r.at("sha1").empty() ||
+                            !r.at("sha256").empty();
+    r["hashed"] = any_digest ? "1" : "-1";
   } else {
     // Alternatively if hashing wasn't needed hashed is a 0.
     r["hashed"] = "0";

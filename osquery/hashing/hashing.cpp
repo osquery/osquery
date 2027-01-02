@@ -10,11 +10,12 @@
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
-#include <openssl/md5.h>
-#include <openssl/sha.h>
+#include <openssl/evp.h>
 
 #include <osquery/filesystem/filesystem.h>
 #include <osquery/hashing/hashing.h>
@@ -25,10 +26,28 @@
 
 namespace osquery {
 
-Hash::~Hash() {
-  if (ctx_ != nullptr) {
-    free(ctx_);
+namespace {
+
+const EVP_MD* digestAlgorithm(HashType algorithm) {
+  switch (algorithm) {
+  case HASH_TYPE_MD5:
+    return EVP_md5();
+  case HASH_TYPE_SHA1:
+    return EVP_sha1();
+  case HASH_TYPE_SHA256:
+    return EVP_sha256();
   }
+  return nullptr;
+}
+
+EVP_MD_CTX* digestContext(void* ctx) {
+  return static_cast<EVP_MD_CTX*>(ctx);
+}
+
+} // namespace
+
+Hash::~Hash() {
+  EVP_MD_CTX_free(digestContext(ctx_));
 }
 
 Hash::Hash(HashType algorithm)
@@ -36,21 +55,26 @@ Hash::Hash(HashType algorithm)
 
 Hash::Hash(HashType algorithm, HashEncodingType encoding)
     : algorithm_(algorithm), encoding_(encoding) {
-  if (algorithm_ == HASH_TYPE_MD5) {
-    length_ = MD5_DIGEST_LENGTH;
-    ctx_ = static_cast<MD5_CTX*>(malloc(sizeof(MD5_CTX)));
-    MD5_Init(static_cast<MD5_CTX*>(ctx_));
-  } else if (algorithm_ == HASH_TYPE_SHA1) {
-    length_ = SHA_DIGEST_LENGTH;
-    ctx_ = static_cast<SHA_CTX*>(malloc(sizeof(SHA_CTX)));
-    SHA1_Init(static_cast<SHA_CTX*>(ctx_));
-  } else if (algorithm_ == HASH_TYPE_SHA256) {
-    length_ = SHA256_DIGEST_LENGTH;
-    ctx_ = static_cast<SHA256_CTX*>(malloc(sizeof(SHA256_CTX)));
-    SHA256_Init(static_cast<SHA256_CTX*>(ctx_));
-  } else {
+  const auto* md = digestAlgorithm(algorithm_);
+  if (md == nullptr) {
     throw std::domain_error("Unknown hash function");
   }
+
+  length_ = static_cast<size_t>(EVP_MD_get_size(md));
+
+  // A provider can refuse an algorithm, such as MD5 when only a FIPS provider
+  // is allowed. That leaves this hash without a context, so it produces an
+  // empty digest, rather than throwing into callers that run under SQLite or
+  // an event publisher thread and don't catch.
+  auto* ctx = EVP_MD_CTX_new();
+  if (ctx == nullptr || EVP_DigestInit_ex(ctx, md, nullptr) != 1) {
+    VLOG(1) << "Failed to initialize a hash context for "
+            << EVP_MD_get0_name(md);
+    EVP_MD_CTX_free(ctx);
+    ctx = nullptr;
+  }
+
+  ctx_ = ctx;
 }
 
 Hash::Hash(Hash&& other) noexcept
@@ -60,21 +84,28 @@ Hash::Hash(Hash&& other) noexcept
       length_(other.length_) {}
 
 Hash& Hash::operator=(Hash&& other) noexcept {
-  algorithm_ = other.algorithm_;
-  encoding_ = other.encoding_;
-  ctx_ = std::exchange(other.ctx_, nullptr);
-  length_ = other.length_;
+  if (this != &other) {
+    EVP_MD_CTX_free(digestContext(ctx_));
+    algorithm_ = other.algorithm_;
+    encoding_ = other.encoding_;
+    ctx_ = std::exchange(other.ctx_, nullptr);
+    length_ = other.length_;
+  }
 
   return *this;
 }
 
 void Hash::update(const void* buffer, size_t size) {
-  if (algorithm_ == HASH_TYPE_MD5) {
-    MD5_Update(static_cast<MD5_CTX*>(ctx_), buffer, size);
-  } else if (algorithm_ == HASH_TYPE_SHA1) {
-    SHA1_Update(static_cast<SHA_CTX*>(ctx_), buffer, size);
-  } else if (algorithm_ == HASH_TYPE_SHA256) {
-    SHA256_Update(static_cast<SHA256_CTX*>(ctx_), buffer, size);
+  if (ctx_ == nullptr) {
+    return;
+  }
+
+  // A digest of only part of the input would look valid, so a failed update
+  // drops the context and the digest comes out empty instead.
+  if (EVP_DigestUpdate(digestContext(ctx_), buffer, size) != 1) {
+    VLOG(1) << "Failed to update a hash";
+    EVP_MD_CTX_free(digestContext(ctx_));
+    ctx_ = nullptr;
   }
 }
 
@@ -82,12 +113,18 @@ std::string Hash::digest() {
   std::vector<unsigned char> hash;
   hash.assign(length_, '\0');
 
-  if (algorithm_ == HASH_TYPE_MD5) {
-    MD5_Final(hash.data(), static_cast<MD5_CTX*>(ctx_));
-  } else if (algorithm_ == HASH_TYPE_SHA1) {
-    SHA1_Final(hash.data(), static_cast<SHA_CTX*>(ctx_));
-  } else if (algorithm_ == HASH_TYPE_SHA256) {
-    SHA256_Final(hash.data(), static_cast<SHA256_CTX*>(ctx_));
+  // An empty digest means the hash failed: no digest is ever empty.
+  if (ctx_ == nullptr) {
+    return "";
+  }
+
+  unsigned int digest_length = 0;
+  if (EVP_DigestFinal_ex(digestContext(ctx_), hash.data(), &digest_length) !=
+      1) {
+    VLOG(1) << "Failed to finalize a hash";
+    EVP_MD_CTX_free(digestContext(ctx_));
+    ctx_ = nullptr;
+    return "";
   }
 
   if (encoding_ == HASH_ENCODING_TYPE_HEX) {
@@ -116,17 +153,18 @@ std::string hashFromBuffer(HashType hash_type,
 }
 
 MultiHashes hashMultiFromFile(int mask, const std::string& path) {
+  // Construct only the digests the caller asked for.
   std::map<HashType, Hash> hashes;
-  hashes.emplace(HASH_TYPE_MD5, Hash{HASH_TYPE_MD5});
-  hashes.emplace(HASH_TYPE_SHA1, Hash{HASH_TYPE_SHA1});
-  hashes.emplace(HASH_TYPE_SHA256, Hash{HASH_TYPE_SHA256});
+  for (auto hash_type : {HASH_TYPE_MD5, HASH_TYPE_SHA1, HASH_TYPE_SHA256}) {
+    if (mask & hash_type) {
+      hashes.emplace(hash_type, Hash{hash_type});
+    }
+  }
 
   auto status = readFile(path,
-                         ([&hashes, &mask](std::string_view buffer) {
+                         ([&hashes](std::string_view buffer) {
                            for (auto& hash : hashes) {
-                             if (mask & hash.first) {
-                               hash.second.update(buffer.data(), buffer.size());
-                             }
+                             hash.second.update(buffer.data(), buffer.size());
                            }
                          }),
                          false);
@@ -138,7 +176,6 @@ MultiHashes hashMultiFromFile(int mask, const std::string& path) {
 
   MultiHashes mh = {};
 
-  mh.mask = mask;
   if (mask & HASH_TYPE_MD5) {
     mh.md5 = hashes.at(HASH_TYPE_MD5).digest();
   }
@@ -148,6 +185,12 @@ MultiHashes hashMultiFromFile(int mask, const std::string& path) {
   if (mask & HASH_TYPE_SHA256) {
     mh.sha256 = hashes.at(HASH_TYPE_SHA256).digest();
   }
+
+  // The mask names the digests that were produced. One the provider refused is
+  // left empty and out of the mask, and the others are still reported.
+  mh.mask = (mh.md5.empty() ? 0 : HASH_TYPE_MD5) |
+            (mh.sha1.empty() ? 0 : HASH_TYPE_SHA1) |
+            (mh.sha256.empty() ? 0 : HASH_TYPE_SHA256);
   return mh;
 }
 
