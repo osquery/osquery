@@ -4,11 +4,11 @@ osquery supports many flavors of Linux, macOS, and Windows.
 
 While osquery runs on a large number of operating systems, we only provide build instructions for a select few.
 
-The supported compilers are: the osquery toolchain (LLVM/Clang 9.0.1) on Linux, MSVC v142 on Windows, and AppleClang from Xcode Command Line Tools 16.x+.
+The supported compilers are: the osquery toolchain (LLVM/Clang 18.1.8) on Linux, MSVC v145 (Visual Studio 2026) on Windows, and Apple clang from Xcode Command Line Tools 26.x+.
 
 ## Prerequisites
 
-Git (>= 2.14.0), CMake (>= 3.25), Python 3 are required to build. The rest of the dependencies are downloaded by CMake.
+Git (>= 2.14.0), CMake (>= 3.25), and Python 3 are required to build. The Windows instructions below use the Visual Studio 2026 generator, which requires CMake >= 4.2. Additional dependencies are required on each platform, as documented below.
 
 The default build type is `RelWithDebInfo` (optimizations active + debug symbols) and can be changed in the CMake configure phase by setting the `CMAKE_BUILD_TYPE` flag to `Release` or `Debug`.
 
@@ -18,7 +18,7 @@ Note: the recommended system memory for building osquery is at least 8GB, or Cla
 
 ## Linux
 
-These steps support Ubuntu, Debian, Fedora, RHEL, and RHEL-compatible distributions such as AlmaLinux, Rocky Linux, and CentOS Stream. Only the distribution's default repositories are needed; EPEL is not required.
+These steps support Ubuntu, Debian, Fedora, RHEL, and RHEL-compatible distributions such as AlmaLinux, Rocky Linux, and CentOS Stream. EPEL is not required. Some distributions, including Ubuntu 22.04, provide a CMake version older than 3.25; install a newer version from [cmake.org](https://cmake.org/download/) and put it first on your `PATH`.
 
 ```bash
 # Download source (install git first if needed, with apt or dnf)
@@ -33,6 +33,10 @@ make build
 ```
 
 `tools/bootstrap-linux.sh` (also available as `make prerequisites` once `make` is installed) installs the distribution packages (Git, Python 3, Bison, Flex, Make, CMake, Perl, and ccache if it is available), checks that the CMake version and the Perl modules needed by OpenSSL are present, and installs the [osquery toolchain](https://github.com/osquery/osquery-toolchain) to `/usr/local/osquery-toolchain` after verifying its checksum. Run `tools/bootstrap-linux.sh --help` for its options; for example, `--with-tests` also creates a Python virtualenv at `~/.venvs/osquery` (change it with `--venv-dir`) with the test prerequisites.
+
+For x86_64 builds using the custom toolchain, a repository-local compatibility
+header fixes fortified C++ builds with glibc 2.17 headers. It does not modify
+the installed toolchain.
 
 `make build` configures the `build` folder with the `linux` preset from `CMakePresets.json`, then builds it. Without `make`, the equivalent commands are:
 
@@ -57,22 +61,26 @@ On distributions the script doesn't support, install the equivalent of these pac
 sudo apt install --no-install-recommends git python3 bison flex make cmake perl ccache
 
 export ARCH=$(uname -m)
-wget https://github.com/osquery/osquery-toolchain/releases/download/1.2.0/osquery-toolchain-1.2.0-${ARCH}.tar.xz
-sudo tar xvf osquery-toolchain-1.2.0-${ARCH}.tar.xz -C /usr/local
+wget https://github.com/osquery/osquery-toolchain/releases/download/1.3.0/osquery-toolchain-1.3.0-${ARCH}.tar.xz
+case "${ARCH}" in
+  x86_64) echo "6063c774b439539a11d61ce33023c38fd9bd022db691eb65266dbc57b6d32614  osquery-toolchain-1.3.0-x86_64.tar.xz" | sha256sum --check - ;;
+  aarch64) echo "71aab76f9b7f74050993f29d3958447a3941ec12de7732f71bed7d31f66d5e1f  osquery-toolchain-1.3.0-aarch64.tar.xz" | sha256sum --check - ;;
+esac
+sudo tar xvf osquery-toolchain-1.3.0-${ARCH}.tar.xz -C /usr/local
 ```
 
 The OpenSSL build runs the first `perl` on your `PATH`, which needs the full set of core modules (including `FindBin` and `IPC::Cmd`). Python test prerequisites are listed in `tools/tests/requirements.txt`.
 
 ## macOS
 
-The current build of osquery supports deployment to the same set of macOS versions (macOS 10.15 and newer). _Building_
-osquery from source on macOS requires Xcode 16 or newer.
+The current build of osquery supports deployment to the same set of macOS versions (macOS 13.3 and newer). _Building_
+osquery from source on macOS requires Xcode 26 or newer.
 
 The initial directory is assumed to be `/Users/<user>`
 
 ### Step 1: Install macOS prerequisites
 
-Please ensure [Homebrew](https://brew.sh/) has been installed, and install a _full copy_ of Xcode 16 or newer (not just the Xcode command-line tools, although you need to install those too — launch Xcode after installing or upgrading, and complete its installation of the "additional components" when prompted).
+Please ensure [Homebrew](https://brew.sh/) has been installed, and install a _full copy_ of Xcode 26 or newer (not just the Xcode command-line tools, although you need to install those too — launch Xcode after installing or upgrading, and complete its installation of the "additional components" when prompted).
 
 Then do the following.
 
@@ -150,8 +158,8 @@ After changing that key, reboot your build machine and re-attempt the build.
 
 Note: It may be easier to install these prerequisites using [Chocolatey](https://chocolatey.org/).
 
-- [CMake](https://cmake.org/download/) (>= 4.0.3): The MSI installer is recommended. During installation, select the option to add it to the system `PATH` for all users. If there is any older version of CMake installed (eg. using Chocolatey), uninstall that version first! Do not install CMake using the Visual Studio Installer.
-- [Visual Studio 2022 Community](https://visualstudio.microsoft.com/thank-you-downloading-visual-studio/?sku=Community&rel=17): In the installer choose the "Desktop development with C++" workload, then on the right, under "Optional", select "MSVC v143 - VS 2022 C++" (both x64 and ARM64 variants), "Windows 11 SDK", "C++ ATL" (both x64 and ARM64 variants), and "C++ Clang tools for Windows".
+- [CMake](https://cmake.org/download/) (>= 4.2 for the Visual Studio 2026 generator): The MSI installer is recommended. During installation, select the option to add it to the system `PATH` for all users. If there is any older version of CMake installed (eg. using Chocolatey), uninstall that version first! Do not install CMake using the Visual Studio Installer.
+- [Visual Studio 2026 Community](https://visualstudio.microsoft.com/thank-you-downloading-visual-studio/?sku=Community&rel=26): In the installer choose the "Desktop development with C++" workload, then install the MSVC v145 C++ build tools for both x64 and ARM64, the "Windows 11 SDK", "C++ ATL" for both x64 and ARM64, and "C++ Clang tools for Windows".
 - [Git for Windows](https://github.com/git-for-windows/git/releases/latest): Select "checkout as-is, commit as-is". Later check "Enable symbolic links" support.
 - [Python 3](https://www.python.org/downloads/windows/), specifically the 64-bit version.
 - [Strawberry Perl](https://strawberryperl.com/) for the OpenSSL formula. It is recommended to install it to the default destination path.
@@ -181,7 +189,7 @@ cd osquery
 
 # Configure
 mkdir build; cd build
-cmake -G "Visual Studio 17 2022" -A x64 .. # or -A arm64
+cmake -G "Visual Studio 18 2026" -A x64 .. # or -A arm64
 
 # Build
 cmake --build . --config RelWithDebInfo -j10 # Number of projects to build in parallel

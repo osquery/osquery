@@ -39,6 +39,7 @@ linux_dynamic_loaders = {
 linux_system_library_dirs = ("/lib", "/lib64", "/usr/lib", "/usr/lib64")
 
 windows_expected_libraries = [
+    "api-ms-win-core-synch-l1-2-0.dll",
     "SHLWAPI.dll",
     "RPCRT4.dll",
     "CRYPT32.dll",

@@ -11,7 +11,7 @@
 #include <osquery/experiments/loader.h>
 #include <osquery/logger/logger.h>
 
-#ifdef __linux__
+#ifdef OSQUERY_BUILD_LINUXEVENTS
 #include <osquery/experiments/linuxevents.h>
 #endif
 
@@ -32,7 +32,7 @@ using ExperimentInitializer = void (*)();
 
 // clang-format off
 static std::unordered_map<std::string, ExperimentInitializer> kExperimentMap = {
-#ifdef __linux__
+#ifdef OSQUERY_BUILD_LINUXEVENTS
   {"linuxevents", initializeLinuxEvents}
 #endif
 };

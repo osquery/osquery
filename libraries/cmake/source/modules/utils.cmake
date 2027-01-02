@@ -9,15 +9,27 @@ option(OSQUERY_THIRD_PARTY_SOURCE_MODULE_WARNINGS "This option can be enable to 
 option(OSQUERY_DISABLE_SHALLOW_CLONE "Set this option to ON to do a full git clone. For Development only" OFF)
 
 function(initializeGitSubmodule submodule_path no_recursive shallow)
-  file(GLOB submodule_folder_contents "${submodule_path}/*")
+  get_filename_component(working_directory "${submodule_path}" DIRECTORY)
 
-  list(LENGTH submodule_folder_contents submodule_folder_file_count)
-  if(NOT ${submodule_folder_file_count} EQUAL 0)
+  find_package(Git REQUIRED)
+
+  execute_process(
+    COMMAND "${GIT_EXECUTABLE}" submodule status -- "${submodule_path}"
+    RESULT_VARIABLE submodule_status_exit_code
+    OUTPUT_VARIABLE submodule_status_output
+    WORKING_DIRECTORY "${working_directory}"
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+  )
+
+  if(NOT ${submodule_status_exit_code} EQUAL 0)
+    message(FATAL_ERROR "Failed to inspect the following git submodule: \"${submodule_path}\"")
+  endif()
+
+  string(SUBSTRING "${submodule_status_output}" 0 1 submodule_status_prefix)
+  if("${submodule_status_prefix}" STREQUAL " ")
     set(initializeGitSubmodule_IsAlreadyCloned TRUE PARENT_SCOPE)
     return()
   endif()
-
-  find_package(Git REQUIRED)
 
   if(no_recursive)
     set(optional_recursive_arg "")
@@ -42,22 +54,16 @@ function(initializeGitSubmodule submodule_path no_recursive shallow)
     set(optional_protocol_arg "")
   endif()
 
-
-  get_filename_component(working_directory "${submodule_path}" DIRECTORY)
-
   execute_process(
     COMMAND "${GIT_EXECUTABLE}" ${optional_protocol_arg} submodule update --init ${optional_recursive_arg} ${optional_depth_arg} "${submodule_path}"
     RESULT_VARIABLE process_exit_code
     WORKING_DIRECTORY "${working_directory}"
   )
 
-  # A shallow (--depth=1) update only fetches the tip of the submodule's tracked
-  # branch. When the submodule is pinned to a commit that isn't that tip -- for
-  # example after bumping the pin to a tagged release that trails the branch
-  # head -- checking out the recorded commit fails. Fall back to a full,
-  # non-shallow update, which fetches enough history to reach any recorded commit.
+  # Git shallow submodule updates can fail intermittently when cached module metadata
+  # is stale or inconsistent; retry once without depth to recover.
   if(NOT ${process_exit_code} EQUAL 0 AND NOT "${optional_depth_arg}" STREQUAL "")
-    message(WARNING "Shallow update of submodule \"${submodule_path}\" failed; retrying with a full clone.")
+    message(WARNING "Shallow submodule update failed for \"${submodule_path}\". Retrying without depth.")
 
     execute_process(
       COMMAND "${GIT_EXECUTABLE}" ${optional_protocol_arg} submodule update --init ${optional_recursive_arg} "${submodule_path}"
@@ -92,54 +98,45 @@ function(patchSubmoduleSourceCode library_name patches_dir source_dir apply_to_d
 
   find_package(Git REQUIRED)
 
-  # We patch the submodule before moving it to the binary folder
-  # because if git apply working directory is inside a repository or submodule
-  # and it's not its root directory, patching will fail silently.
-  # This can happen for instance when the build directory is inside the source directory.
+  # Apply patches to a temporary copy. Resetting the submodule source directory
+  # would destroy local edits and untracked files belonging to the developer.
+  set(patched_dir "${apply_to_dir}.patched.tmp")
+  get_filename_component(patched_dir_parent "${patched_dir}" DIRECTORY)
+  file(REMOVE_RECURSE "${patched_dir}")
+  file(MAKE_DIRECTORY "${patched_dir}")
+
+  if(exclude_filter)
+    file(COPY "${source_dir}/."
+      DESTINATION "${patched_dir}"
+      PATTERN ".git" EXCLUDE
+      REGEX "${exclude_filter}" EXCLUDE
+    )
+  else()
+    file(COPY "${source_dir}/."
+      DESTINATION "${patched_dir}"
+      PATTERN ".git" EXCLUDE
+    )
+  endif()
+
   foreach(patch ${submodule_patches})
+    # Submodule checkouts and patch files can use different line endings.
     execute_process(
-      COMMAND "${GIT_EXECUTABLE}" apply "${patch}"
+      COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${patched_dir_parent}"
+              "${GIT_EXECUTABLE}" apply --no-index --ignore-space-change --whitespace=nowarn "${patch}"
       RESULT_VARIABLE process_exit_code
-      WORKING_DIRECTORY "${source_dir}"
+      WORKING_DIRECTORY "${patched_dir}"
     )
 
     if(NOT ${process_exit_code} EQUAL 0)
-      message(FATAL_ERROR "Failed to patch the following git submodule: \"${source_dir}\"")
+      file(REMOVE_RECURSE "${patched_dir}")
+      message(FATAL_ERROR "Failed to patch the temporary copy of git submodule: \"${source_dir}\"")
     endif()
   endforeach()
 
   get_filename_component(parent_dir "${apply_to_dir}" DIRECTORY)
-
   file(MAKE_DIRECTORY "${parent_dir}")
-
-  if(exclude_filter)
-    file(COPY "${source_dir}" DESTINATION "${parent_dir}" REGEX "${exclude_filter}" EXCLUDE)
-  else()
-    file(COPY "${source_dir}" DESTINATION "${parent_dir}")
-  endif()
-
-  # We need to restore the source code to its original state, pre patch
-  execute_process(
-    COMMAND "${GIT_EXECUTABLE}" reset --hard HEAD
-    RESULT_VARIABLE process_exit_code
-    WORKING_DIRECTORY "${source_dir}"
-  )
-
-  if(NOT ${process_exit_code} EQUAL 0)
-    message(FATAL_ERROR "Failed to git reset the following submodule: \"${source_dir}\"")
-  endif()
-
-  # "git reset --hard" above does not descend into nested submodules, so a
-  # patch touching a file inside one would leave it dirty. Reset recursively.
-  execute_process(
-    COMMAND "${GIT_EXECUTABLE}" submodule foreach --recursive "${GIT_EXECUTABLE}" reset --hard
-    RESULT_VARIABLE process_exit_code
-    WORKING_DIRECTORY "${source_dir}"
-  )
-
-  if(NOT ${process_exit_code} EQUAL 0)
-    message(FATAL_ERROR "Failed to git reset the nested submodules of: \"${source_dir}\"")
-  endif()
+  file(REMOVE_RECURSE "${apply_to_dir}")
+  file(RENAME "${patched_dir}" "${apply_to_dir}")
 
   set(patchSubmoduleSourceCode_Patched TRUE PARENT_SCOPE)
 endfunction()

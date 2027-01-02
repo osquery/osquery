@@ -28,15 +28,18 @@
 // clang-format off
 // Keep it on top of all other includes to fix double include WinSock.h header file
 // which is windows specific boost build problem
-#include <boost/asio/deadline_timer.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ssl.hpp>
+#include <boost/asio/steady_timer.hpp>
 // clang-format on
 
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/optional/optional.hpp>
+
+#include <cstdint>
+#include <utility>
 
 #include <openssl/crypto.h>
 #include <openssl/ssl.h>
@@ -126,6 +129,7 @@ class Client {
       return *this;
     }
 
+    /// Request-wide timeout in seconds, including redirects. Zero disables it.
     Options& timeout(int to) {
       timeout_ = to;
       return *this;
@@ -273,6 +277,11 @@ class Client {
 
   ~Client() {
     closeSocket();
+    timer_.cancel();
+    r_.cancel();
+    ioc_.restart();
+    // Drain cancellation handlers while their captured Client is still alive.
+    ioc_.run();
   }
 
  private:
@@ -335,14 +344,46 @@ class Client {
    *
    * This function sets ec_ in case of boost io service returns with an error.
    */
-  void callNetworkOperation(std::function<void()> callback);
+  void callNetworkOperation(std::function<void(std::uint64_t)> callback);
 
-  /**
-   * @brief Used in callbacks to cancel timers and set ec_.
-   *
-   * Note that one side-effect is ec_ will be overwritten.
-   */
-  void cancelTimerAndSetError(boost::system::error_code const& ec);
+  /// Increment and return the active network operation generation.
+  std::uint64_t beginNetworkOperation();
+
+  /// Returns true when the callback generation matches the active operation.
+  bool isCurrentOperation(std::uint64_t generation) const;
+
+  static boost::asio::ip::tcp::endpoint endpointFromConnectResult(
+      boost::asio::ip::tcp::endpoint const& endpoint) {
+    return endpoint;
+  }
+
+  static boost::asio::ip::tcp::endpoint endpointFromConnectResult(
+      boost::asio::ip::basic_resolver_entry<boost::asio::ip::tcp> const&
+          entry) {
+    return entry.endpoint();
+  }
+
+  static boost::asio::ip::tcp::endpoint endpointFromConnectResult(
+      boost::asio::ip::basic_resolver_iterator<boost::asio::ip::tcp> const&
+          endpoint_it) {
+    return endpointFromConnectResult(*endpoint_it);
+  }
+
+  template <typename Handler>
+  auto makeGenerationGuardedHandler(std::uint64_t generation,
+                                    Handler&& handler) {
+    return [this, generation, handler = std::forward<Handler>(handler)](
+               auto&&... args) mutable {
+      if (!isCurrentOperation(generation)) {
+        return;
+      }
+
+      handler(std::forward<decltype(args)>(args)...);
+    };
+  }
+
+  /// Record the error and mark the active network operation complete.
+  void setErrorAndCompleteNetworkOperation(boost::system::error_code const& ec);
 
   /**
    * @brief Decompress gzip-compressed HTTP response if needed.
@@ -356,10 +397,13 @@ class Client {
   boost::asio::io_context ioc_;
   boost::asio::ip::tcp::resolver r_;
   boost::asio::ip::tcp::socket sock_;
-  boost::asio::deadline_timer timer_;
+  boost::asio::steady_timer timer_;
   std::shared_ptr<ssl_stream> ssl_sock_;
   boost::system::error_code ec_;
+  bool network_operation_completed_{false};
   bool new_client_options_{true};
+  std::uint64_t operation_generation_{0U};
+  std::uint64_t request_generation_{0U};
 };
 
 /**
@@ -507,7 +551,7 @@ class HTTP_Response<T>::Iterator {
     return (iter_ != it.iter_);
   }
 
-  auto operator-> () {
+  auto operator->() {
     return std::make_shared<std::pair<std::string, std::string>>(
         std::string(iter_->name_string()), std::string(iter_->value()));
   }

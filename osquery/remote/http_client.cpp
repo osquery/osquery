@@ -59,27 +59,38 @@ const std::string& defaultPortForScheme(const std::string& scheme) {
 
 } // namespace
 
-void Client::callNetworkOperation(std::function<void()> callback) {
-  if (client_options_.timeout_) {
-    timer_.async_wait(
-        std::bind(&Client::timeoutHandler, this, std::placeholders::_1));
-  }
-
-  callback();
-
-  {
-    boost::asio::io_context::count_type handlers_executed = ioc_.run();
-    ioc_.restart();
-    if (handlers_executed == 0) {
-      ec_ = boost::asio::error::operation_aborted;
-    }
-  }
+std::uint64_t Client::beginNetworkOperation() {
+  return ++operation_generation_;
 }
 
-void Client::cancelTimerAndSetError(boost::system::error_code const& ec) {
-  if (client_options_.timeout_) {
-    timer_.cancel();
+bool Client::isCurrentOperation(std::uint64_t generation) const {
+  return generation == operation_generation_;
+}
+
+void Client::callNetworkOperation(std::function<void(std::uint64_t)> callback) {
+  const auto operation_generation = beginNetworkOperation();
+  network_operation_completed_ = false;
+
+  callback(operation_generation);
+
+  while (!network_operation_completed_) {
+    boost::asio::io_context::count_type handlers_executed =
+        ioc_.run_one_for(std::chrono::milliseconds(200));
+
+    if (handlers_executed == 0 && ioc_.stopped()) {
+      break;
+    }
   }
+
+  if (!network_operation_completed_ && ec_ != boost::asio::error::timed_out) {
+    ec_ = boost::asio::error::operation_aborted;
+  }
+  ioc_.restart();
+}
+
+void Client::setErrorAndCompleteNetworkOperation(
+    boost::system::error_code const& ec) {
+  network_operation_completed_ = true;
 
   if (ec_ != boost::asio::error::timed_out) {
     ec_ = ec;
@@ -87,6 +98,12 @@ void Client::cancelTimerAndSetError(boost::system::error_code const& ec) {
 }
 
 void Client::postResponseHandler(boost::system::error_code const& ec) {
+  network_operation_completed_ = true;
+
+  if (ec_ == boost::asio::error::timed_out) {
+    return;
+  }
+
   if ((ec.category() == boost::asio::error::ssl_category) &&
       (ec.value() == kSSLShortReadError)) {
     // Ignoring short read error, set ec_ to success.
@@ -94,7 +111,7 @@ void Client::postResponseHandler(boost::system::error_code const& ec) {
     // close connection for security reason.
     LOG(INFO) << "SSL SHORT_READ_ERROR: http_client closing socket";
     closeSocket();
-  } else if (ec_ != boost::asio::error::timed_out) {
+  } else {
     ec_ = ec;
   }
 }
@@ -114,6 +131,7 @@ void Client::closeSocket() {
 
 void Client::timeoutHandler(boost::system::error_code const& ec) {
   if (!ec) {
+    // The operation's completion handler must run before its state is freed.
     closeSocket();
     ec_ = boost::asio::error::make_error_code(boost::asio::error::timed_out);
   }
@@ -121,21 +139,18 @@ void Client::timeoutHandler(boost::system::error_code const& ec) {
 
 void Client::connectHandler(boost::system::error_code const& ec,
                             boost::asio::ip::tcp::endpoint const&) {
-  cancelTimerAndSetError(ec);
+  setErrorAndCompleteNetworkOperation(ec);
 }
 
 void Client::handshakeHandler(boost::system::error_code const& ec) {
-  cancelTimerAndSetError(ec);
+  setErrorAndCompleteNetworkOperation(ec);
 }
 
 void Client::writeHandler(boost::system::error_code const& ec, size_t) {
-  cancelTimerAndSetError(ec);
+  setErrorAndCompleteNetworkOperation(ec);
 }
 
 void Client::readHandler(boost::system::error_code const& ec, size_t) {
-  if (client_options_.timeout_) {
-    timer_.cancel();
-  }
   postResponseHandler(ec);
 }
 
@@ -173,13 +188,16 @@ void Client::createConnection() {
   // We can resolve async, but there is a handle leak in Windows.
   auto results = r_.resolve(connect_host, port, ec_);
   if (!ec_) {
-    callNetworkOperation([&]() {
-      boost::asio::async_connect(sock_,
-                                 results,
-                                 std::bind(&Client::connectHandler,
-                                           this,
-                                           std::placeholders::_1,
-                                           std::placeholders::_2));
+    callNetworkOperation([&](std::uint64_t operation_generation) {
+      boost::asio::async_connect(
+          sock_,
+          results,
+          makeGenerationGuardedHandler(
+              operation_generation,
+              [this](boost::system::error_code const& ec,
+                     auto const& endpoint_result) {
+                connectHandler(ec, endpointFromConnectResult(endpoint_result));
+              }));
     });
   }
 
@@ -207,13 +225,15 @@ void Client::createConnection() {
     req.version(11);
     req.prepare_payload();
 
-    callNetworkOperation([&]() {
+    callNetworkOperation([&](std::uint64_t operation_generation) {
       beast_http::async_write(sock_,
                               req,
-                              std::bind(&Client::writeHandler,
-                                        this,
-                                        std::placeholders::_1,
-                                        std::placeholders::_2));
+                              makeGenerationGuardedHandler(
+                                  operation_generation,
+                                  [this](boost::system::error_code const& ec,
+                                         size_t bytes_transferred) {
+                                    writeHandler(ec, bytes_transferred);
+                                  }));
     });
 
     if (ec_) {
@@ -224,14 +244,17 @@ void Client::createConnection() {
     beast_http_response_parser rp;
     rp.skip(true);
 
-    callNetworkOperation([&]() {
-      beast_http::async_read_header(sock_,
-                                    b,
-                                    rp,
-                                    std::bind(&Client::readHandler,
-                                              this,
-                                              std::placeholders::_1,
-                                              std::placeholders::_2));
+    callNetworkOperation([&](std::uint64_t operation_generation) {
+      beast_http::async_read_header(
+          sock_,
+          b,
+          rp,
+          makeGenerationGuardedHandler(
+              operation_generation,
+              [this](boost::system::error_code const& ec,
+                     size_t bytes_transferred) {
+                readHandler(ec, bytes_transferred);
+              }));
     });
 
     if (ec_) {
@@ -293,10 +316,13 @@ void Client::encryptConnection() {
   ssl_sock_->set_verify_callback(boost::asio::ssl::host_name_verification(
       *client_options_.remote_hostname_));
 
-  callNetworkOperation([&]() {
+  callNetworkOperation([&](std::uint64_t operation_generation) {
     ssl_sock_->async_handshake(
         boost::asio::ssl::stream_base::client,
-        std::bind(&Client::handshakeHandler, this, std::placeholders::_1));
+        makeGenerationGuardedHandler(
+            operation_generation, [this](boost::system::error_code const& ec) {
+              handshakeHandler(ec);
+            }));
   });
 
   if (ec_) {
@@ -330,20 +356,17 @@ void Client::sendRequest(STREAM_TYPE& stream,
   req.prepare_payload();
   req.keep_alive(true);
 
-  if (client_options_.timeout_) {
-    timer_.async_wait(
-        [=](boost::system::error_code const& ec) { timeoutHandler(ec); });
-  }
-
   beast_http_request_serializer sr{req};
 
-  callNetworkOperation([&]() {
-    beast_http::async_write(stream,
-                            sr,
-                            std::bind(&Client::writeHandler,
-                                      this,
-                                      std::placeholders::_1,
-                                      std::placeholders::_2));
+  callNetworkOperation([&](std::uint64_t operation_generation) {
+    beast_http::async_write(
+        stream,
+        sr,
+        makeGenerationGuardedHandler(operation_generation,
+                                     [this](boost::system::error_code const& ec,
+                                            size_t bytes_transferred) {
+                                       writeHandler(ec, bytes_transferred);
+                                     }));
   });
 
   if (ec_) {
@@ -352,14 +375,16 @@ void Client::sendRequest(STREAM_TYPE& stream,
 
   boost::beast::flat_buffer b;
 
-  callNetworkOperation([&]() {
-    beast_http::async_read(stream,
-                           b,
-                           resp,
-                           std::bind(&Client::readHandler,
-                                     this,
-                                     std::placeholders::_1,
-                                     std::placeholders::_2));
+  callNetworkOperation([&](std::uint64_t operation_generation) {
+    beast_http::async_read(
+        stream,
+        b,
+        resp,
+        makeGenerationGuardedHandler(operation_generation,
+                                     [this](boost::system::error_code const& ec,
+                                            size_t bytes_transferred) {
+                                       readHandler(ec, bytes_transferred);
+                                     }));
   });
 
   if (ec_) {
@@ -443,9 +468,16 @@ bool Client::initHTTPRequest(Request& req) {
 }
 
 Response Client::sendHTTPRequest(Request& req) {
+  ec_.clear();
+  const auto request_generation = ++request_generation_;
   if (client_options_.timeout_) {
-    timer_.expires_from_now(
-        boost::posix_time::seconds(client_options_.timeout_));
+    timer_.expires_after(std::chrono::seconds(client_options_.timeout_));
+    timer_.async_wait(
+        [this, request_generation](boost::system::error_code const& ec) {
+          if (request_generation == request_generation_) {
+            timeoutHandler(ec);
+          }
+        });
   }
 
   size_t redirect_attempts = 0;
@@ -483,6 +515,9 @@ Response Client::sendHTTPRequest(Request& req) {
         if (!client_options_.follow_redirects_) {
           beast_http_response http_resp = resp.release();
           decompressGzipResponse(http_resp);
+          if (client_options_.timeout_) {
+            timer_.cancel();
+          }
           return Response(std::move(http_resp));
         }
 
@@ -524,11 +559,11 @@ Response Client::sendHTTPRequest(Request& req) {
           const std::string scheme = req.protocol() ? *req.protocol() : "";
           const std::string& redir_scheme = redir_uri->scheme();
 
-          // Never let a redirect take an HTTPS request off of HTTPS: any other
-          // scheme is sent over a plaintext socket, transmitting the request
-          // (and any credentials or body) in cleartext. This is enforced for
-          // every client that follows redirects, regardless of the destination
-          // origin.
+          // Never let a redirect take an HTTPS request off of HTTPS: any
+          // other scheme is sent over a plaintext socket, transmitting the
+          // request (and any credentials or body) in cleartext. This is
+          // enforced for every client that follows redirects, regardless of
+          // the destination origin.
           if (scheme == "https" && redir_scheme != "https") {
             throw RedirectError(
                 "Redirect blocked: refusing to leave HTTPS for " + redir_url);
@@ -561,12 +596,18 @@ Response Client::sendHTTPRequest(Request& req) {
       default: {
         beast_http_response http_resp = resp.release();
         decompressGzipResponse(http_resp);
+        if (client_options_.timeout_) {
+          timer_.cancel();
+        }
         return Response(std::move(http_resp));
       }
       }
     } catch (const RedirectError&) {
       closeSocket();
       ec_.clear();
+      if (client_options_.timeout_) {
+        timer_.cancel();
+      }
       throw;
     } catch (std::exception const& /* e */) {
       closeSocket();
@@ -574,6 +615,9 @@ Response Client::sendHTTPRequest(Request& req) {
         init_request = false;
       } else {
         ec_.clear();
+        if (client_options_.timeout_) {
+          timer_.cancel();
+        }
         throw;
       }
     }

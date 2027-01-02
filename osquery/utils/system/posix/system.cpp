@@ -15,6 +15,8 @@
 #include <sys/time.h>
 #include <sys/types.h>
 
+#include <vector>
+
 #include <osquery/utils/system/system.h>
 
 #include <boost/algorithm/string.hpp>

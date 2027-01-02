@@ -15,6 +15,11 @@ function(linenoisengMain)
     "${library_root}/src/wcwidth.cpp"
   )
 
+  # The upstream char8_t typedef conflicts with C++20's built-in char8_t.
+  set_target_properties(thirdparty_linenoise-ng PROPERTIES
+    CXX_STANDARD 17
+  )
+
   target_link_libraries(thirdparty_linenoise-ng PRIVATE
     thirdparty_cxx_settings
   )
