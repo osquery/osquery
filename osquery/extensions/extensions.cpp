@@ -67,6 +67,13 @@ CLI_FLAG(string,
          "Path to the extensions UNIX domain socket");
 
 CLI_FLAG(string,
+         extensions_socket_group,
+         "",
+         "Group name or GID granted access to the extension manager UNIX "
+         "domain socket. When set, the manager socket is set to mode 0660 "
+         "and assigned to the group instead of the default 0600");
+
+CLI_FLAG(string,
          extensions_autoload,
          OSQUERY_HOME "extensions.load",
          "Optional path to a list of autoloaded & managed extensions");
@@ -733,6 +740,11 @@ Status startExtensionManager(const std::string& manager_path) {
   // We expect the path to be invalid or a removal attempt to succeed.
   auto status = socketExists(manager_path, true);
   if (!status.ok()) {
+#ifndef WIN32
+    if (!FLAGS_extensions_socket_group.empty()) {
+      requestShutdown(EXIT_CATASTROPHIC, status.getMessage());
+    }
+#endif
     return status;
   }
 
