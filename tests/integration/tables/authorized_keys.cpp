@@ -10,6 +10,12 @@
 // Sanity check integration test for authorized_keys
 // Spec file: specs/posix/authorized_keys.table
 
+#include <unistd.h>
+
+#include <string>
+
+#include <boost/filesystem/path.hpp>
+
 #include <osquery/tests/integration/tables/helper.h>
 
 namespace osquery {
@@ -22,24 +28,51 @@ class authorizedKeys : public testing::Test {
   }
 };
 
+namespace {
+ValidationMap authorizedKeysRowMap() {
+  // A field never contains whitespace; a line with only the
+  // zos-key-ring-label option has no key type and no key
+  auto valid_field = [](const std::string& value) {
+    return value.find_first_of(" \t\r\n") == std::string::npos;
+  };
+
+  auto valid_key_file = [](const std::string& value) {
+    auto file_name = boost::filesystem::path(value).filename().string();
+    return file_name == "authorized_keys" || file_name == "authorized_keys2";
+  };
+
+  return {
+      {"uid", NonNegativeInt},
+      {"algorithm", CustomCheckerType(valid_field)},
+      {"key", CustomCheckerType(valid_field)},
+      {"options", NormalType},
+      {"comment", NormalType},
+      {"key_file", CustomCheckerType(valid_key_file)},
+  };
+}
+} // namespace
+
 TEST_F(authorizedKeys, test_sanity) {
-  // 1. Query data
+  // The table has rows only for users who have an authorized_keys file, so
+  // there is no check on the number of rows.
   auto const data = execute_query("select * from authorized_keys");
-  // 2. Check size before validation
-  // ASSERT_GE(data.size(), 0ul);
-  // ASSERT_EQ(data.size(), 1ul);
-  // ASSERT_EQ(data.size(), 0ul);
-  // 3. Build validation map
-  // See helper.h for available flags
-  // Or use custom DataCheck object
-  // ValidationMap row_map = {
-  //      {"uid", IntType}
-  //      {"algorithm", NormalType}
-  //      {"key", NormalType}
-  //      {"key_file", NormalType}
-  //}
-  // 4. Perform validation
-  // validate_rows(data, row_map);
+  validate_rows(data, authorizedKeysRowMap());
+
+  for (const auto& row : data) {
+    // A row has a key type and a key, or neither
+    EXPECT_EQ(row.at("algorithm").empty(), row.at("key").empty());
+  }
+}
+
+TEST_F(authorizedKeys, test_uid_constraint) {
+  auto const uid = std::to_string(getuid());
+  auto const data =
+      execute_query("select * from authorized_keys where uid = " + uid);
+  validate_rows(data, authorizedKeysRowMap());
+
+  for (const auto& row : data) {
+    EXPECT_EQ(row.at("uid"), uid);
+  }
 }
 
 } // namespace table_tests
