@@ -21,7 +21,7 @@ class LogRotate {
   static const size_t kUncompressedCount{1};
 
  public:
-  LogRotate(const std::string& path) : path_(path) {}
+  LogRotate(const std::string& path, int mode) : path_(path), mode_(mode) {}
   virtual ~LogRotate() = default;
 
   /// Check if the current file under rotation has exceeded the limits.
@@ -49,6 +49,8 @@ class LogRotate {
  private:
   /// Full path to file under rotation.
   std::string path_;
+  /// File mode for the compressed files.
+  int mode_;
 };
 
 } // namespace osquery

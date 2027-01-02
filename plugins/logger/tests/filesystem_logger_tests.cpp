@@ -22,6 +22,10 @@
 
 #include <gtest/gtest.h>
 
+#ifndef WIN32
+#include <sys/stat.h>
+#endif
+
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,10 +37,17 @@ namespace osquery {
 DECLARE_string(logger_path);
 DECLARE_bool(disable_logging);
 DECLARE_bool(logger_numerics);
+DECLARE_bool(logger_rotate);
+DECLARE_uint64(logger_rotate_size);
 
 class FilesystemLoggerTests : public testing::Test {
  public:
   void SetUp() override {
+#ifndef WIN32
+    // The tests check file modes, do not depend on the inherited umask.
+    previous_umask_ = umask(022);
+#endif
+
     platformSetup();
     registryAndPluginInit();
     initDatabasePluginForTesting();
@@ -67,14 +78,28 @@ class FilesystemLoggerTests : public testing::Test {
     EXPECT_EQ(content, "");
   }
 
-  void TearDown() override {}
+  void TearDown() override {
+#ifndef WIN32
+    umask(previous_umask_);
+#endif
+  }
 
   std::string getContent() {
     return std::string();
   }
 
+  /// The permission bits of a file, symlinks are followed.
+  int getMode(const fs::path& path) {
+    return static_cast<int>(fs::status(path).permissions());
+  }
+
   /// Results log path.
   std::string results_path_;
+
+#ifndef WIN32
+ private:
+  mode_t previous_umask_{0};
+#endif
 };
 
 TEST_F(FilesystemLoggerTests, test_log_string) {
@@ -83,6 +108,33 @@ TEST_F(FilesystemLoggerTests, test_log_string) {
   std::string content;
   EXPECT_TRUE(readFile(results_path_, content));
   EXPECT_EQ(content, "{\"json\": true}\n");
+}
+
+TEST_F(FilesystemLoggerTests, test_rotated_log_mode) {
+  if (isPlatform(PlatformType::TYPE_WINDOWS)) {
+    // The logger_mode flag only applies to POSIX platforms.
+    return;
+  }
+
+  const auto logger_rotate = FLAGS_logger_rotate;
+  const auto logger_rotate_size = FLAGS_logger_rotate_size;
+  FLAGS_logger_rotate = true;
+  FLAGS_logger_rotate_size = 1;
+
+  // The first write goes to the empty log, each of the next two rotates it.
+  for (size_t i = 0; i < 3; i++) {
+    EXPECT_TRUE(logString("{\"json\": true}", "event"));
+  }
+
+  FLAGS_logger_rotate = logger_rotate;
+  FLAGS_logger_rotate_size = logger_rotate_size;
+
+  // The default logger_mode applies to the log and to its rotated files.
+  for (const auto& suffix : {"", ".1", ".2.zst"}) {
+    const auto path = results_path_ + suffix;
+    ASSERT_TRUE(fs::exists(path)) << path;
+    EXPECT_EQ(0640, getMode(path)) << path;
+  }
 }
 
 class FilesystemTestLoggerPlugin : public LoggerPlugin {
@@ -117,6 +169,8 @@ TEST_F(FilesystemLoggerTests, test_log_status) {
 
   auto status_path = fs::path(FLAGS_logger_path) / "osqueryd.INFO";
   EXPECT_TRUE(osquery::pathExists(status_path));
+  // The default logger_mode.
+  EXPECT_EQ(0640, getMode(status_path));
 
   std::string content;
   EXPECT_TRUE(readFile(status_path, content));

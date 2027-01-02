@@ -23,14 +23,15 @@
 namespace osquery {
 
 Status compress(const boost::filesystem::path& in,
-                const boost::filesystem::path& out) {
+                const boost::filesystem::path& out,
+                int perms) {
   PlatformFile inFile(in, PF_OPEN_EXISTING | PF_READ);
   if (!inFile.isValid()) {
     return Status::failure("Could not open in file: " + in.string() +
                            " for compression");
   }
 
-  PlatformFile outFile(out, PF_CREATE_ALWAYS | PF_WRITE);
+  PlatformFile outFile(out, PF_CREATE_ALWAYS | PF_WRITE, perms);
   if (!outFile.isValid()) {
     return Status::failure("Could not open out file: " + out.string() +
                            " for compression");

@@ -131,7 +131,7 @@ Status LogRotate::moveFile(const std::string& source, const std::string& dest) {
 
 Status LogRotate::compressFile(const std::string& source,
                                const std::string& dest) {
-  return osquery::compress(source, dest);
+  return osquery::compress(source, dest, mode_);
 }
 
 std::string LogRotate::getRotateFile(size_t offset) {
@@ -212,9 +212,11 @@ FilesystemLoggerPlugin::~FilesystemLoggerPlugin() = default;
 Status FilesystemLoggerPlugin::setUp() {
   pimpl_->log_path = fs::path(FLAGS_logger_path);
   pimpl_->results_rotate = std::make_unique<LogRotate>(
-      (pimpl_->log_path / kFilesystemLoggerFilename).string());
+      (pimpl_->log_path / kFilesystemLoggerFilename).string(),
+      pimpl_->logger_mode_octal);
   pimpl_->snapshot_rotate = std::make_unique<LogRotate>(
-      (pimpl_->log_path / kFilesystemLoggerSnapshots).string());
+      (pimpl_->log_path / kFilesystemLoggerSnapshots).string(),
+      pimpl_->logger_mode_octal);
 
   // Ensure that we create the results log here.
   WriteLock lock(pimpl_->results_mutex);
@@ -289,6 +291,9 @@ void FilesystemLoggerPlugin::init(const std::string& name,
     // debug, verbose, etc.
     FLAGS_logtostderr = true;
   }
+
+  // Ensure that the Glog status logs use the same mode as our results log.
+  FLAGS_logfile_mode = pimpl_->logger_mode_octal;
 
   // Restart the Glog facilities using the name `init` was provided.
   google::InitGoogleLogging(name.c_str(), &googleLogCustomPrefix);
