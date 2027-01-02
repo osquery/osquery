@@ -13,6 +13,7 @@ function(generateOsqueryTablesNetworkingTestsMergedtestsTest)
   set(source_files
     networking_tables_tests.cpp
     curl_tests.cpp
+    etc_services_tests.cpp
   )
 
   if(DEFINED PLATFORM_MACOS)

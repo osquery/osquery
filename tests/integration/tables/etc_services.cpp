@@ -12,6 +12,8 @@
 
 #include <osquery/tests/integration/tables/helper.h>
 
+#include <osquery/utils/conversions/tryto.h>
+
 namespace osquery {
 namespace table_tests {
 
@@ -23,24 +25,52 @@ class etcServices : public testing::Test {
 };
 
 TEST_F(etcServices, test_sanity) {
-  // 1. Query data
   auto const data = execute_query("select * from etc_services");
-  // 2. Check size before validation
-  // ASSERT_GE(data.size(), 0ul);
-  // ASSERT_EQ(data.size(), 1ul);
-  // ASSERT_EQ(data.size(), 0ul);
-  // 3. Build validation map
-  // See helper.h for available flags
-  // Or use custom DataCheck object
-  // ValidationMap row_map = {
-  //      {"name", NormalType}
-  //      {"port", IntType}
-  //      {"protocol", NormalType}
-  //      {"aliases", NormalType}
-  //      {"comment", NormalType}
-  //}
-  // 4. Perform validation
-  // validate_rows(data, row_map);
+
+  // A host may have no services file, so there is no check on the number of
+  // rows.
+  auto valid_port = [](const std::string& value) {
+    auto port = tryTo<int>(value, 10);
+    return port.isValue() && port.get() >= 0 && port.get() <= 65535;
+  };
+
+  // A name is one word and is never part of a comment. Some names contain
+  // a slash ("cl/1"); a protocol doesn't.
+  auto valid_name = [](const std::string& value) {
+    return !value.empty() &&
+           value.find_first_of(" \t\r\n#") == std::string::npos;
+  };
+
+  auto valid_protocol = [](const std::string& value) {
+    return !value.empty() &&
+           value.find_first_of(" \t\r\n#/") == std::string::npos;
+  };
+
+  // Aliases are separated by one space and are never part of a comment
+  auto valid_aliases = [](const std::string& value) {
+    return value.find_first_of("\t\r\n#") == std::string::npos &&
+           value.find("  ") == std::string::npos &&
+           (value.empty() || (value.front() != ' ' && value.back() != ' '));
+  };
+
+  ValidationMap row_map = {
+      {"name", CustomCheckerType(valid_name)},
+      {"port", CustomCheckerType(valid_port)},
+      {"protocol", CustomCheckerType(valid_protocol)},
+      {"aliases", CustomCheckerType(valid_aliases)},
+      {"comment", NormalType},
+  };
+  validate_rows(data, row_map);
+}
+
+TEST_F(etcServices, test_port_and_protocol_filter) {
+  auto const data = execute_query(
+      "select * from etc_services where port = 22 and protocol = 'tcp'");
+
+  for (const auto& row : data) {
+    EXPECT_EQ(row.at("port"), "22");
+    EXPECT_EQ(row.at("protocol"), "tcp");
+  }
 }
 
 } // namespace table_tests
