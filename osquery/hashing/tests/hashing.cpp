@@ -14,8 +14,11 @@
 
 #include <boost/filesystem.hpp>
 
+#include <openssl/evp.h>
+
 #include <osquery/filesystem/filesystem.h>
 #include <osquery/hashing/hashing.h>
+#include <osquery/utils/scope_guard.h>
 
 namespace fs = boost::filesystem;
 
@@ -137,6 +140,53 @@ TEST(HashingTests, test_hashing_sha256) {
   digest = hashFromBuffer(
       HASH_TYPE_SHA256, kHelloString.c_str(), kHelloString.length());
   EXPECT_EQ(digest, kHelloSHA256Digest);
+}
+
+// OpenSSL refuses an update after the digest is finalized, which is a real
+// update failure: the hash must then come out empty, not as a digest of part of
+// the input.
+TEST(HashingTests, test_failed_update_gives_empty_digest) {
+  Hash hash(HASH_TYPE_SHA256);
+  hash.update(kHelloString.c_str(), kHelloString.length());
+  EXPECT_EQ(hash.digest(), kHelloSHA256Digest);
+
+  hash.update(kHelloString.c_str(), kHelloString.length());
+  EXPECT_TRUE(hash.digest().empty());
+}
+
+// With the FIPS property required and no FIPS provider loaded, OpenSSL refuses
+// every algorithm, as a FIPS-only policy refuses MD5. Hashing then fails
+// without throwing, and reports no digests.
+TEST_F(HashingFilesystemTests, test_unavailable_algorithms) {
+  auto file_path = test_working_dir_ / "hashing_file.txt";
+  {
+    std::ofstream test_file(file_path.string());
+    test_file.write(kHelloString.c_str(), kHelloString.length());
+  }
+
+  ASSERT_EQ(EVP_default_properties_enable_fips(nullptr, 1), 1);
+  {
+    const auto restore = scope_guard::create(
+        []() { EVP_default_properties_enable_fips(nullptr, 0); });
+
+    std::string digest;
+    EXPECT_NO_THROW(digest = hashFromBuffer(HASH_TYPE_MD5,
+                                            kHelloString.c_str(),
+                                            kHelloString.length()));
+    EXPECT_TRUE(digest.empty());
+
+    const int all = HASH_TYPE_MD5 | HASH_TYPE_SHA1 | HASH_TYPE_SHA256;
+    MultiHashes hashes;
+    EXPECT_NO_THROW(hashes = hashMultiFromFile(all, file_path.string()));
+    EXPECT_EQ(hashes.mask, 0);
+    EXPECT_TRUE(hashes.md5.empty());
+    EXPECT_TRUE(hashes.sha1.empty());
+    EXPECT_TRUE(hashes.sha256.empty());
+  }
+
+  // Once the property is cleared, the algorithms are available again.
+  EXPECT_EQ(hashFromFile(HASH_TYPE_SHA256, file_path.string()),
+            kHelloSHA256Digest);
 }
 
 } // namespace osquery

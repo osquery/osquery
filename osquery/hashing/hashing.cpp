@@ -60,14 +60,21 @@ Hash::Hash(HashType algorithm, HashEncodingType encoding)
     throw std::domain_error("Unknown hash function");
   }
 
+  length_ = static_cast<size_t>(EVP_MD_get_size(md));
+
+  // A provider can refuse an algorithm, such as MD5 when only a FIPS provider
+  // is allowed. That leaves this hash without a context, so it produces an
+  // empty digest, rather than throwing into callers that run under SQLite or
+  // an event publisher thread and don't catch.
   auto* ctx = EVP_MD_CTX_new();
   if (ctx == nullptr || EVP_DigestInit_ex(ctx, md, nullptr) != 1) {
+    VLOG(1) << "Failed to initialize a hash context for "
+            << EVP_MD_get0_name(md);
     EVP_MD_CTX_free(ctx);
-    throw std::runtime_error("Failed to initialize hash context");
+    ctx = nullptr;
   }
 
   ctx_ = ctx;
-  length_ = static_cast<size_t>(EVP_MD_get_size(md));
 }
 
 Hash::Hash(Hash&& other) noexcept
@@ -89,17 +96,35 @@ Hash& Hash::operator=(Hash&& other) noexcept {
 }
 
 void Hash::update(const void* buffer, size_t size) {
-  EVP_DigestUpdate(digestContext(ctx_), buffer, size);
+  if (ctx_ == nullptr) {
+    return;
+  }
+
+  // A digest of only part of the input would look valid, so a failed update
+  // drops the context and the digest comes out empty instead.
+  if (EVP_DigestUpdate(digestContext(ctx_), buffer, size) != 1) {
+    VLOG(1) << "Failed to update a hash";
+    EVP_MD_CTX_free(digestContext(ctx_));
+    ctx_ = nullptr;
+  }
 }
 
 std::string Hash::digest() {
   std::vector<unsigned char> hash;
   hash.assign(length_, '\0');
 
+  // An empty digest means the hash failed: no digest is ever empty.
+  if (ctx_ == nullptr) {
+    return "";
+  }
+
   unsigned int digest_length = 0;
   if (EVP_DigestFinal_ex(digestContext(ctx_), hash.data(), &digest_length) !=
       1) {
-    throw std::runtime_error("Failed to finalize hash");
+    VLOG(1) << "Failed to finalize a hash";
+    EVP_MD_CTX_free(digestContext(ctx_));
+    ctx_ = nullptr;
+    return "";
   }
 
   if (encoding_ == HASH_ENCODING_TYPE_HEX) {
@@ -128,8 +153,7 @@ std::string hashFromBuffer(HashType hash_type,
 }
 
 MultiHashes hashMultiFromFile(int mask, const std::string& path) {
-  // Construct only the digests the caller asked for: an algorithm missing
-  // from the provider must not break the others.
+  // Construct only the digests the caller asked for.
   std::map<HashType, Hash> hashes;
   for (auto hash_type : {HASH_TYPE_MD5, HASH_TYPE_SHA1, HASH_TYPE_SHA256}) {
     if (mask & hash_type) {
@@ -152,7 +176,6 @@ MultiHashes hashMultiFromFile(int mask, const std::string& path) {
 
   MultiHashes mh = {};
 
-  mh.mask = mask;
   if (mask & HASH_TYPE_MD5) {
     mh.md5 = hashes.at(HASH_TYPE_MD5).digest();
   }
@@ -162,6 +185,12 @@ MultiHashes hashMultiFromFile(int mask, const std::string& path) {
   if (mask & HASH_TYPE_SHA256) {
     mh.sha256 = hashes.at(HASH_TYPE_SHA256).digest();
   }
+
+  // The mask names the digests that were produced. One the provider refused is
+  // left empty and out of the mask, and the others are still reported.
+  mh.mask = (mh.md5.empty() ? 0 : HASH_TYPE_MD5) |
+            (mh.sha1.empty() ? 0 : HASH_TYPE_SHA1) |
+            (mh.sha256.empty() ? 0 : HASH_TYPE_SHA256);
   return mh;
 }
 

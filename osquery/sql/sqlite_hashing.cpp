@@ -49,6 +49,12 @@ static void hashSqliteValue(sqlite3_context* ctx,
   // called after sqlite3_value_text so the size matches the text encoding.
   auto size = static_cast<size_t>(sqlite3_value_bytes(argv[0]));
   auto result = hashFromBuffer(ht, input, size);
+  if (result.empty()) {
+    // No digest is empty: the hash failed, for example because the provider
+    // refused the algorithm.
+    sqlite3_result_error(ctx, "Failed to hash the value", -1);
+    return;
+  }
   sqlite3_result_text(
       ctx, result.c_str(), static_cast<int>(result.size()), SQLITE_TRANSIENT);
 }
@@ -186,7 +192,12 @@ static void sqliteCommunityIDv1(sqlite3_context* context,
 
   Hash hash(HASH_TYPE_SHA1, HASH_ENCODING_TYPE_BASE64);
   hash.update(res.c_str(), res.size());
-  auto result = "1:" + hash.digest();
+  auto digest = hash.digest();
+  if (digest.empty()) {
+    errFunc(context, "Failed to hash the Community ID");
+    return;
+  }
+  auto result = "1:" + digest;
 
   sqlite3_result_text(context,
                       result.c_str(),
