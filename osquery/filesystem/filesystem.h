@@ -107,6 +107,14 @@ Status writeTextFile(const boost::filesystem::path& path,
 /**
  * @brief Check if a path is writable.
  *
+ * This only reports a permission at the time of the call. The path can change
+ * before it is used, so callers must still handle a failure when they open it,
+ * and must not use the result as a security check.
+ *
+ * By default this uses platformAccess, which does not open the path. That keeps
+ * it usable for directories and sockets, and it cannot block on a FIFO. On POSIX
+ * it checks the real UID. With effective set, the path is opened instead.
+ *
  * @param path The path of the file that you would like to write.
  * @param effective If you would like to check using effective UID
  *
@@ -116,6 +124,8 @@ Status isWritable(const boost::filesystem::path& path, bool effective = false);
 
 /**
  * @brief Check if a path is readable.
+ *
+ * See isWritable for the limits of this check and what effective changes.
  *
  * @param path The path of the file that you would like to read.
  * @param effective If you would like to check using effective UID
