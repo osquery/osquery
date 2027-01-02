@@ -12,7 +12,10 @@
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include <osquery/config/config.h>
 #include <osquery/config/tests/test_utils.h>
@@ -24,6 +27,8 @@
 #include <osquery/utils/scope_guard.h>
 
 namespace osquery {
+
+DECLARE_uint64(config_refresh);
 
 FLAG(bool, test_options_race_parser, false, "");
 
@@ -128,6 +133,46 @@ TEST_F(OptionsConfigParserPluginTests, test_json_option) {
   EXPECT_FALSE(Flag::getValue("custom_nested_json").empty());
   EXPECT_EQ(R"raw({"foo":1,"bar":"baz"})raw",
             Flag::getValue("custom_nested_json"));
+}
+
+TEST_F(OptionsConfigParserPluginTests, test_config_refresh_zero_ignored) {
+  const auto config_refresh = FLAGS_config_refresh;
+  auto restore = scope_guard::create(
+      [config_refresh]() { FLAGS_config_refresh = config_refresh; });
+
+  // Every value gflags would parse as 0 is ignored, by either flag name.
+  // Each value is written as it appears in the config's JSON.
+  const std::vector<std::string> zeros = {"0",
+                                          R"("0")",
+                                          R"("00")",
+                                          R"("0x0")",
+                                          R"("0X00")",
+                                          R"(" 0")",
+                                          R"("+0")",
+                                          R"("\t0")"};
+  for (const std::string name : {"config_refresh", "config_tls_refresh"}) {
+    for (const auto& value : zeros) {
+      FLAGS_config_refresh = 30;
+      Config c;
+      const auto data = R"({"options": {")" + name + R"(": )" + value + "}}";
+      EXPECT_TRUE(c.update({{"data", data}}).ok());
+      EXPECT_EQ(FLAGS_config_refresh, 30U) << name << ": " << value;
+      c.reset();
+    }
+  }
+
+  // Values that gflags parses as non-zero still apply. A leading 0 is not
+  // octal, and 0x is hexadecimal.
+  const std::vector<std::pair<std::string, uint64_t>> applied = {
+      {"3", 3}, {"010", 10}, {"0x10", 16}, {" 5", 5}};
+  for (const auto& [value, expected] : applied) {
+    FLAGS_config_refresh = 30;
+    Config c;
+    const auto data = R"({"options": {"config_refresh": ")" + value + R"("}})";
+    EXPECT_TRUE(c.update({{"data", data}}).ok());
+    EXPECT_EQ(FLAGS_config_refresh, expected) << value;
+    c.reset();
+  }
 }
 
 TEST_F(OptionsConfigParserPluginTests,

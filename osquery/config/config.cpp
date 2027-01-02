@@ -583,20 +583,23 @@ Status Config::refresh() {
   }
 
   if (!status.ok()) {
-    if (FLAGS_config_refresh > 0 && getRefresh() == FLAGS_config_refresh) {
-      VLOG(1) << "Using accelerated configuration delay";
-      setRefresh(FLAGS_config_accelerated_refresh);
-    }
-
     loaded_ = true;
     if (FLAGS_config_enable_backup && is_first_time_refresh.exchange(false)) {
       LOG(INFO) << "Backing up configuration";
       const auto result = restoreConfigBackup();
       if (!result) {
-        return Status::failure(result.getError().getMessage());
+        status = Status::failure(result.getError().getMessage());
       } else {
         update(*result);
       }
+    }
+
+    // Select the accelerated delay after applying any backup, whose options
+    // may change config_refresh. A delay of 0 would stop the runner from
+    // retrying, so retry no faster than once a second instead.
+    if (FLAGS_config_refresh > 0 && getRefresh() == FLAGS_config_refresh) {
+      VLOG(1) << "Using accelerated configuration delay";
+      setRefresh(std::max<uint64_t>(FLAGS_config_accelerated_refresh, 1));
     }
     return status;
   } else if (getRefresh() != FLAGS_config_refresh) {
@@ -657,16 +660,25 @@ Status Config::load() {
   // config itself may set config_refresh through its options.
   auto status = refresh();
 
+  // From here on, a config update that enables polling starts the runner.
+  RecursiveLock lock(config_update_mutex_);
+  can_start_refresh_runner_ = !FLAGS_config_check;
+  startRefreshRunner();
+
+  return status;
+}
+
+void Config::startRefreshRunner() {
+  RecursiveLock lock(config_update_mutex_);
+
   /*
    * If the configuration includes a non-0 refresh, start an additional
    * service that sleeps and periodically regenerates the configuration.
    */
-  if (!FLAGS_config_check && !started_thread_ && getRefresh() > 0) {
+  if (can_start_refresh_runner_ && !started_thread_ && getRefresh() > 0) {
     Dispatcher::addService(refresh_runner_);
     started_thread_ = true;
   }
-
-  return status;
 }
 
 void stripConfigComments(std::string& json) {
@@ -1020,6 +1032,9 @@ Status Config::update(const ConfigMap& config) {
   // (the refresh runner, a config plugin's update action, tests) enters here.
   RecursiveLock lock(config_update_mutex_);
 
+  // The options in this config may change config_refresh.
+  const auto previous_refresh = FLAGS_config_refresh;
+
   // A config plugin may call update from an extension. This will update
   // the config instance within the extension process and the update must be
   // reflected in the core.
@@ -1099,11 +1114,16 @@ Status Config::update(const ConfigMap& config) {
   }
 
   // An applied config may change config_refresh through its options;
-  // propagate the new interval to the refresh runner. This covers the
-  // periodic refresh and asynchronous plugin updates alike.
-  if (getRefresh() != FLAGS_config_refresh) {
+  // propagate a changed interval to the refresh runner. This covers the
+  // periodic refresh and asynchronous plugin updates alike. Compare against
+  // the previous flag value, not the runner's interval: after a failed fetch
+  // the runner holds the accelerated delay, which a config that leaves
+  // config_refresh alone must not reset.
+  if (FLAGS_config_refresh != previous_refresh) {
     VLOG(1) << "Config refresh interval updated by config";
     setRefresh(FLAGS_config_refresh);
+    // Polling may have been off until now.
+    startRefreshRunner();
   }
 
   return Status::success();
@@ -1179,6 +1199,7 @@ void Config::reset() {
 
   refresh_runner_ = std::make_shared<ConfigRefreshRunner>();
   started_thread_ = false;
+  can_start_refresh_runner_ = false;
 
   // Also request each parse to reset state.
   for (const auto& plugin : RegistryFactory::get().plugins("config_parser")) {
@@ -1439,9 +1460,9 @@ void ConfigRefreshRunner::start() {
       return;
     }
 
-    // Guard against a zero interval, e.g. an accelerated refresh of 0,
-    // instead of spinning on a zero pause. The options parser ignores
-    // config-supplied values of 0, so this is not a way to disable polling.
+    // Guard against a zero interval instead of spinning on a zero pause.
+    // The options parser ignores config-supplied values of 0 and the
+    // accelerated delay is at least 1, so this is not expected to happen.
     if (refresh_sec_ == 0) {
       pause(std::chrono::seconds(1));
       continue;

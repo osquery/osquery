@@ -263,6 +263,9 @@ class Config : private boost::noncopyable {
   /// Inspect the refresh rate.
   uint64_t getRefresh() const;
 
+  /// Start the refresh runner if load() allows it and polling is enabled.
+  void startRefreshRunner();
+
   /**
    * @brief Check if a config plugin is registered and load configs.
    *
@@ -363,6 +366,9 @@ class Config : private boost::noncopyable {
   /// Try if the configuration has started an auto-refresh thread.
   bool started_thread_{false};
 
+  /// Whether load() has finished and the refresh runner may be started.
+  bool can_start_refresh_runner_{false};
+
  private:
   /// Hold a reference to the refresh runner to update the acceleration.
   std::shared_ptr<ConfigRefreshRunner> refresh_runner_{nullptr};
@@ -386,6 +392,9 @@ class Config : private boost::noncopyable {
   FRIEND_TEST(ConfigTests, test_config_refresh_zero_from_options_ignored);
   FRIEND_TEST(ConfigTests, test_config_refresh_interval_from_update);
   FRIEND_TEST(ConfigTests, test_config_refresh_runner_uses_config_interval);
+  FRIEND_TEST(ConfigTests, test_config_refresh_runner_started_by_update);
+  FRIEND_TEST(ConfigTests, test_config_refresh_accelerated_zero_keeps_retrying);
+  FRIEND_TEST(ConfigTests, test_config_backup_keeps_accelerated_refresh);
   FRIEND_TEST(ConfigTests, test_config_applied_notification);
   FRIEND_TEST(ConfigTests, test_get_scheduled_queries);
   FRIEND_TEST(ConfigTests, test_nondenylist_query);
@@ -393,6 +402,7 @@ class Config : private boost::noncopyable {
   FRIEND_TEST(ConfigTests, test_config_cli_flags);
   FRIEND_TEST(ConfigTests, test_pack_stats);
   FRIEND_TEST(OptionsConfigParserPluginTests, test_get_option);
+  FRIEND_TEST(OptionsConfigParserPluginTests, test_config_refresh_zero_ignored);
   FRIEND_TEST(OptionsConfigParserPluginTests, test_get_option_first);
   FRIEND_TEST(OptionsConfigParserPluginTests,
               test_concurrent_custom_option_update_and_extension_snapshot);
