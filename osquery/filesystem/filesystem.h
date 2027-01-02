@@ -112,8 +112,8 @@ Status writeTextFile(const boost::filesystem::path& path,
  * and must not use the result as a security check.
  *
  * By default this uses platformAccess, which does not open the path. That keeps
- * it usable for directories and sockets, and it cannot block on a FIFO. On POSIX
- * it checks the real UID. With effective set, the path is opened instead.
+ * it usable for directories and sockets, and it cannot block on a FIFO. On
+ * POSIX it checks the real UID. With effective set, the path is opened instead.
  *
  * @param path The path of the file that you would like to write.
  * @param effective If you would like to check using effective UID
