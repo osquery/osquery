@@ -101,6 +101,20 @@ std::string mountKey(const std::string& path) {
 #endif
 }
 
+/// Whether a folder that exists is on the file system of an automount point,
+/// so that looking up a name in it can mount something. Only lstat is used,
+/// on a path whose every name was already looked up.
+bool onAutomountDevice(const std::string& folder, const MountTable& mounts) {
+  if (mounts.automount_devices.empty()) {
+    return false;
+  }
+
+  struct stat st;
+  return ::lstat(folder.c_str(), &st) == 0 &&
+         mounts.automount_devices.count(static_cast<std::uint64_t>(st.st_dev)) >
+             0;
+}
+
 #endif
 
 /// mountinfo escapes space, tab, newline and backslash as \ooo.
@@ -235,6 +249,19 @@ MountTable getMountTable() {
     table.automount_points.erase(point);
   }
 
+  // Each autofs mount is its own file system, and its id is the st_dev of
+  // the folders on it. That recognizes an automount point reached through
+  // another spelling of its path, such as the /System/Volumes/Data form of
+  // a firmlinked folder. Where a file system covers the automount point, the
+  // path leads to that file system's folders, never to one with this device.
+  for (int i = 0; i < count; ++i) {
+    if (std::string(mounts[i].f_fstypename) == "autofs" &&
+        table.automount_points.count(mounts[i].f_mntonname) > 0) {
+      table.automount_devices.insert(
+          static_cast<std::uint64_t>(mounts[i].f_fsid.val[0]));
+    }
+  }
+
 #elif defined(__linux__)
   std::ifstream mountinfo("/proc/self/mountinfo");
   table = parseMountInfo(mountinfo);
@@ -321,6 +348,14 @@ std::optional<std::string> resolvePathOutsideAutomounts(
       return std::nullopt;
     }
 
+    // The same check by device, for an automount point that the path reached
+    // by a spelling the mount table does not list. The parent exists, and it
+    // was looked up on the way here.
+    if (missing_depth == 0 && onAutomountDevice(parent, mounts) &&
+        mount_points.count(mountKey(next)) == 0) {
+      return std::nullopt;
+    }
+
     if (missing_depth > 0) {
       ++missing_depth;
       resolved = std::move(next);
@@ -369,6 +404,9 @@ std::optional<std::string> resolvePathOutsideAutomounts(
     resolved = "/";
   }
   if (automount_points.count(mountKey(resolved)) > 0) {
+    return std::nullopt;
+  }
+  if (missing_depth == 0 && onAutomountDevice(resolved, mounts)) {
     return std::nullopt;
   }
 

@@ -7,8 +7,13 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#ifndef WIN32
+#include <sys/stat.h>
+#endif
+
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -294,6 +299,49 @@ TEST_F(LocalPathWalkTests, refuses_relative_paths_and_symlink_loops) {
   EXPECT_FALSE(resolve(base_ / "local" / "loop"));
 }
 
+TEST_F(LocalPathWalkTests, recognizes_an_automount_point_by_its_device) {
+  // A mount table that lists no automount point by a path in this tree, only
+  // the device of one: what the table looks like when the path reaches an
+  // automount point by a spelling that the table does not use.
+  struct stat base_stat = {};
+  ASSERT_EQ(::lstat(base_.c_str(), &base_stat), 0);
+
+  MountTable table;
+  table.mount_points = {"/"};
+  table.automount_devices = {static_cast<std::uint64_t>(base_stat.st_dev)};
+
+  // The folders above the tree may be on the same device, so list each of
+  // them as mounted; only names inside the tree are left to the check.
+  for (auto folder = base_; folder.has_relative_path();
+       folder = folder.parent_path()) {
+    table.mount_points.insert(folder.string());
+  }
+
+  // A name in a folder on that device is refused, whether or not it exists:
+  // it is never looked up.
+  EXPECT_FALSE(resolvePathOutsideAutomounts((base_ / "local").string(), table));
+  EXPECT_FALSE(
+      resolvePathOutsideAutomounts((base_ / "local" / "ext").string(), table));
+  EXPECT_FALSE(
+      resolvePathOutsideAutomounts((base_ / "no-such-name").string(), table));
+
+  // So is the folder itself, which a caller would open, and a symlink to it.
+  EXPECT_FALSE(resolvePathOutsideAutomounts(base_.string(), table));
+  auto link = fs::canonical(fs::temp_directory_path()) /
+              fs::unique_path("osquery.local_path.link.%%%%-%%%%");
+  fs::create_symlink(base_, link);
+  table.mount_points.insert(link.string());
+  EXPECT_FALSE(resolvePathOutsideAutomounts(link.string(), table));
+  EXPECT_FALSE(resolvePathOutsideAutomounts((link / "local").string(), table));
+  fs::remove(link);
+
+  // A table with some other device changes nothing.
+  table.automount_devices = {~static_cast<std::uint64_t>(base_stat.st_dev)};
+  EXPECT_EQ(
+      resolvePathOutsideAutomounts((base_ / "local" / "ext").string(), table),
+      (base_ / "local" / "ext").string());
+}
+
 #ifdef __APPLE__
 TEST_F(LocalPathWalkTests, compares_mount_points_without_case_on_macos) {
   auto upper = (base_ / "auto" / "unmounted").string();
@@ -318,7 +366,20 @@ TEST_F(LocalPathWalkTests, reads_the_mount_table) {
 #endif
   for (const auto& point : table.automount_points) {
     EXPECT_EQ(table.mount_points.count(point), 1U) << point;
+
+#ifdef __APPLE__
+    // The device listed for the automount point is the one its folder has.
+    struct stat point_stat = {};
+    ASSERT_EQ(::lstat(point.c_str(), &point_stat), 0) << point;
+    EXPECT_EQ(table.automount_devices.count(
+                  static_cast<std::uint64_t>(point_stat.st_dev)),
+              1U)
+        << point;
+#endif
   }
+#ifdef __APPLE__
+  EXPECT_EQ(table.automount_devices.size(), table.automount_points.size());
+#endif
   EXPECT_EQ(resolveLocalPath(base_.string()), base_.string());
 }
 

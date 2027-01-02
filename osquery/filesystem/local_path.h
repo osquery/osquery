@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <iosfwd>
 #include <memory>
 #include <optional>
@@ -47,6 +48,13 @@ struct MountTable {
 
   /// Every mount point, including what an automount has already mounted.
   std::set<std::string> mount_points;
+
+  /// The device ids (st_dev) of the file systems in automount_points, where
+  /// the mount table gives them. A path can reach an automount point by a
+  /// spelling that the table does not list: on macOS a firmlinked folder such
+  /// as /opt is also /System/Volumes/Data/opt. The device of a folder does
+  /// not depend on how its path is spelled.
+  std::set<std::uint64_t> automount_devices;
 };
 
 /**
@@ -74,7 +82,9 @@ MountTable getMountTable();
  * inside the automount point or on the automount point itself. Below a
  * missing component the path is only text, until a ".." climbs out of the
  * missing part and names are looked up again. On macOS, where file systems
- * usually ignore case, mount points are compared without case.
+ * usually ignore case, mount points are compared without case, and a folder
+ * on an automount's own file system is recognized by its device as well,
+ * whatever path led to it.
  *
  * @return the resolved path, or nothing if the path is relative, would trigger
  * an automount, ends on an automount point with nothing mounted on it, or has
