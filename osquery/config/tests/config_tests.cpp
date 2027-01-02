@@ -624,6 +624,9 @@ TEST_F(ConfigTests, test_config_refresh_interval_from_update) {
   EXPECT_EQ(FLAGS_config_refresh, 5U);
   EXPECT_EQ(get().getRefresh(), 5U);
 
+  // Without a load(), as in an extension process, no runner is started.
+  EXPECT_FALSE(get().started_thread_);
+
   FLAGS_config_refresh = config_refresh;
   rf.registry("config")->remove("test_refresh_interval_update");
   get().reset();
@@ -1088,6 +1091,105 @@ TEST_F(ConfigTests, test_config_refresh) {
   FLAGS_config_refresh = refresh;
   FLAGS_config_accelerated_refresh = refresh_acceleratred;
   rf.registry("config")->remove("test");
+}
+
+TEST_F(ConfigTests, test_config_refresh_runner_started_by_update) {
+  auto& rf = RegistryFactory::get();
+  auto plugin = std::make_shared<TestConfigPlugin>();
+  EXPECT_TRUE(rf.registry("config")->add("test_refresh_started", plugin));
+  EXPECT_TRUE(rf.setActive("config", "test_refresh_started").ok());
+
+  get().reset();
+  resetDispatcher();
+
+  // No interval on the command line, in the flagfile or in the initial
+  // config: nothing polls after the load.
+  FLAGS_config_refresh = 0;
+  ASSERT_TRUE(get().load().ok());
+  EXPECT_FALSE(get().started_thread_);
+
+  // A later asynchronous update that sets an interval starts polling.
+  ASSERT_TRUE(
+      get().update({{"data", "{\"options\": {\"config_refresh\": 1}}"}}).ok());
+  EXPECT_TRUE(get().started_thread_);
+  EXPECT_EQ(get().getRefresh(), 1U);
+  const auto count = static_cast<size_t>(plugin->gen_config_count_);
+  waitForConfig(plugin, count);
+  EXPECT_GT(plugin->gen_config_count_, count);
+
+  resetDispatcher();
+  rf.registry("config")->remove("test_refresh_started");
+  get().reset();
+}
+
+TEST_F(ConfigTests, test_config_refresh_accelerated_zero_keeps_retrying) {
+  auto& rf = RegistryFactory::get();
+  const auto accelerated_refresh = FLAGS_config_accelerated_refresh;
+  auto plugin = std::make_shared<TestConfigPlugin>();
+  EXPECT_TRUE(rf.registry("config")->add("test_accelerated_zero", plugin));
+  EXPECT_TRUE(rf.setActive("config", "test_accelerated_zero").ok());
+
+  get().reset();
+  resetDispatcher();
+
+  FLAGS_config_refresh = 2;
+  FLAGS_config_accelerated_refresh = 0;
+
+  // A failed first fetch still starts the runner, retrying once a second
+  // rather than not at all.
+  plugin->fail_ = true;
+  get().load();
+  EXPECT_TRUE(get().started_thread_);
+  EXPECT_EQ(get().getRefresh(), 1U);
+
+  // Once the endpoint recovers, the next retry succeeds and restores the
+  // normal interval.
+  plugin->fail_ = false;
+  const auto count = static_cast<size_t>(plugin->gen_config_count_);
+  waitForConfig(plugin, count);
+  EXPECT_GT(plugin->gen_config_count_, count);
+  EXPECT_EQ(get().getRefresh(), 2U);
+
+  resetDispatcher();
+  FLAGS_config_accelerated_refresh = accelerated_refresh;
+  rf.registry("config")->remove("test_accelerated_zero");
+  get().reset();
+}
+
+TEST_F(ConfigTests, test_config_backup_keeps_accelerated_refresh) {
+  auto& rf = RegistryFactory::get();
+  const auto enable_backup = FLAGS_config_enable_backup;
+  const auto accelerated_refresh = FLAGS_config_accelerated_refresh;
+  FLAGS_config_enable_backup = true;
+  FLAGS_config_accelerated_refresh = 300;
+  auto plugin = std::make_shared<TestConfigPlugin>();
+  plugin->fail_ = true;
+  EXPECT_TRUE(rf.registry("config")->add("test_backup_accelerated", plugin));
+  EXPECT_TRUE(rf.setActive("config", "test_backup_accelerated").ok());
+
+  // A failed first fetch applies the backup, which leaves config_refresh
+  // alone. The first retry still uses the accelerated delay.
+  get().reset();
+  get().backupConfig({{"data", "{\"options\": {}}"}});
+  FLAGS_config_refresh = 3600;
+  get().setRefresh(FLAGS_config_refresh);
+  EXPECT_FALSE(get().refresh().ok());
+  EXPECT_EQ(FLAGS_config_refresh, 3600U);
+  EXPECT_EQ(get().getRefresh(), 300U);
+
+  // A backup that changes config_refresh also keeps the accelerated delay.
+  get().reset();
+  get().backupConfig({{"data", "{\"options\": {\"config_refresh\": 600}}"}});
+  FLAGS_config_refresh = 3600;
+  get().setRefresh(FLAGS_config_refresh);
+  EXPECT_FALSE(get().refresh().ok());
+  EXPECT_EQ(FLAGS_config_refresh, 600U);
+  EXPECT_EQ(get().getRefresh(), 300U);
+
+  FLAGS_config_enable_backup = enable_backup;
+  FLAGS_config_accelerated_refresh = accelerated_refresh;
+  rf.registry("config")->remove("test_backup_accelerated");
+  get().reset();
 }
 
 TEST_F(ConfigTests, test_config_backup) {

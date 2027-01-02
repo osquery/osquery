@@ -7,6 +7,8 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <cerrno>
+#include <cstdlib>
 #include <set>
 
 #include <osquery/config/config.h>
@@ -33,6 +35,35 @@ const std::set<std::string> kVerboseOptions{
     "logtostderr",
     "alsologtostderr",
 };
+
+namespace {
+
+/**
+ * @brief Check whether gflags would set a uint64 flag to 0 from this value.
+ *
+ * This follows gflags' own parsing: base 16 after a leading "0x", otherwise
+ * base 10 (a leading 0 is not octal), leading spaces allowed, and no
+ * trailing characters. So "00", "0x0" and " 0" all count as 0.
+ */
+bool isUint64FlagZero(const std::string& value) {
+  const char* start = value.c_str();
+  const int base =
+      (start[0] == '0' && (start[1] == 'x' || start[1] == 'X')) ? 16 : 10;
+  while (*start == ' ') {
+    ++start;
+  }
+  if (*start == '-') {
+    // gflags rejects a negative value and leaves the flag unchanged.
+    return false;
+  }
+
+  char* end = nullptr;
+  errno = 0;
+  const auto parsed = std::strtoull(start, &end, base);
+  return errno == 0 && end != start && *end == '\0' && parsed == 0;
+}
+
+} // namespace
 
 /**
  * @brief A simple ConfigParserPlugin for an "options" dictionary key.
@@ -110,7 +141,7 @@ Status OptionsConfigParserPlugin::update(const std::string& source,
     }
 
     if ((name == "config_refresh" || name == "config_tls_refresh") &&
-        value == "0") {
+        isUint64FlagZero(value)) {
       LOG(WARNING) << "Ignoring --" << name
                    << " of 0 from the config: refreshing can only be "
                       "disabled on the command line or in the flagfile";
