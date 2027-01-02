@@ -10,12 +10,20 @@
 // Sanity check integration test for interface_details
 // Spec file: specs/interface_details.table
 
+#include <charconv>
+#include <cstdint>
+#include <system_error>
+
 #include <osquery/tests/integration/tables/helper.h>
 #include <osquery/utils/conversions/tryto.h>
 
 #include <osquery/utils/info/platform_type.h>
 
 #include <osquery/logger/logger.h>
+
+#ifdef OSQUERY_WINDOWS
+#include <osquery/core/windows/wmi.h>
+#endif
 
 namespace osquery {
 namespace table_tests {
@@ -116,6 +124,58 @@ TEST_F(InterfaceDetailsTest, test_sanity) {
   };
   validate_rows(rows, row_map);
 }
+
+#ifdef OSQUERY_WINDOWS
+TEST_F(InterfaceDetailsTest, test_speed) {
+  const auto columns = execute_query("PRAGMA table_info(interface_details)");
+  bool found_speed = false;
+  for (const auto& column : columns) {
+    if (column.at("name") == "speed") {
+      EXPECT_EQ(column.at("type"), "BIGINT");
+      found_speed = true;
+    }
+  }
+  EXPECT_TRUE(found_speed);
+
+  const auto rows = execute_query(
+      "SELECT speed FROM interface_details WHERE speed IS NOT NULL");
+  for (const auto& row : rows) {
+    const auto speed = tryTo<int64_t>(row.at("speed"));
+    ASSERT_TRUE(speed);
+    EXPECT_GE(speed.get(), 0);
+    EXPECT_LT(speed.get(), INT64_MAX);
+  }
+}
+
+TEST_F(InterfaceDetailsTest, test_speed_matches_wmi) {
+  const auto rows =
+      execute_query("SELECT interface, speed FROM interface_details");
+  for (const auto& row : rows) {
+    const auto& interface_index = row.at("interface");
+    const auto req = WmiRequest::CreateWmiRequest(
+        "SELECT Speed FROM Win32_NetworkAdapter WHERE InterfaceIndex = " +
+        interface_index);
+    ASSERT_TRUE(req);
+
+    // Read the raw WMI string independently of the integer getters.
+    std::string wmi_speed;
+    bool available = false;
+    if (!req->results().empty() &&
+        req->results().front().GetString("Speed", wmi_speed).ok()) {
+      uint64_t value = 0;
+      const auto end = wmi_speed.data() + wmi_speed.size();
+      const auto result = std::from_chars(wmi_speed.data(), end, value);
+      available = result.ec == std::errc{} && result.ptr == end &&
+                  value < static_cast<uint64_t>(INT64_MAX);
+    }
+
+    // Link speed can change between queries, so only compare availability.
+    EXPECT_EQ(!row.at("speed").empty(), available)
+        << "interface " << interface_index << ", WMI speed \"" << wmi_speed
+        << "\"";
+  }
+}
+#endif
 
 } // namespace table_tests
 } // namespace osquery

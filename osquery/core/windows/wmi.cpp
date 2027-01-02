@@ -7,14 +7,34 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <charconv>
 #include <locale>
 #include <string>
+#include <system_error>
 
 #include <osquery/core/windows/wmi.h>
 #include <osquery/logger/logger.h>
 #include <osquery/utils/conversions/windows/strings.h>
 
 namespace osquery {
+
+namespace {
+
+// WMI exposes CIM 64-bit integers as decimal BSTR values.
+template <typename T>
+bool parseWmiInteger(BSTR value, T& ret) {
+  const auto str = bstrToString(value);
+  const auto end = str.data() + str.size();
+  T parsed = 0;
+  const auto result = std::from_chars(str.data(), end, parsed);
+  if (result.ec != std::errc{} || result.ptr != end) {
+    return false;
+  }
+  ret = parsed;
+  return true;
+}
+
+} // namespace
 
 WmiMethodArgs::WmiMethodArgs(WmiMethodArgs&& src) {
   std::swap(arguments, src.arguments);
@@ -251,11 +271,12 @@ Status WmiResultItem::GetLongLong(const std::string& name,
   if (hr != S_OK) {
     return Status::failure("Error retrieving data from WMI query.");
   }
-  if (value.vt != VT_I8) {
+  if (value.vt == VT_I8) {
+    ret = value.llVal;
+  } else if (value.vt != VT_BSTR || !parseWmiInteger(value.bstrVal, ret)) {
     VariantClear(&value);
-    return Status::failure("Invalid data type returned.");
+    return Status::failure("Invalid data type or integer value returned.");
   }
-  ret = value.lVal;
   VariantClear(&value);
   return Status::success();
 }
@@ -268,11 +289,12 @@ Status WmiResultItem::GetUnsignedLongLong(const std::string& name,
   if (hr != S_OK) {
     return Status::failure("Error retrieving data from WMI query.");
   }
-  if (value.vt != VT_UI8) {
+  if (value.vt == VT_UI8) {
+    ret = value.ullVal;
+  } else if (value.vt != VT_BSTR || !parseWmiInteger(value.bstrVal, ret)) {
     VariantClear(&value);
-    return Status::failure("Invalid data type returned.");
+    return Status::failure("Invalid data type or integer value returned.");
   }
-  ret = value.lVal;
   VariantClear(&value);
   return Status::success();
 }

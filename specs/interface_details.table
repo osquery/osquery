@@ -35,7 +35,7 @@ extended_schema(WINDOWS, [
     Column("connection_status", TEXT, "State of the network adapter connection to the network."),
     Column("enabled", INTEGER, "Indicates whether the adapter is enabled or not."),
     Column("physical_adapter", INTEGER, "Indicates whether the adapter is a physical or a logical adapter."),
-    Column("speed", INTEGER, "Estimate of the current bandwidth in bits per second."),
+    Column("speed", BIGINT, "Estimate of the current bandwidth in bits per second."),
     Column("service", TEXT, "The name of the service the network adapter uses."),
     Column("dhcp_enabled", INTEGER, "If TRUE, the dynamic host configuration protocol (DHCP) server automatically assigns an IP address to the computer system when establishing a network connection."),
     Column("dhcp_lease_expires", TEXT, "Expiration date and time for a leased IP address that was assigned to the computer by the dynamic host configuration protocol (DHCP) server."),
