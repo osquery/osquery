@@ -17,6 +17,7 @@
 #include <osquery/core/tables.h>
 #include <osquery/filesystem/filesystem.h>
 #include <osquery/logger/logger.h>
+#include <osquery/tables/system/ssh_configs.h>
 #include <osquery/tables/system/system_utils.h>
 #include <osquery/utils/conversions/split.h>
 #include <osquery/utils/info/platform_type.h>
@@ -53,8 +54,10 @@ void genSshConfig(const std::string& uid,
     if (line.empty() || line[0] == '#') {
       continue;
     }
-    if (boost::starts_with(line, "host ") ||
-        boost::starts_with(line, "match ")) {
+    // ssh separates a keyword from its arguments with whitespace or with
+    // optional whitespace and one '='
+    auto keyword = line.substr(0, line.find_first_of(" \t="));
+    if (keyword == "host" || keyword == "match") {
       block = line;
     } else {
       Row r = {{"uid", uid},

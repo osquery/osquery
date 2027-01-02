@@ -12,6 +12,7 @@ endfunction()
 function(generateOsqueryTablesSystemTestsMergedtestsTest)
   set(source_files
     npm_packages_tests.cpp
+    ssh_configs_tests.cpp
     system_tables_tests.cpp
   )
 

@@ -334,6 +334,7 @@ function(generateOsqueryTablesSystemSystemtable)
     intel_me.hpp
     secureboot.hpp
     smbios_utils.h
+    ssh_configs.h
     system_utils.h
     user_groups.h
   )
