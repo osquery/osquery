@@ -262,6 +262,52 @@ TEST(PrefetchTests, test_volumes_with_own_directory_strings) {
   EXPECT_EQ(rows[0].at("accessed_directories_count"), "2");
 }
 
+// One volume with several directory strings, laid out back to back as libscca
+// documents each entry: a 2-byte character count (without the terminator),
+// then the UTF-16 string and its terminator, so 2 + 2 * (count + 1) bytes and
+// no padding. Every string must come back whole, not only the first.
+TEST(PrefetchTests, test_consecutive_directory_strings_in_one_volume) {
+  const std::vector<std::string> strings = {
+      "\\VOLUME{X}",
+      "\\VOLUME{X}\\WINDOWS",
+      "\\VOLUME{X}\\WINDOWS\\SYSTEM32",
+  };
+
+  const size_t volume_offset = kDataOffset;
+  const size_t strings_offset = kVolumeHeaderSize;
+  size_t strings_size = 0;
+  for (const auto& str : strings) {
+    strings_size += sizeof(USHORT) + (str.size() + 1) * sizeof(WCHAR);
+  }
+  const size_t volume_size = strings_offset + strings_size;
+
+  auto data = makePrefetchFile(volume_offset + volume_size);
+  putDword(
+      data, kVolumeInformationOffsetField, static_cast<DWORD>(volume_offset));
+  putDword(data, kNumberOfVolumesField, 1);
+  putDword(data, kVolumesInformationSizeField, static_cast<DWORD>(volume_size));
+  putDword(data,
+           volume_offset + kDirectoryStringsOffsetField,
+           static_cast<DWORD>(strings_offset));
+  putDword(data,
+           volume_offset + kNumberOfDirectoryStringsField,
+           static_cast<DWORD>(strings.size()));
+
+  size_t entry = volume_offset + strings_offset;
+  for (const auto& str : strings) {
+    USHORT count = static_cast<USHORT>(str.size());
+    std::memcpy(&data[entry], &count, sizeof(count));
+    entry += sizeof(count);
+    entry += putWide(data, entry, str);
+  }
+
+  auto rows = parseRows(data);
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0].at("accessed_directories"),
+            "\\VOLUME{X},\\VOLUME{X}\\WINDOWS,\\VOLUME{X}\\WINDOWS\\SYSTEM32");
+  EXPECT_EQ(rows[0].at("accessed_directories_count"), "3");
+}
+
 // Every volume points at the same directory strings. Parsing them once per
 // volume would make the output grow with the square of the file size (here,
 // about 300 volumes times 3000 strings); the strings parsed must instead fit

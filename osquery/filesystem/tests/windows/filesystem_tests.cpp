@@ -63,6 +63,19 @@ TEST_F(WindowsFilesystemTests, test_regular_only_opens_regular_file) {
   EXPECT_EQ(std::string(buffer, sizeof(buffer)), "content");
 }
 
+TEST_F(WindowsFilesystemTests, test_read_small_file_to_end) {
+  // Reading to the end must not report the end of file as a failed read.
+  auto path = test_working_dir_ / "file";
+  ASSERT_TRUE(writeTextFile(path, "content").ok());
+
+  std::string content;
+  auto status = readFile(path, [&content](std::string_view chunk) {
+    content.append(chunk.data(), chunk.size());
+  });
+  EXPECT_TRUE(status.ok());
+  EXPECT_EQ(content, "content");
+}
+
 TEST_F(WindowsFilesystemTests, test_regular_only_refuses_character_device) {
   PlatformFile file(fs::path(R"(\\.\NUL)"),
                     PF_OPEN_EXISTING | PF_READ | PF_REGULAR_ONLY);

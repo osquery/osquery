@@ -19,7 +19,7 @@ Generated with the following commands:
 
 ```sh
 ./autogen.sh
-./configure --enable-static --disable-selinux --disable-udev --disable-veritysetup --disable-kernel_crypto
+./configure --enable-static --disable-selinux --disable-udev --disable-veritysetup --disable-kernel_crypto --with-crypto_backend=openssl
 ```
 
 Then copy

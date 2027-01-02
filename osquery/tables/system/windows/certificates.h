@@ -11,6 +11,9 @@
 
 #include <osquery/core/core.h>
 #include <osquery/core/tables.h>
+#include <osquery/utils/system/system.h>
+
+#include <wincrypt.h>
 
 namespace osquery {
 namespace tables {
@@ -27,6 +30,10 @@ void parseSystemStoreString(LPCWSTR sysStoreW,
                             std::string& serviceNameOrUserId,
                             std::string& sid,
                             std::string& storeName);
+
+/// The certificate's subject alternative names, in the format OpenSSL's
+/// GENERAL_NAME_print uses on the other platforms.
+std::string getSubjectAltNames(const PCERT_INFO& certInfo);
 
 } // namespace tables
 } // namespace osquery

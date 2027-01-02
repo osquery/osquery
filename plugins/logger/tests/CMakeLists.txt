@@ -31,6 +31,7 @@ function(generatePluginsLoggerTestsMergedtestsTest)
     osquery_remote_tests_remotetestutils
     osquery_utils_conversions
     osquery_utils_info
+    osquery_utils_json
     osquery_utils_system_time
     plugins_logger_buffered
     plugins_logger_filesystemlogger

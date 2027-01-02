@@ -7,13 +7,17 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <algorithm>
+#include <boost/algorithm/string/trim.hpp>
 #include <boost/property_tree/ini_parser.hpp>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 
 #include <osquery/core/tables.h>
 #include <osquery/filesystem/filesystem.h>
 #include <osquery/logger/logger.h>
+#include <osquery/utils/conversions/split.h>
 #include <osquery/utils/system/system.h>
 #include <osquery/worker/ipc/platform_table_container_ipc.h>
 #include <osquery/worker/logging/glog/glog_logger.h>
@@ -25,12 +29,49 @@ const std::string kYumConf{"/etc/yum.conf"};
 const std::string kYumReposDir{"/etc/yum.repos.d"};
 const std::string kYumConfigFileExtension{".repo"};
 
+// An indented line after an option continues its value, as in a baseurl or
+// gpgkey with one URL per line, and dnf reads it. Boost's INI parser rejects
+// such a line, and the whole file with it, so join it to the option first.
+static std::string joinContinuationLines(std::istream& source) {
+  std::string content;
+  std::string line;
+  bool in_option = false;
+
+  while (std::getline(source, line)) {
+    auto start = line.find_first_not_of(" \t\r");
+    if (in_option && start != std::string::npos && start > 0 &&
+        line[start] != '[') {
+      auto end = line.find_last_not_of(" \t\r");
+      content += " " + line.substr(start, end - start + 1);
+      continue;
+    }
+
+    if (!line.empty() && start == std::string::npos) {
+      // A line of only whitespace does not end the option.
+      continue;
+    }
+
+    // A line without "=" is an error, a URL below it must not hide that.
+    in_option = start == 0 && line[0] != '#' && line[0] != ';' &&
+                line[0] != '[' && line.find('=') != std::string::npos;
+    boost::algorithm::trim_right(line);
+    content += "\n" + line;
+  }
+
+  return content;
+}
+
 void parseYumConf(const std::string& source_filename,
                   std::istream& source,
                   QueryData& results,
                   std::string& repos_dir) {
   boost::property_tree::ptree tree;
-  boost::property_tree::ini_parser::read_ini(source, tree);
+  std::istringstream joined(joinContinuationLines(source));
+  if (source.bad()) {
+    throw boost::property_tree::ini_parser::ini_parser_error(
+        "read error", source_filename, 0);
+  }
+  boost::property_tree::ini_parser::read_ini(joined, tree);
   repos_dir = tree.get("main.reposdir", kYumReposDir);
 
   for (auto it1 : tree) {
@@ -76,22 +117,36 @@ void parseYumConf(const std::string& source,
   }
 }
 
+// The reposdir option is a list, separated by spaces, commas or newlines.
+std::vector<std::string> findRepoFiles(const std::string& repos_dirs,
+                                       Logger& logger) {
+  std::vector<std::string> files;
+  for (const auto& dir : osquery::split(repos_dirs, " ,\t")) {
+    std::vector<std::string> found;
+    if (!resolveFilePattern(
+            dir + "/%" + kYumConfigFileExtension, found, GLOB_FILES)) {
+      logger.vlog(1,
+                  "Cannot resolve yum conf files under " + dir + "/*" +
+                      kYumConfigFileExtension);
+      continue;
+    }
+    // A directory can be listed twice
+    for (const auto& file : found) {
+      if (std::find(files.begin(), files.end(), file) == files.end()) {
+        files.push_back(file);
+      }
+    }
+  }
+  return files;
+}
+
 QueryData genYumSrcsImpl(QueryContext& context, Logger& logger) {
   QueryData results;
   // Expect the YUM home to be /etc/yum.conf
   std::string repos_dir;
   parseYumConf(kYumConf, results, repos_dir, logger);
 
-  std::vector<std::string> sources;
-  if (!resolveFilePattern(
-          repos_dir + "/%" + kYumConfigFileExtension, sources, GLOB_FILES)) {
-    logger.vlog(1,
-                "Cannot resolve yum conf files under " + repos_dir + "/*" +
-                    kYumConfigFileExtension);
-    return results;
-  }
-
-  for (const auto& source : sources) {
+  for (const auto& source : findRepoFiles(repos_dir, logger)) {
     parseYumConf(source, results, repos_dir, logger);
   }
 

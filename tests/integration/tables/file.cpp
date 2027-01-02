@@ -17,11 +17,14 @@
 
 #include <ShlGuid.h>
 #include <shellapi.h>
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 #include <fstream>
 
 #include <osquery/filesystem/filesystem.h>
+#include <osquery/sql/sql.h>
 #include <osquery/tests/integration/tables/helper.h>
 #include <osquery/utils/info/platform_type.h>
 
@@ -254,6 +257,55 @@ TEST_F(FileTests, test_sanity_path) {
 
   test_sanity_common(data, directory, path_constraint);
 }
+
+TEST_F(FileTests, test_strongly_typed_rows) {
+  const auto path = (directory / kFileNameList.front()).string();
+  auto data = SQL::selectAllFrom("file", "path", EQUALS, path);
+  ASSERT_EQ(data.size(), 1U);
+  EXPECT_EQ(data[0].at("path"), path);
+  EXPECT_EQ(data[0].at("pid_with_namespace"), "0");
+
+  data = execute_query("select pid_with_namespace from file where path = '" +
+                       path + "'");
+  ASSERT_EQ(data.size(), 1U);
+  EXPECT_EQ(data[0].at("pid_with_namespace"), "0");
+}
+
+TEST_F(FileTests, test_strongly_typed_row_lifetime) {
+  const auto lower_path =
+      directory / "a-file-name-longer-than-the-small-string-buffer-a.txt";
+  const auto upper_path =
+      directory / "z-file-name-longer-than-the-small-string-buffer-z.txt";
+  std::ofstream(lower_path.string()) << "test";
+  std::ofstream(upper_path.string()) << "test";
+
+  const auto lower = lower_path.string();
+  const auto upper = upper_path.string();
+  const auto data = execute_query(
+      "select max(f.path) as path from "
+      "(select '" +
+      upper + "' path union all select '" + lower +
+      "') p "
+      "join file f on f.path = p.path");
+  ASSERT_EQ(data.size(), 1U);
+  EXPECT_EQ(data[0].at("path"), upper);
+}
+
+#ifdef __linux__
+TEST_F(FileTests, test_namespace_constraint) {
+  const auto path = (directory / kFileNameList.front()).string();
+  const auto data = execute_query(
+      "select path, pid_with_namespace from file where path = '" + path +
+      "' and pid_with_namespace = " + std::to_string(::getpid()));
+  if (data.empty() && ::geteuid() != 0) {
+    GTEST_SKIP() << "namespace IPC is unavailable for the test process";
+  }
+
+  ASSERT_EQ(data.size(), 1U);
+  EXPECT_EQ(data[0].at("path"), path);
+  EXPECT_EQ(data[0].at("pid_with_namespace"), std::to_string(::getpid()));
+}
+#endif
 
 TEST_F(FileTests, test_sanity_directory) {
   std::string path_constraint =

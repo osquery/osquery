@@ -66,6 +66,20 @@ const std::map<std::string, std::string> kLaunchdTopLevelArrayKeys = {
 const std::string kLaunchdOverridesPath =
     "/var/db/launchd.db/%/overrides.plist";
 
+void genLaunchdPaths(const fs::path& directory,
+                     std::vector<std::string>& paths) {
+  osquery::listFilesInDirectory(directory, paths);
+
+  // The listing above skips hidden files, but launchd loads them. The path is
+  // canonicalized here because GLOB_NO_CANON is needed to keep the dot.
+  boost::system::error_code ec;
+  const auto canonical = fs::canonical(directory, ec);
+  if (!ec) {
+    osquery::resolveFilePattern(
+        canonical / ".*", paths, GLOB_FILES | GLOB_NO_CANON);
+  }
+}
+
 void genLaunchdItem(const pt::ptree& tree,
                     const fs::path& path,
                     QueryData& results) {
@@ -99,14 +113,14 @@ QueryData genLaunchd(QueryContext& context) {
 
   std::vector<std::string> launchers;
   for (const auto& search_path : kLaunchdSearchPaths) {
-    osquery::listFilesInDirectory(search_path, launchers);
+    genLaunchdPaths(search_path, launchers);
   }
 
   // List all users on the system, and walk common search paths with homes.
   auto homes = osquery::getHomeDirectories();
   for (const auto& home : homes) {
     for (const auto& path : kUserLaunchdSearchPaths) {
-      osquery::listFilesInDirectory(home / path, launchers);
+      genLaunchdPaths(home / path, launchers);
     }
   }
 

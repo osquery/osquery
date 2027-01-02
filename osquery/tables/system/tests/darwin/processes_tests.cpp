@@ -68,6 +68,37 @@ TEST_F(DarwinProcessesTests, test_cmdline_parsing) {
   EXPECT_FALSE(parseProcCmdline(cmdline, cmdline.size()));
 }
 
+TEST_F(DarwinProcessesTests, test_cmdline_parsing_without_arguments) {
+  // execve() accepts an empty argv, and the kernel then reports argc as 0.
+  // The command line is empty, and none of the environment that follows the
+  // executable path may be reported as part of it.
+  auto parse = [](std::string cmdline, int argc) {
+    std::replace(cmdline.begin(), cmdline.end(), '0', '\0');
+    memcpy(&cmdline[0], &argc, sizeof(argc));
+    bool parsed = parseProcCmdline(cmdline, cmdline.size());
+    return std::make_pair(parsed, cmdline);
+  };
+
+  auto result = parse("0000/bin/cat0SECRET=abcdefghij0", 0);
+  EXPECT_TRUE(result.first);
+  EXPECT_EQ("", result.second);
+
+  // Padding after the executable path, then less text than the path was
+  // long: trimming at the path's old offset is past the end of the string.
+  ASSERT_NO_THROW(result = parse("0000/bin/cat0000000x", 0));
+  EXPECT_TRUE(result.first);
+  EXPECT_EQ("", result.second);
+
+  // Nothing at all after the executable path.
+  result = parse("0000/bin/cat0", 0);
+  EXPECT_TRUE(result.first);
+  EXPECT_EQ("", result.second);
+
+  // A negative count is not a command line.
+  result = parse("0000/bin/cat0-c0", -1);
+  EXPECT_FALSE(result.first);
+}
+
 TEST_F(DarwinProcessesTests, test_env_parsing) {
   // Layout: [argc][exec]\0[argv...]\0[env...]\0. argc here is 1, so the first
   // token after the exec name is the argument and the next is an env pair.

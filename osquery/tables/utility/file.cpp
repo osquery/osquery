@@ -7,6 +7,8 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+#include <memory>
+
 #if !defined(WIN32)
 #include <sys/stat.h>
 #else
@@ -23,6 +25,8 @@
 #include <osquery/filesystem/fileops.h>
 #include <osquery/filesystem/filesystem.h>
 #include <osquery/logger/logger.h>
+#include <osquery/rows/file.h>
+#include <osquery/sql/dynamic_table_row.h>
 #include <osquery/utils/scope_guard.h>
 #include <osquery/worker/ipc/platform_table_container_ipc.h>
 #include <osquery/worker/logging/glog/glog_logger.h>
@@ -268,15 +272,7 @@ void genFileInfoWindows(const fs::path& path,
                         const fs::path& parent,
                         const std::string& pattern,
                         bool get_shortcut_data,
-                        QueryData& results) {
-  // Must provide the path, filename, directory separate from boost path->string
-  // helpers to match any explicit (query-parsed) predicate constraints.
-  Row r;
-  r["path"] = path.string();
-  r["filename"] = path.filename().string();
-  r["directory"] = parent.string();
-  r["symlink"] = "0";
-
+                        TableRows& results) {
   WINDOWS_STAT file_stat;
 
   auto rtn = platformStat(path, &file_stat);
@@ -285,46 +281,52 @@ void genFileInfoWindows(const fs::path& path,
     return;
   }
 
-  r["symlink"] = INTEGER(file_stat.symlink);
-  r["inode"] = BIGINT(file_stat.inode);
-  r["uid"] = BIGINT(file_stat.uid);
-  r["gid"] = BIGINT(file_stat.gid);
-  r["mode"] = SQL_TEXT(file_stat.mode);
-  r["device"] = BIGINT(file_stat.device);
-  r["size"] = BIGINT(file_stat.size);
-  r["block_size"] = INTEGER(file_stat.block_size);
-  r["hard_links"] = INTEGER(file_stat.hard_links);
-  r["atime"] = BIGINT(file_stat.atime);
-  r["mtime"] = BIGINT(file_stat.mtime);
-  r["ctime"] = BIGINT(file_stat.ctime);
-  r["btime"] = BIGINT(file_stat.btime);
-  r["type"] = SQL_TEXT(file_stat.type);
-  r["attributes"] = SQL_TEXT(file_stat.attributes);
-  r["file_id"] = SQL_TEXT(file_stat.file_id);
-  r["volume_serial"] = SQL_TEXT(file_stat.volume_serial);
-  r["product_version"] = SQL_TEXT(file_stat.product_version);
-  r["file_version"] = SQL_TEXT(file_stat.file_version);
-  r["original_filename"] = SQL_TEXT(file_stat.original_filename);
+  // Must provide the path, filename, directory separate from boost path->string
+  // helpers to match any explicit (query-parsed) predicate constraints.
+  auto r = std::make_unique<FileRow>();
+  r->path_col = path.string();
+  r->filename_col = path.filename().string();
+  r->directory_col = parent.string();
+  r->symlink_col = file_stat.symlink;
+  r->inode_col = file_stat.inode;
+  r->uid_col = file_stat.uid;
+  r->gid_col = file_stat.gid;
+  r->mode_col = file_stat.mode;
+  r->device_col = file_stat.device;
+  r->size_col = file_stat.size;
+  r->block_size_col = file_stat.block_size;
+  r->hard_links_col = file_stat.hard_links;
+  r->atime_col = file_stat.atime;
+  r->mtime_col = file_stat.mtime;
+  r->ctime_col = file_stat.ctime;
+  r->btime_col = file_stat.btime;
+  r->type_col = file_stat.type;
+  r->attributes_col = file_stat.attributes;
+  r->file_id_col = file_stat.file_id;
+  r->volume_serial_col = file_stat.volume_serial;
+  r->product_version_col = file_stat.product_version;
+  r->file_version_col = file_stat.file_version;
+  r->original_filename_col = file_stat.original_filename;
 
   if (get_shortcut_data) {
     auto opt_link_data = parseLnkData(path);
 
     if (opt_link_data.has_value()) {
       const auto& link_data = *opt_link_data;
-      r["shortcut_target_path"] = link_data.target_path;
-      r["shortcut_target_type"] = link_data.target_type;
-      r["shortcut_target_location"] = link_data.target_location;
-      r["shortcut_start_in"] = link_data.start_in;
-      r["shortcut_run"] = link_data.run;
-      r["shortcut_comment"] = link_data.comment;
+      r->shortcut_target_path_col = link_data.target_path;
+      r->shortcut_target_type_col = link_data.target_type;
+      r->shortcut_target_location_col = link_data.target_location;
+      r->shortcut_start_in_col = link_data.start_in;
+      r->shortcut_run_col = link_data.run;
+      r->shortcut_comment_col = link_data.comment;
     }
   }
 
-  results.push_back(r);
+  results.push_back(std::move(r));
 }
 
-QueryData genFileWindows(QueryContext& context, Logger& logger) {
-  QueryData results;
+TableRows genFileWindows(QueryContext& context, Logger& logger) {
+  TableRows results;
 
   // Resolve file paths for EQUALS and LIKE operations.
   auto paths = getPathsFromConstraints(context);
@@ -374,15 +376,7 @@ void genFileInfoPosix(const fs::path& path,
                       const fs::path& parent,
                       const std::string& pattern,
                       const QueryContext& context,
-                      QueryData& results) {
-  // Must provide the path, filename, directory separate from boost path->string
-  // helpers to match any explicit (query-parsed) predicate constraints.
-  Row r;
-  r["path"] = path.string();
-  r["filename"] = path.filename().string();
-  r["directory"] = parent.string();
-  r["symlink"] = "0";
-
+                      TableRows& results) {
   struct stat file_stat;
 
   // On POSIX systems, first check the link state.
@@ -391,35 +385,38 @@ void genFileInfoPosix(const fs::path& path,
     // Path was not real, had too may links, or could not be accessed.
     return;
   }
-  if (S_ISLNK(link_stat.st_mode)) {
-    r["symlink"] = "1";
-    fs::path symlink_target = fs::read_symlink(path);
-    r["symlink_target_path"] = symlink_target.string();
-  }
 
   if (stat(path.string().c_str(), &file_stat)) {
     file_stat = link_stat;
   }
 
-  r["inode"] = BIGINT(file_stat.st_ino);
-  r["uid"] = BIGINT(file_stat.st_uid);
-  r["gid"] = BIGINT(file_stat.st_gid);
-  r["mode"] = lsperms(file_stat.st_mode);
-  r["device"] = BIGINT(file_stat.st_rdev);
-  r["size"] = BIGINT(file_stat.st_size);
-  r["block_size"] = INTEGER(file_stat.st_blksize);
-  r["hard_links"] = INTEGER(file_stat.st_nlink);
+  // Must provide the path, filename, directory separate from boost path->string
+  // helpers to match any explicit (query-parsed) predicate constraints.
+  auto r = std::make_unique<FileRow>();
+  r->path_col = path.string();
+  r->filename_col = path.filename().string();
+  r->directory_col = parent.string();
+  if (S_ISLNK(link_stat.st_mode)) {
+    r->symlink_col = 1;
+    fs::path symlink_target = fs::read_symlink(path);
+    r->symlink_target_path_col = symlink_target.string();
+  }
 
-  r["atime"] = BIGINT(file_stat.st_atime);
-  r["mtime"] = BIGINT(file_stat.st_mtime);
-  r["ctime"] = BIGINT(file_stat.st_ctime);
+  r->inode_col = file_stat.st_ino;
+  r->uid_col = file_stat.st_uid;
+  r->gid_col = file_stat.st_gid;
+  r->mode_col = lsperms(file_stat.st_mode);
+  r->device_col = file_stat.st_rdev;
+  r->size_col = file_stat.st_size;
+  r->block_size_col = file_stat.st_blksize;
+  r->hard_links_col = file_stat.st_nlink;
 
-#if defined(__linux__)
-  // No 'birth' or create time in Linux or Windows.
-  r["btime"] = "0";
-  r["pid_with_namespace"] = "0";
-#else
-  r["btime"] = BIGINT(file_stat.st_birthtimespec.tv_sec);
+  r->atime_col = file_stat.st_atime;
+  r->mtime_col = file_stat.st_mtime;
+  r->ctime_col = file_stat.st_ctime;
+
+#if !defined(__linux__)
+  r->btime_col = file_stat.st_birthtimespec.tv_sec;
 #endif
 
   // Type booleans. A path whose status cannot be read gets the type "error",
@@ -427,9 +424,9 @@ void genFileInfoPosix(const fs::path& path,
   boost::system::error_code ec;
   auto status = fs::status(path, ec);
   if (kTypeNames.count(status.type())) {
-    r["type"] = kTypeNames.at(status.type());
+    r->type_col = kTypeNames.at(status.type());
   } else {
-    r["type"] = "unknown";
+    r->type_col = "unknown";
   }
 
 #if defined(__APPLE__)
@@ -440,14 +437,14 @@ void genFileInfoPosix(const fs::path& path,
         << path;
   }
 
-  r["bsd_flags"] = bsd_file_flags_description;
+  r->bsd_flags_col = bsd_file_flags_description;
 #endif
 
 #if defined(__linux__)
   // Reading the flags opens the file, so only do it when they are requested.
   std::string fs_flags_description;
   std::uint32_t fs_flags = 0U;
-  if (context.isColumnUsed("fs_flags") &&
+  if (context.isAnyColumnUsed(FileRow::FS_FLAGS) &&
       getFilesystemFileFlags(path.string(), fs_flags).ok()) {
     if (!describeFilesystemFileFlags(fs_flags_description, fs_flags)) {
       VLOG(1) << "The following file had undocumented filesystem attribute "
@@ -456,14 +453,14 @@ void genFileInfoPosix(const fs::path& path,
     }
   }
 
-  r["fs_flags"] = fs_flags_description;
+  r->fs_flags_col = fs_flags_description;
 #endif
 
-  results.push_back(r);
+  results.push_back(std::move(r));
 }
 
-QueryData genFilePosix(QueryContext& context, Logger& logger) {
-  QueryData results;
+TableRows genFilePosix(QueryContext& context, Logger& logger) {
+  TableRows results;
 
   // Resolve file paths for EQUALS and LIKE operations.
   auto paths = getPathsFromConstraints(context);
@@ -498,7 +495,7 @@ QueryData genFilePosix(QueryContext& context, Logger& logger) {
 }
 #endif
 
-QueryData genFileImpl(QueryContext& context, Logger& logger) {
+TableRows genFileImpl(QueryContext& context, Logger& logger) {
 #ifdef WIN32
   return genFileWindows(context, logger);
 #else
@@ -506,9 +503,12 @@ QueryData genFileImpl(QueryContext& context, Logger& logger) {
 #endif
 }
 
-QueryData genFile(QueryContext& context) {
+TableRows genFile(QueryContext& context) {
   if (hasNamespaceConstraint(context)) {
-    return generateInNamespace(context, "file", genFileImpl);
+    return tableRowsFromQueryData(generateInNamespace(
+        context, "file", [](QueryContext& query_context, Logger& logger) {
+          return tableRowsToPluginResponse(genFileImpl(query_context, logger));
+        }));
   } else {
     GLOGLogger logger;
     return genFileImpl(context, logger);

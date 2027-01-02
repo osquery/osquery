@@ -35,6 +35,25 @@
 // https://software.intel.com/sites/manageability/AMT_Implementation_and_Reference_Guide/default.htm
 
 namespace osquery {
+
+// Copies the device interface path out of the variable size buffer that
+// SetupDiGetDeviceInterfaceDetail fills in. Kept at namespace scope so the
+// tests can call it.
+std::wstring devicePathFromDetailData(
+    const SP_DEVICE_INTERFACE_DETAIL_DATA* device_details,
+    std::size_t buffer_size) {
+  if (buffer_size <= sizeof(DWORD)) {
+    return {};
+  }
+
+  // DevicePath is a WCHAR array that starts right after the cbSize field, so
+  // the characters the buffer has room for are half the bytes that follow it.
+  const auto max_chars = (buffer_size - sizeof(DWORD)) / sizeof(WCHAR);
+
+  return std::wstring(device_details->DevicePath,
+                      wcsnlen_s(device_details->DevicePath, max_chars));
+}
+
 namespace {
 DEFINE_GUID(HECI_INTERFACE_GUID,
             0xE2D1FF34,
@@ -333,8 +352,7 @@ osquery::Status getDeviceInterfacePath(
         std::to_string(err));
   }
 
-  std::wstring path;
-  path.assign(device_details->DevicePath, buffer.size() - sizeof(DWORD));
+  auto path = devicePathFromDetailData(device_details, buffer.size());
 
   if (std::wcslen(path.c_str()) == 0U) {
     return osquery::Status::failure(

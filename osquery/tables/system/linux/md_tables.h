@@ -60,6 +60,10 @@ struct MDStat {
   std::string unused;
 };
 
+// Resolve a matching RAID device name to its device path.
+std::string resolveMDDevicePath(const std::string& devName,
+                                const std::string& name);
+
 class MDInterface {
  public:
   /**

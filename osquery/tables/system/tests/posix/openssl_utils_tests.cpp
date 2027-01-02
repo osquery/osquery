@@ -10,6 +10,8 @@
 #include <gtest/gtest.h>
 
 #include <openssl/asn1.h>
+#include <openssl/bio.h>
+#include <openssl/pem.h>
 #include <openssl/x509.h>
 
 #include <osquery/tables/system/posix/openssl_utils.h>
@@ -92,6 +94,63 @@ UniqueX509 certificateWithValidity(const std::string& not_before,
   return cert;
 }
 
+/// A certificate whose subject alternative names cover each type the
+/// certificates table formats: two DNS names, an email address, a URI, IPv4 and
+/// IPv6 addresses, a directory name with description and
+/// telephoneNumber attributes and values that need quoting, a registered ID, a
+/// UPN and an otherName OpenSSL doesn't decode.
+/// tests/windows/certificates_tests.cpp uses the same certificate and expects
+/// the same string from CryptoAPI.
+const std::string kSubjectAltNamesCertificate = R"(-----BEGIN CERTIFICATE-----
+MIICbTCCAhOgAwIBAgIUbL/KpwUde4V2EYXhLeiR9Wj3afowCgYIKoZIzj0EAwIw
+GzEZMBcGA1UEAwwQb3NxdWVyeSBTQU4gdGVzdDAgFw0yNjEyMjEwMTI3MDNaGA8y
+MTI2MTEyNzAxMjcwM1owGzEZMBcGA1UEAwwQb3NxdWVyeSBTQU4gdGVzdDBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABM8Y1IAROrlJE3PyzlrDrfVpcuY/eFoWPHeQ
+0CsaJLBBsESjVD/fgAITbpBbZcqoi6X2kkbdgK+/HQ6Sev2PpdejggExMIIBLTCC
+AQoGA1UdEQSCAQEwgf6CC2V4YW1wbGUuY29tgg0qLmV4YW1wbGUub3JngRFhZG1p
+bkBleGFtcGxlLmNvbYYYaHR0cHM6Ly9leGFtcGxlLmNvbS9wYXRohwQKAAAHhxAg
+AQ24AAAAAAAAAAAAAAABpGIwYDELMAkGA1UEBhMCVVMxFjAUBgNVBAoMDUV4YW1w
+bGUsIEluYy4xEDAOBgNVBAMMB29zcXVlcnkxETAPBgNVBA0MCFNBTiB0ZXN0MRQw
+EgYDVQQUDAsrMSA1NTUgMDEwMIgDKgMEoCAGCisGAQQBgjcUAgOgEgwQdXNlckBl
+eGFtcGxlLmNvbaAQBgMqAwWgCQwHdW5rbm93bjAdBgNVHQ4EFgQUE34dvOexFyli
+Oe5LVzjXJeCytC4wCgYIKoZIzj0EAwIDSAAwRQIhAKpgR4WFh9riv0cE+YVBvpWe
+KpUTNsuiML/L+80nUBTxAiBoocmgdT/76j1w5QJ86JPywiM74CVbozS6SnrGX67F
+ew==
+-----END CERTIFICATE-----
+)";
+
+const std::string kSubjectAltNamesCertificateNames =
+    "DNS:example.com, "
+    "DNS:*.example.org, "
+    "email:admin@example.com, "
+    "URI:https://example.com/path, "
+    "IP Address:10.0.0.7, "
+    "IP Address:2001:DB8:0:0:0:0:0:1, "
+    "DirName:C = US, "
+    "O = \"Example, "
+    "Inc.\", "
+    "CN = osquery, "
+    "description = SAN test, "
+    "telephoneNumber = \"+1 555 0100\", "
+    "Registered ID:1.2.3.4, "
+    "othername:UPN:user@example.com, "
+    "othername:<unsupported>";
+
+/// A certificate whose only subject alternative name, DNS:legacy.example.com,
+/// is under the obsolete OID 2.5.29.7 rather than 2.5.29.17.
+const std::string kLegacySubjectAltNamesCertificate =
+    R"(-----BEGIN CERTIFICATE-----
+MIIBiDCCAS6gAwIBAgIUXl26vYIlWaktGMtycoQ2eKRJS/YwCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXb3NxdWVyeSBsZWdhY3kgU0FOIHRlc3QwIBcNMjYxMjIxMDEy
+NzAzWhgPMjEyNjExMjcwMTI3MDNaMCIxIDAeBgNVBAMMF29zcXVlcnkgbGVnYWN5
+IFNBTiB0ZXN0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEu2ZJq5Br3978hGE8
+I/tLdauBf3Ujx5t+nsxaoYFzoiAQPGPajchGt02qc4JAimMdAKAtJTeUV5lkRh52
+eN3K86NAMD4wHQYDVR0HBBYwFIISbGVnYWN5LmV4YW1wbGUuY29tMB0GA1UdDgQW
+BBQKarsKV3Tt5/sRuQYNNLPFuJ5j7zAKBggqhkjOPQQDAgNIADBFAiAlIxQoccFI
+xxQ4T7fa1YDQEOVOQT6VDEfcecJdb+W/iAIhAL/SxMOj99wimtBha+6wapxRdoK8
+vJvNYc5oxYFHgYj8
+-----END CERTIFICATE-----
+)";
 } // namespace
 
 class OpensslUtilsTests : public testing::Test {};
@@ -169,6 +228,41 @@ TEST_F(OpensslUtilsTests, certificate_validity_generalized_time) {
   auto opt_not_valid_after = getCertificateNotValidAfter(cert.get());
   ASSERT_TRUE(opt_not_valid_after.has_value());
   EXPECT_EQ(opt_not_valid_after.value(), 2840140800);
+}
+
+TEST_F(OpensslUtilsTests, certificate_subject_alt_names) {
+  std::unique_ptr<BIO, decltype(&BIO_free)> bio(
+      BIO_new_mem_buf(kSubjectAltNamesCertificate.data(),
+                      static_cast<int>(kSubjectAltNamesCertificate.size())),
+      BIO_free);
+  ASSERT_NE(bio, nullptr);
+  UniqueX509 cert(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr),
+                  X509_free);
+  ASSERT_NE(cert, nullptr);
+
+  EXPECT_EQ(getCertificateSubjectAltNames(cert.get()).value_or(""),
+            kSubjectAltNamesCertificateNames);
+}
+
+TEST_F(OpensslUtilsTests, certificate_legacy_subject_alt_names) {
+  std::unique_ptr<BIO, decltype(&BIO_free)> bio(
+      BIO_new_mem_buf(
+          kLegacySubjectAltNamesCertificate.data(),
+          static_cast<int>(kLegacySubjectAltNamesCertificate.size())),
+      BIO_free);
+  ASSERT_NE(bio, nullptr);
+  UniqueX509 cert(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr),
+                  X509_free);
+  ASSERT_NE(cert, nullptr);
+
+  EXPECT_EQ(getCertificateSubjectAltNames(cert.get()).value_or(""),
+            "DNS:legacy.example.com");
+}
+
+TEST_F(OpensslUtilsTests, certificate_without_subject_alt_names) {
+  auto cert = certificateWithValidity("300101000000Z", "300701000000Z");
+  ASSERT_NE(cert, nullptr);
+  EXPECT_FALSE(getCertificateSubjectAltNames(cert.get()).has_value());
 }
 
 } // namespace tables

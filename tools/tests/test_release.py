@@ -8,8 +8,11 @@
 # SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
 
 import argparse
+import os
+import posixpath
 import re
 import subprocess
+import tempfile
 import unittest
 import sys
 import platform
@@ -25,6 +28,15 @@ linux_expected_libraries = [
     "libpthread.so",
     "libc.so",
 ]
+
+# Dynamic loader expected for each supported Linux machine type.
+linux_dynamic_loaders = {
+    "x86_64": "ld-linux-x86-64.so",
+    "aarch64": "ld-linux-aarch64.so",
+}
+
+# Accept both traditional and merged /usr layouts.
+linux_system_library_dirs = ("/lib", "/lib64", "/usr/lib", "/usr/lib64")
 
 windows_expected_libraries = [
     "SHLWAPI.dll",
@@ -53,6 +65,53 @@ windows_expected_libraries = [
     "wevtapi.dll",
     "tdh.dll",
 ]
+
+
+def linux_expected_libraries_for(machine):
+    """Return a new expected-library list for machine, or None if unsupported."""
+    loader = linux_dynamic_loaders.get(machine)
+    if loader is None:
+        return None
+    return linux_expected_libraries + [loader]
+
+
+def linux_ldd_output(binary):
+    """Return the ldd output for binary, failing if it could not be inspected."""
+    result = subprocess.run(
+        ["ldd", binary],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        raise AssertionError(
+            "ldd could not inspect %s (exit code %d): %s"
+            % (binary, result.returncode, result.stderr.strip() or "no output")
+        )
+    return result.stdout
+
+
+def nonsystem_linux_libraries(ldd_output):
+    """Return the ldd entries that do not resolve into a system library dir.
+
+    Unresolved entries, such as "libfoo.so => not found", are returned too.
+    """
+    nonsystem = []
+    for line in ldd_output.splitlines():
+        entry = line.strip()
+        if not entry:
+            continue
+        name, arrow, target = entry.partition("=>")
+        if name.startswith("linux-vdso.so"):
+            continue
+        fields = (target if arrow else name).split()
+        path = fields[0] if fields else ""
+        if not path.startswith("/") or not any(
+            posixpath.normpath(path).startswith(directory + "/")
+            for directory in linux_system_library_dirs
+        ):
+            nonsystem.append(entry)
+    return nonsystem
 
 
 class ReleaseTests(unittest.TestCase):
@@ -91,11 +150,18 @@ class ReleaseTests(unittest.TestCase):
     def test_no_nonsystem_link(self):
 
         if utils.platform() == "linux":
-            proc = subprocess.call(
-                "ldd %s | awk '{ print $1\" \"$3 }' | grep -Ev '^/lib64|^/lib| /lib|linux-vdso.so.1'"
-                % (BUILD_DIR + "/osquery/osqueryd"),
-                shell=True,
-            )
+            output = linux_ldd_output(BUILD_DIR + "/osquery/osqueryd")
+
+            # Require all libraries to be system libraries.
+            nonsystem_libraries = nonsystem_linux_libraries(output)
+            if nonsystem_libraries:
+                self.fail(
+                    "Found libraries outside of %s:\n%s"
+                    % (
+                        ", ".join(linux_system_library_dirs),
+                        "\n".join(nonsystem_libraries),
+                    )
+                )
         else:
             proc = subprocess.call(
                 "otool -L %s | awk '{ if (NR > 1) print $1}' | grep -Ev '^/usr/lib|^/System/Library'"
@@ -103,8 +169,8 @@ class ReleaseTests(unittest.TestCase):
                 shell=True,
             )
 
-        # Require all libraries to be system libraries.
-        self.assertEqual(proc, 1)
+            # Require all libraries to be system libraries.
+            self.assertEqual(proc, 1)
 
     @unittest.skipUnless(
         utils.platform() == "linux" or utils.platform() == "win32",
@@ -113,25 +179,20 @@ class ReleaseTests(unittest.TestCase):
     def test_linked_system_libraries(self):
 
         if utils.platform() == "linux":
-            output_bytes = subprocess.check_output(
-                "ldd %s | awk '{ print $1 }'"
-                % (BUILD_DIR + "/osquery/osqueryd"),
-                shell=True,
+            output = linux_ldd_output(BUILD_DIR + "/osquery/osqueryd")
+            libraries = [
+                line.split()[0] for line in output.splitlines() if line.strip()
+            ]
+
+            machine = platform.machine()
+            expected_libraries = linux_expected_libraries_for(machine)
+            self.assertIsNotNone(
+                expected_libraries,
+                msg="Unsupported Linux machine type %r, expected one of: %s"
+                % (machine, ", ".join(sorted(linux_dynamic_loaders))),
             )
 
-            self.assertTrue(output_bytes)
-
-            output = output_bytes.decode("utf-8")
-            libraries = list(filter(None, output.split(sep="\n")))
-
-            self.assertGreaterEqual(len(libraries), 0)
-
-            if platform.processor() == "x86_64":
-                linux_expected_libraries.append("ld-linux-x86-64.so")
-            else:
-                linux_expected_libraries.append("ld-linux-aarch64.so")
-
-            for expected_library in linux_expected_libraries:
+            for expected_library in expected_libraries:
                 found_index = -1
 
                 for i, library in enumerate(libraries):
@@ -186,6 +247,84 @@ class ReleaseTests(unittest.TestCase):
                     "Found these additional unwanted libraries linked:\n%s"
                     % ("\n".join(libraries))
                 )
+
+
+class ReleaseTestHelperTests(unittest.TestCase):
+    def test_expected_libraries_for_supported_machines(self):
+        x86_64 = linux_expected_libraries_for("x86_64")
+        self.assertIn("ld-linux-x86-64.so", x86_64)
+        self.assertNotIn("ld-linux-aarch64.so", x86_64)
+
+        aarch64 = linux_expected_libraries_for("aarch64")
+        self.assertIn("ld-linux-aarch64.so", aarch64)
+        self.assertNotIn("ld-linux-x86-64.so", aarch64)
+
+    def test_expected_libraries_for_unsupported_machines(self):
+        # platform.processor() returns "" on some Linux systems.
+        for machine in ["", "i686", "armv7l", "riscv64"]:
+            with self.subTest(machine=machine):
+                self.assertIsNone(linux_expected_libraries_for(machine))
+
+    def test_expected_libraries_are_not_mutated(self):
+        original = list(linux_expected_libraries)
+        linux_expected_libraries_for("x86_64")
+        self.assertEqual(
+            linux_expected_libraries_for("aarch64"),
+            original + ["ld-linux-aarch64.so"],
+        )
+        self.assertEqual(linux_expected_libraries, original)
+
+    def test_system_library_layouts_are_accepted(self):
+        layouts = {
+            "merged /usr x86_64": (
+                "\tlinux-vdso.so.1 (0x00007ffd)\n"
+                "\tlibdl.so.2 => /usr/lib/x86_64-linux-gnu/libdl.so.2 (0x00007f01)\n"
+                "\tlibc.so.6 => /usr/lib/x86_64-linux-gnu/libc.so.6 (0x00007f02)\n"
+                "\t/lib64/ld-linux-x86-64.so.2 (0x00007f03)\n"
+            ),
+            "traditional x86_64": (
+                "\tlinux-vdso.so.1 =>  (0x00007ffd)\n"
+                "\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f02)\n"
+                "\t/lib64/ld-linux-x86-64.so.2 (0x00007f03)\n"
+            ),
+            "lib64 x86_64": (
+                "\tlibc.so.6 => /usr/lib64/libc.so.6 (0x00007f02)\n"
+                "\t/lib64/ld-linux-x86-64.so.2 (0x00007f03)\n"
+            ),
+            "aarch64": (
+                "\tlinux-vdso.so.1 (0x0000ffff)\n"
+                "\tlibc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x0000ff02)\n"
+                "\t/lib/ld-linux-aarch64.so.1 (0x0000ff03)\n"
+            ),
+        }
+        for layout, output in layouts.items():
+            with self.subTest(layout=layout):
+                self.assertEqual(nonsystem_linux_libraries(output), [])
+
+    def test_nonsystem_libraries_are_rejected(self):
+        entries = [
+            "libfoo.so.1 => /usr/local/lib/libfoo.so.1 (0x00007f01)",
+            "libfoo.so.1 => /opt/foo/lib/libfoo.so.1 (0x00007f01)",
+            "libfoo.so.1 => /usr/lib/../local/lib/libfoo.so.1 (0x00007f01)",
+            "libfoo.so.1 => /libfoo/libfoo.so.1 (0x00007f01)",
+            "libfoo.so.1 => ./libfoo.so.1 (0x00007f01)",
+            "libfoo.so.1 => not found",
+            "/opt/foo/ld-linux-x86-64.so.2 (0x00007f03)",
+            "statically linked",
+        ]
+        for entry in entries:
+            with self.subTest(entry=entry):
+                output = (
+                    "\tlibc.so.6 => /usr/lib/libc.so.6 (0x00007f02)\n\t%s\n" % entry
+                )
+                self.assertEqual(nonsystem_linux_libraries(output), [entry])
+
+    @unittest.skipUnless(utils.platform() == "linux", "Test for Linux only")
+    def test_failed_ldd_inspection_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing_binary = os.path.join(directory, "osqueryd")
+            with self.assertRaisesRegex(AssertionError, "ldd could not inspect"):
+                linux_ldd_output(missing_binary)
 
 
 if __name__ == "__main__":

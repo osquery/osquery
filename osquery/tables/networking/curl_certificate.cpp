@@ -35,6 +35,7 @@
 #include <osquery/logger/logger.h>
 
 #include <algorithm>
+#include <array>
 #include <iomanip>
 #include <string>
 
@@ -64,6 +65,41 @@ static std::string signature_algorithm(X509* cert) {
     return OBJ_nid2sn(sign_nid);
   }
   return LN_undef;
+}
+
+// Long name of the subject public key algorithm, e.g. "rsaEncryption",
+// "id-ecPublicKey", "ED25519" or "ML-DSA-65". These are the OpenSSL names that
+// the Linux and macOS `certificates` tables and `secureboot_certificates`
+// report. Algorithms unknown to OpenSSL are reported as their dotted OID.
+static std::string key_algorithm(X509* cert) {
+  auto pub_key = X509_get_X509_PUBKEY(cert);
+  if (pub_key == nullptr) {
+    return {};
+  }
+
+  ASN1_OBJECT* key_object = nullptr;
+  if (X509_PUBKEY_get0_param(&key_object, nullptr, nullptr, nullptr, pub_key) !=
+          1 ||
+      key_object == nullptr) {
+    return {};
+  }
+
+  auto nid = OBJ_obj2nid(key_object);
+  if (nid != NID_undef) {
+    auto name = OBJ_nid2ln(nid);
+    if (name != nullptr) {
+      return name;
+    }
+  }
+
+  std::array<char, 128> oid{};
+  auto oid_length =
+      OBJ_obj2txt(oid.data(), static_cast<int>(oid.size()), key_object, 1);
+  if (oid_length <= 0 || oid_length >= static_cast<int>(oid.size())) {
+    return {};
+  }
+
+  return std::string(oid.data(), static_cast<std::size_t>(oid_length));
 }
 
 static std::string signature(X509* cert) {
@@ -240,6 +276,7 @@ static void fillRow(Row& r, X509* cert, int dump_certificate, int timeout) {
   r["version"] = INTEGER(certversion(cert));
   r["signature_algorithm"] = signature_algorithm(cert);
   r["signature"] = signature(cert);
+  r["key_algorithm"] = key_algorithm(cert);
 
   // get the authority and subject key identifier
   // It will be same for self-signed certificate
@@ -448,6 +485,14 @@ Status getTLSCertificate(const std::string& hostname,
       }
 
       r["cipher_bits"] = INTEGER(SSL_CIPHER_get_bits(cipher, nullptr));
+    }
+
+    // The key exchange group (e.g. "X25519MLKEM768", "X25519", "secp256r1")
+    // is not part of a TLS 1.3 cipher suite name, and shows whether the
+    // session key is protected against "harvest now, decrypt later".
+    auto group_name = SSL_get0_group_name(ssl);
+    if (group_name != nullptr) {
+      r["key_exchange_group"] = group_name;
     }
   }
 

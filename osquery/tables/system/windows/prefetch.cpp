@@ -307,7 +307,9 @@ PrefetchVolumeInfo parseVolumeInfo(
 
       const auto prefetch_directory =
           (PDIRECTORY_STRING)(&data[0] + volume_offset + dir_offset);
-      dir_offset += sizeof(DIRECTORY_STRING);
+      // Step over the character count to the characters themselves. Each
+      // entry is the count, the characters and a terminator, with no padding.
+      dir_offset += sizeof(prefetch_directory->Size);
       if (dir_offset >= volume_size) {
         // Unexpected offset.
         break;

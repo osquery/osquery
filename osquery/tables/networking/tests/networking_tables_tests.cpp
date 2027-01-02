@@ -17,6 +17,7 @@
 #include <osquery/registry/registry_factory.h>
 #include <osquery/remote/tests/test_utils.h>
 #include <osquery/sql/sql.h>
+#include <osquery/utils/conversions/tryto.h>
 
 namespace osquery {
 namespace tables {
@@ -171,6 +172,27 @@ TEST_F(NetworkingTablesTests, test_address_details_join) {
 
   auto results = SQL(query);
   EXPECT_GT(results.rows().size(), 0U);
+
+#ifdef OSQUERY_WINDOWS
+  // Loopback reports MTU 0xFFFFFFFF and must still have statistics.
+  for (const auto& row : results.rows()) {
+    EXPECT_EQ(row.at("mtu"), "4294967295");
+
+    for (const auto& column : {"ipackets",
+                               "opackets",
+                               "ibytes",
+                               "obytes",
+                               "ierrors",
+                               "oerrors",
+                               "idrops",
+                               "odrops"}) {
+      const auto value = tryTo<long long>(row.at(column));
+      ASSERT_TRUE(value) << column << " is not an integer: \"" << row.at(column)
+                         << "\"";
+      EXPECT_GE(value.get(), 0) << column;
+    }
+  }
+#endif
 }
 } // namespace tables
 } // namespace osquery

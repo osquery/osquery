@@ -3,12 +3,12 @@ description("Current list of Yum repositories or software channels.")
 schema([
     Column("name", TEXT, "Repository name"),
     Column("source", TEXT, "Source file"),
-    Column("baseurl", TEXT, "Repository base URL"),
+    Column("baseurl", TEXT, "Repository base URLs, separated by spaces when there are several"),
     Column("mirrorlist", TEXT, "Mirrorlist URL"),
     Column("metalink", TEXT, "Metalink URL"),
     Column("enabled", TEXT, "Whether the repository is used"),
     Column("gpgcheck", TEXT, "Whether packages are GPG checked"),
-    Column("gpgkey", TEXT, "URL to GPG key"),
+    Column("gpgkey", TEXT, "URLs to GPG keys, separated by spaces when there are several"),
 ])
 extended_schema(LINUX, [
     Column("pid_with_namespace", INTEGER, "Pids that contain a namespace", additional=True, hidden=True),

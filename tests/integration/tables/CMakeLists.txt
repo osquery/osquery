@@ -230,6 +230,7 @@ function(generateTestsIntegrationTablesTestsTest)
       startup_items.cpp
       syslog_events.cpp
       systemd_units.cpp
+      tpm_info.cpp
       yum_sources.cpp
     )
 
@@ -431,6 +432,7 @@ function(generateTestsIntegrationTablesTestsTest)
       "memoryDevices.test_sanity"
       "Secureboot.test_sanity"
       "cpuInfo.test_sanity"
+      "FileTests.test_namespace_constraint"
     )
 
     set(gtest_filter "")
