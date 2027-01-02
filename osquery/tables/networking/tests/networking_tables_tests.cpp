@@ -127,6 +127,93 @@ TEST_F(NetworkingTablesTests, test_parse_etc_hosts_ics_content) {
             getEtcHostsIcsExpectedResults());
 }
 
+TEST_F(NetworkingTablesTests, test_parse_etc_hosts_comments) {
+  // The system resolver ends a line at the first '#', with or without a
+  // space in front of it
+  const std::string content =
+      "# a comment line\n"
+      "  # a comment line after spaces\n"
+      "192.0.2.1 one.example # a comment after a space\n"
+      "192.0.2.2 two.example#a comment with no space\n"
+      "192.0.2.3 three.example alias3#comment another.example\n"
+      "192.0.2.4#comment four.example\n"
+      "#192.0.2.5 five.example\n";
+
+  auto results = parseEtcHostsContent(content);
+  ASSERT_EQ(results.size(), 4U);
+
+  EXPECT_EQ(results[0].at("address"), "192.0.2.1");
+  EXPECT_EQ(results[0].at("hostnames"), "one.example");
+
+  EXPECT_EQ(results[1].at("address"), "192.0.2.2");
+  EXPECT_EQ(results[1].at("hostnames"), "two.example");
+
+  EXPECT_EQ(results[2].at("address"), "192.0.2.3");
+  EXPECT_EQ(results[2].at("hostnames"), "three.example alias3");
+
+  // The comment leaves this line with an address and no hostname
+  EXPECT_EQ(results[3].at("address"), "192.0.2.4");
+  EXPECT_EQ(results[3].count("hostnames"), 0U);
+}
+
+TEST_F(NetworkingTablesTests, test_parse_etc_hosts_whitespace) {
+  const std::string content =
+      "192.0.2.1\tone.example\n"
+      "\n"
+      "   \n"
+      "\t192.0.2.2  \t two.example\talias2   other2  \n"
+      "2001:db8::1 six.example\n"
+      "192.0.2.3\n"
+      "192.0.2.4 last.example";
+
+  auto results = parseEtcHostsContent(content);
+  ASSERT_EQ(results.size(), 5U);
+
+  EXPECT_EQ(results[0].at("address"), "192.0.2.1");
+  EXPECT_EQ(results[0].at("hostnames"), "one.example");
+
+  // Hostnames are joined with one space each
+  EXPECT_EQ(results[1].at("address"), "192.0.2.2");
+  EXPECT_EQ(results[1].at("hostnames"), "two.example alias2 other2");
+
+  EXPECT_EQ(results[2].at("address"), "2001:db8::1");
+  EXPECT_EQ(results[2].at("hostnames"), "six.example");
+
+  // An address with no hostname is reported without the hostnames column
+  EXPECT_EQ(results[3].at("address"), "192.0.2.3");
+  EXPECT_EQ(results[3].count("hostnames"), 0U);
+
+  // The last line doesn't need a newline
+  EXPECT_EQ(results[4].at("address"), "192.0.2.4");
+  EXPECT_EQ(results[4].at("hostnames"), "last.example");
+
+  for (const auto& row : results) {
+    EXPECT_EQ(row.at("pid_with_namespace"), "0");
+  }
+}
+
+TEST_F(NetworkingTablesTests, test_parse_etc_hosts_windows_line_endings) {
+  const std::string content =
+      "# Copyright (c) 1993-2009 Microsoft Corp.\r\n"
+      "\r\n"
+      "192.0.2.1 one.example\r\n"
+      "192.0.2.2 two.example alias2 # comment\r\n";
+
+  auto results = parseEtcHostsContent(content);
+  ASSERT_EQ(results.size(), 2U);
+
+  EXPECT_EQ(results[0].at("address"), "192.0.2.1");
+  EXPECT_EQ(results[0].at("hostnames"), "one.example");
+  EXPECT_EQ(results[1].at("address"), "192.0.2.2");
+  EXPECT_EQ(results[1].at("hostnames"), "two.example alias2");
+}
+
+TEST_F(NetworkingTablesTests, test_parse_etc_hosts_no_entries) {
+  EXPECT_TRUE(parseEtcHostsContent("").empty());
+  EXPECT_TRUE(parseEtcHostsContent("\n\n").empty());
+  EXPECT_TRUE(parseEtcHostsContent("# only\n# comments\n").empty());
+}
+
 TEST_F(NetworkingTablesTests, test_parse_etc_protocols_content) {
   EXPECT_EQ(parseEtcProtocolsContent(getEtcProtocolsContent()),
             getEtcProtocolsExpectedResults());
