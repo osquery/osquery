@@ -14,6 +14,10 @@
 
 #include <stdexcept>
 
+#ifndef WIN32
+#include <sys/stat.h>
+#endif
+
 #include <gtest/gtest.h>
 
 #include <osquery/extensions/extensions.h>
@@ -144,6 +148,22 @@ TEST_F(ExtensionsTest, test_manager_runnable) {
   // Call success if the Unix socket was created.
   EXPECT_TRUE(socketExistsLocal(socket_path));
 }
+
+#ifndef WIN32
+TEST_F(ExtensionsTest, test_manager_socket_is_owner_only) {
+  // Even with a umask that would leave the socket open to everyone.
+  auto old_mask = ::umask(0);
+  auto status = startExtensionManager(socket_path);
+  ::umask(old_mask);
+  EXPECT_TRUE(status.ok());
+  ASSERT_TRUE(socketExistsLocal(socket_path));
+
+  struct stat socket_stat = {};
+  ASSERT_EQ(::lstat(socket_path.c_str(), &socket_stat), 0);
+  EXPECT_TRUE(S_ISSOCK(socket_stat.st_mode));
+  EXPECT_EQ(socket_stat.st_mode & 07777, S_IRUSR | S_IWUSR);
+}
+#endif
 
 TEST_F(ExtensionsTest, test_manager_bad_socket) {
   auto status = startExtensionManager("/this/doesnt/exist");
