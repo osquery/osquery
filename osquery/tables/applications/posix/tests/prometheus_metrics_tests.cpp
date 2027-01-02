@@ -7,6 +7,18 @@
  * SPDX-License-Identifier: (Apache-2.0 OR GPL-2.0-only)
  */
 
+// clang-format off
+// Keep it on top of all other includes, as prometheus_metrics.cpp does.
+#include <osquery/remote/http_client.h>
+#include <osquery/remote/transports/tls.h>
+// clang-format on
+
+#include <fstream>
+#include <string>
+
+#include <boost/filesystem.hpp>
+
+#include <gflags/gflags.h>
 #include <gtest/gtest.h>
 
 #include <osquery/tables/applications/posix/prometheus_metrics.h>
@@ -39,6 +51,99 @@ void validate(std::map<std::string, PrometheusResponseData>& scrapeResults,
 }
 
 class PrometheusMetricsTest : public ::testing::Test {};
+
+/// Restores the TLS transport flags that the scrape options tests change.
+class PrometheusScrapeOptionsTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    saved_proxy_hostname_ = FLAGS_proxy_hostname;
+    saved_client_cert_ = FLAGS_tls_client_cert;
+    saved_client_key_ = FLAGS_tls_client_key;
+
+    FLAGS_proxy_hostname = "";
+    FLAGS_tls_client_cert = "";
+    FLAGS_tls_client_key = "";
+  }
+
+  void TearDown() override {
+    FLAGS_proxy_hostname = saved_proxy_hostname_;
+    FLAGS_tls_client_cert = saved_client_cert_;
+    FLAGS_tls_client_key = saved_client_key_;
+  }
+
+ private:
+  std::string saved_proxy_hostname_;
+  std::string saved_client_cert_;
+  std::string saved_client_key_;
+};
+
+TEST_F(PrometheusScrapeOptionsTest, proxy_hostname_is_not_used) {
+  auto without_proxy = getScrapeOptions(1);
+
+  // A scrape target such as http://localhost:9100/metrics cannot be reached
+  // through the proxy that serves the fleet server, so the flag must not
+  // change where scrape requests are sent.
+  FLAGS_proxy_hostname = "proxy.example.com:3128";
+  auto with_proxy = getScrapeOptions(1);
+
+  EXPECT_TRUE(with_proxy == without_proxy);
+
+  // The fleet transport's own options do carry the proxy.
+  auto transport_options = TLSTransport().getInternalOptions();
+  FLAGS_proxy_hostname = "";
+  auto transport_options_without_proxy = TLSTransport().getInternalOptions();
+  EXPECT_FALSE(transport_options == transport_options_without_proxy);
+}
+
+TEST_F(PrometheusScrapeOptionsTest, client_certificate_is_not_presented) {
+  auto without_client_cert = getScrapeOptions(1);
+
+  // The transport only uses a client certificate and key that it can read.
+  auto directory = boost::filesystem::temp_directory_path() /
+                   boost::filesystem::unique_path(
+                       "osquery.prometheus_scrape_options.%%%%%%%%");
+  ASSERT_TRUE(boost::filesystem::create_directories(directory));
+  auto client_cert = (directory / "client.crt").string();
+  auto client_key = (directory / "client.key").string();
+  std::ofstream(client_cert) << "certificate";
+  std::ofstream(client_key) << "key";
+
+  FLAGS_tls_client_cert = client_cert;
+  FLAGS_tls_client_key = client_key;
+  auto with_client_cert = getScrapeOptions(1);
+
+  // The fleet transport's own options do carry the client certificate.
+  auto transport_options = TLSTransport().getInternalOptions();
+  FLAGS_tls_client_cert = "";
+  FLAGS_tls_client_key = "";
+  auto transport_options_without_cert = TLSTransport().getInternalOptions();
+
+  boost::filesystem::remove_all(directory);
+
+  EXPECT_TRUE(with_client_cert == without_client_cert);
+  EXPECT_FALSE(transport_options == transport_options_without_cert);
+}
+
+TEST_F(PrometheusScrapeOptionsTest, tls_hardening_matches_the_transport) {
+  // With no proxy and no client certificate, the scrape options differ from
+  // the fleet transport's only in the connection settings set here.
+  auto expected = TLSTransport().getInternalOptions();
+  expected.keep_alive(false).accept_gzip(false).timeout(5);
+
+  auto scrape_options = getScrapeOptions(5);
+  EXPECT_TRUE(scrape_options == expected);
+
+  // They are not the bare client options used before the redirect hardening.
+  http::Client::Options bare_options;
+  bare_options.follow_redirects(true).timeout(5);
+  EXPECT_FALSE(scrape_options == bare_options);
+}
+
+TEST_F(PrometheusScrapeOptionsTest, timeout_is_applied) {
+  auto one_second = getScrapeOptions(1);
+  auto ten_seconds = getScrapeOptions(10);
+  EXPECT_FALSE(one_second == ten_seconds);
+}
 
 TEST_F(PrometheusMetricsTest, no_targets) {
   std::map<std::string, PrometheusResponseData> sr;

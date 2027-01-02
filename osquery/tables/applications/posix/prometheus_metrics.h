@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <osquery/core/tables.h>
+#include <osquery/remote/http_client.h>
 #include <osquery/utils/json/json.h>
 
 namespace osquery {
@@ -40,6 +41,18 @@ struct PrometheusResponseData {
 void parseScrapeResults(
     const std::map<std::string, PrometheusResponseData>& scrapeResults,
     QueryData& rows);
+
+/**
+ * @brief Builds the HTTP client options used to scrape the targets.
+ *
+ * The options carry the TLS transport's peer verification, server certificate
+ * pinning, redirect policy, cipher suites and protocol versions. They leave
+ * out --proxy_hostname and the TLS client certificate, which are meant for
+ * the fleet server alone.
+ *
+ * @param timeoutS the request timeout in seconds.
+ */
+http::Client::Options getScrapeOptions(size_t timeoutS);
 
 /**
  * @brief Scrapes the Prometheus targets and returns response payload and
